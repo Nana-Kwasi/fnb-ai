@@ -23,6 +23,9 @@
         "projectId": "fcda37e5-a771-459e-bb63-d7101eee9afb"
       }
     },
-    "owner": "francis-work-station"
+    "owner": "francis-work-station",
+    "plugins": [
+      "expo-secure-store"
+    ]
   }
 }

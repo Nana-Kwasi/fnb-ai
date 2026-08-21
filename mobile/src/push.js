@@ -17,7 +17,12 @@ import * as Notifications from "expo-notifications";
 // arrived, and is the first thing anyone testing this would (wrongly) report as a bug.
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
-    shouldShowAlert: true,
+    // SDK 54 / expo-notifications 0.32 split the old `shouldShowAlert` into two required fields:
+    // the banner that drops down at the moment it arrives, and whether it stays in the
+    // notification list afterwards. Both are wanted here — a customer who misses the banner while
+    // reading something else should still find the alert waiting in their notifications.
+    shouldShowBanner: true,
+    shouldShowList: true,
     shouldPlaySound: true,
     shouldSetBadge: false,
   }),
