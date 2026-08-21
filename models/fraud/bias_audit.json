@@ -1,0 +1,130 @@
+{
+  "overall": {
+    "n": 1000,
+    "fraud_rate": 0.214,
+    "auc": 0.9861,
+    "block_rate": 0.184,
+    "fpr": 0.0,
+    "tpr": 0.8598,
+    "tp": 184,
+    "fp": 0,
+    "fn": 30,
+    "tn": 786
+  },
+  "by_country": {},
+  "by_merchant_risk": {
+    "standard": {
+      "n": 1000,
+      "fraud_rate": 0.214,
+      "auc": 0.9861,
+      "block_rate": 0.184,
+      "fpr": 0.0,
+      "tpr": 0.8598,
+      "tp": 184,
+      "fp": 0,
+      "fn": 30,
+      "tn": 786
+    }
+  },
+  "by_hour_quartile": {
+    "night_00_06": {
+      "n": 280,
+      "fraud_rate": 0.1571,
+      "auc": 0.9775,
+      "block_rate": 0.1357,
+      "fpr": 0.0,
+      "tpr": 0.8636,
+      "tp": 38,
+      "fp": 0,
+      "fn": 6,
+      "tn": 236
+    },
+    "morning_06_12": {
+      "n": 156,
+      "fraud_rate": 0.2692,
+      "auc": 1.0,
+      "block_rate": 0.2692,
+      "fpr": 0.0,
+      "tpr": 1.0,
+      "tp": 42,
+      "fp": 0,
+      "fn": 0,
+      "tn": 114
+    },
+    "afternoon_12_18": {
+      "n": 280,
+      "fraud_rate": 0.3214,
+      "auc": 1.0,
+      "block_rate": 0.3,
+      "fpr": 0.0,
+      "tpr": 0.9333,
+      "tp": 84,
+      "fp": 0,
+      "fn": 6,
+      "tn": 190
+    },
+    "evening_18_24": {
+      "n": 284,
+      "fraud_rate": 0.1338,
+      "auc": 0.9365,
+      "block_rate": 0.0704,
+      "fpr": 0.0,
+      "tpr": 0.5263,
+      "tp": 20,
+      "fp": 0,
+      "fn": 18,
+      "tn": 246
+    }
+  },
+  "by_amount_tier": {
+    "micro": {
+      "n": 18,
+      "fraud_rate": 0.0,
+      "auc": null,
+      "block_rate": 0.0,
+      "fpr": 0.0,
+      "tpr": 0.0,
+      "tp": 0,
+      "fp": 0,
+      "fn": 0,
+      "tn": 18
+    },
+    "small": {
+      "n": 72,
+      "fraud_rate": 0.0,
+      "auc": null,
+      "block_rate": 0.0,
+      "fpr": 0.0,
+      "tpr": 0.0,
+      "tp": 0,
+      "fp": 0,
+      "fn": 0,
+      "tn": 72
+    },
+    "medium": {
+      "n": 726,
+      "fraud_rate": 0.0413,
+      "auc": 0.8879,
+      "block_rate": 0.0,
+      "fpr": 0.0,
+      "tpr": 0.0,
+      "tp": 0,
+      "fp": 0,
+      "fn": 30,
+      "tn": 696
+    },
+    "large": {
+      "n": 184,
+      "fraud_rate": 1.0,
+      "auc": null,
+      "block_rate": 1.0,
+      "fpr": 0.0,
+      "tpr": 1.0,
+      "tp": 184,
+      "fp": 0,
+      "fn": 0,
+      "tn": 0
+    }
+  },
+  "disparate_impact_flags": []
+}

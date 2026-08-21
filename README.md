@@ -54,7 +54,7 @@ npm run dev
 
 - API: http://localhost:8000  
 - Docs: http://localhost:8000/docs  
-- Frontend: http://localhost:3000  
+- Frontend: http://localhost:3100  
 
 The frontend start command is `npm run dev`.
 

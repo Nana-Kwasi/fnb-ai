@@ -11,12 +11,23 @@ from app.models.fraud_extra import (
     FraudOutcome,
     FraudRule,
     DeviceAccountMap,
+    GraphSnapshot,
     IPAccountMap,
     MerchantRisk,
     AccountConnection,
     TransactionFingerprint,
     FingerprintStats,
 )
+from app.models.action_connector import TenantActionConnector
+from app.models.card import CustomerCard
+from app.models.push_token import CustomerPushToken, PUSH_PLATFORMS
+from app.models.care_escalation import (
+    CareEscalation,
+    ESCALATION_MODES,
+    ESCALATION_PRIORITIES,
+    ESCALATION_STATUSES,
+)
+from app.models.care_upload import CareUpload
 from app.models.chat import ChatSession, ChatMessage
 from app.models.knowledge import KnowledgeChunk
 from app.models.audit import AuditLog
@@ -51,11 +62,21 @@ __all__ = [
     "FraudOutcome",
     "FraudRule",
     "DeviceAccountMap",
+    "GraphSnapshot",
     "IPAccountMap",
     "MerchantRisk",
     "AccountConnection",
     "TransactionFingerprint",
     "FingerprintStats",
+    "TenantActionConnector",
+    "CustomerCard",
+    "CareEscalation",
+    "CustomerPushToken",
+    "PUSH_PLATFORMS",
+    "ESCALATION_MODES",
+    "ESCALATION_PRIORITIES",
+    "ESCALATION_STATUSES",
+    "CareUpload",
     "ChatSession",
     "ChatMessage",
     "KnowledgeChunk",

@@ -1,0 +1,4 @@
+session_id,customer_id,message_text,intent
+S-0001,CUST00001,how do I close my account,ACCOUNT_CLOSURE
+S-0002,CUST00002,I want to shut my account down,ACCOUNT_CLOSURE
+S-0003,CUST00003,what is my sort code,SORT_CODE

@@ -34,6 +34,13 @@ def generate_model_card(
     bias_metrics: Dict[str, Any] | None,
     reject_inference_samples: int,
     training_duration_seconds: float,
+    # How the validation set was actually separated from the training set. The card used to
+    # assert a stratified 20% holdout regardless of what training did; once the split became
+    # chronological the card was describing a methodology the model had not been through.
+    # This is the field a reviewer uses to judge whether the reported AUC is trustworthy, so
+    # it is passed in rather than asserted, and says so plainly when the caller does not know.
+    validation_split: str = "unspecified — caller did not report the split method",
+    validation_boundary: str | None = None,
     notes: str = "",
 ) -> None:
     """Write model_card.json to out_dir."""
@@ -71,7 +78,8 @@ def generate_model_card(
             "precision_at_80pct_recall": round(precision_at_recall80, 4) if precision_at_recall80 is not None else None,
             "recall_at_1pct_fpr": round(recall_at_fpr1pct, 4) if recall_at_fpr1pct is not None else None,
             "calibration_method": "Isotonic regression + Platt scaling",
-            "evaluation_set": "Stratified 20% holdout from training data",
+            "evaluation_set": validation_split,
+            **({"validation_boundary": validation_boundary} if validation_boundary else {}),
         },
         "feature_importances": (feature_importances or [])[:20],
         "bias_and_fairness": bias_metrics or {

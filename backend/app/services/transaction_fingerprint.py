@@ -61,43 +61,65 @@ async def get_fingerprint_features(
     """
     from datetime import timedelta
     from sqlalchemy import and_, func, select
-    from app.models import TransactionFingerprint, FingerprintStats, FraudOutcome
+    from app.models import TransactionFingerprint, FingerprintStats, FraudOutcome, Transaction
 
     seven_days_ago = tx_timestamp - timedelta(days=7)
     thirty_days_ago = tx_timestamp - timedelta(days=30)
     one_hour_ago = tx_timestamp - timedelta(hours=1)
 
-    base = and_(
-        TransactionFingerprint.tenant_id == tenant_id,
-        TransactionFingerprint.fingerprint_id == fingerprint_id,
-        TransactionFingerprint.created_at < tx_timestamp,
+    # Window on the transaction's own time, not the fingerprint row's insertion time.
+    # created_at records when the row was written, which for imported or seeded history is
+    # the moment of the import rather than the moment of the payment. Comparing it against
+    # tx_timestamp then excluded almost every prior transaction — 802 of 136,963 rows passed
+    # — so all four fingerprint features were fixed at 0 and contributed nothing to any model
+    # trained on that history. tx_timestamp is the authoritative event time in both cases.
+    _prior = select(TransactionFingerprint.transaction_id).join(
+        Transaction, Transaction.id == TransactionFingerprint.transaction_id
     )
 
-    repeat_7 = (await db.execute(
-        select(func.count()).select_from(TransactionFingerprint).where(
-            and_(base, TransactionFingerprint.created_at >= seven_days_ago)
+    def _count_since(since):
+        conds = [
+            TransactionFingerprint.tenant_id == tenant_id,
+            TransactionFingerprint.fingerprint_id == fingerprint_id,
+            Transaction.tx_timestamp < tx_timestamp,
+        ]
+        if since is not None:
+            conds.append(Transaction.tx_timestamp >= since)
+        return (
+            select(func.count())
+            .select_from(TransactionFingerprint)
+            .join(Transaction, Transaction.id == TransactionFingerprint.transaction_id)
+            .where(and_(*conds))
         )
-    )).scalar() or 0
-    repeat_30 = (await db.execute(
-        select(func.count()).select_from(TransactionFingerprint).where(
-            and_(base, TransactionFingerprint.created_at >= thirty_days_ago)
-        )
-    )).scalar() or 0
-    velocity_1h = (await db.execute(
-        select(func.count()).select_from(TransactionFingerprint).where(
-            and_(base, TransactionFingerprint.created_at >= one_hour_ago)
-        )
-    )).scalar() or 0
 
-    stats = (await db.execute(
-        select(FingerprintStats.fraud_rate, FingerprintStats.total_transactions).where(
+    repeat_7 = (await db.execute(_count_since(seven_days_ago))).scalar() or 0
+    repeat_30 = (await db.execute(_count_since(thirty_days_ago))).scalar() or 0
+    velocity_1h = (await db.execute(_count_since(one_hour_ago))).scalar() or 0
+
+    # Fraud rate for this fingerprint, computed POINT-IN-TIME.
+    #
+    # This previously read FingerprintStats.fraud_rate, a running aggregate over all time
+    # with no bound: a transaction was scored using fraud confirmed days or weeks after it
+    # happened, so the model trained against its own future. The counts are derived here
+    # instead, under the same two constraints the entity-ratio features use — the prior
+    # transaction must precede this one, and its verdict must too.
+    fp_total = (await db.execute(_count_since(None))).scalar() or 0
+    fp_fraud = (await db.execute(
+        select(func.count())
+        .select_from(TransactionFingerprint)
+        .join(Transaction, Transaction.id == TransactionFingerprint.transaction_id)
+        .join(FraudOutcome, FraudOutcome.transaction_id == TransactionFingerprint.transaction_id)
+        .where(
             and_(
-                FingerprintStats.tenant_id == tenant_id,
-                FingerprintStats.fingerprint_id == fingerprint_id,
+                TransactionFingerprint.tenant_id == tenant_id,
+                TransactionFingerprint.fingerprint_id == fingerprint_id,
+                Transaction.tx_timestamp < tx_timestamp,
+                FraudOutcome.classification == "CONFIRMED_FRAUD",
+                FraudOutcome.created_at < tx_timestamp,
             )
         )
-    )).first()
-    fraud_rate = float(stats[0]) if stats and stats[1] and stats[1] > 0 else 0.0
+    )).scalar() or 0
+    fraud_rate = (float(fp_fraud) / float(fp_total)) if fp_total > 0 else 0.0
 
     return {
         "fingerprint_repeat_count": float(repeat_7),

@@ -13,7 +13,7 @@ import {
 import { useApiKey } from "../context/ApiKeyContext";
 
 export default function SettingsScreen() {
-  const { apiKey, baseUrl, setApiKey, setBaseUrl, loaded } = useApiKey();
+  const { apiKey, baseUrl, setApiKey, resetApiKey, setBaseUrl, loaded, isDefaultKey } = useApiKey();
   const [keyInput, setKeyInput] = useState(apiKey);
   const [baseInput, setBaseInput] = useState(baseUrl);
   const [saving, setSaving] = useState(false);
@@ -83,6 +83,22 @@ export default function SettingsScreen() {
             <Text style={styles.btnText}>Save</Text>
           )}
         </TouchableOpacity>
+
+        {/* Recovery for the commonest wrong-key symptom. The key here has to name the same
+            tenant core-banking was started with, or every care message comes back "Token
+            tenant mismatch" — which reads like a bug in the assistant rather than a setting.
+            Hidden once the key already is the default, so it only appears when it can help. */}
+        {!isDefaultKey ? (
+          <TouchableOpacity
+            style={styles.linkBtn}
+            onPress={async () => {
+              await resetApiKey();
+              setMsg("Reset to this build's default tenant key.");
+            }}
+          >
+            <Text style={styles.linkBtnText}>Reset to default tenant key</Text>
+          </TouchableOpacity>
+        ) : null}
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -114,4 +130,7 @@ const styles = StyleSheet.create({
   },
   btnDisabled: { opacity: 0.6 },
   btnText: { color: "#fff", fontWeight: "600", fontSize: 15 },
+  // Secondary action: readable, but never competing with Save.
+  linkBtn: { marginTop: 14, padding: 10, alignItems: "center" },
+  linkBtnText: { color: "#94a3b8", fontSize: 13, textDecorationLine: "underline" },
 });

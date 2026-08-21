@@ -20,6 +20,14 @@ class FraudAlert(Base):
     severity: Mapped[str] = mapped_column(String(20), default="HIGH")
     status: Mapped[str] = mapped_column(String(20), default="OPEN")
     assigned_to: Mapped[uuid.UUID | None] = mapped_column(UuidType(), nullable=True)
+    # What the reviewer concluded, as distinct from whether the case is closed. Status alone
+    # carried no label: an alert could be worked and closed and the model learned nothing
+    # from it, which is why every label in this system originated from a seed script rather
+    # than from a human. The disposition is the training signal.
+    disposition: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    disposed_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    disposed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    disposition_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
 
 
@@ -106,6 +114,37 @@ class FraudRule(Base):
     reason_code: Mapped[str] = mapped_column(String(128), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
+
+
+class GraphSnapshot(Base):
+    """A built account/entity graph for one tenant as of one date, shared by all workers.
+
+    The graph used to live in a per-process dict. Every uvicorn worker therefore held its own
+    copy, built at whatever moment that worker happened to need one, so the same account could
+    score differently depending on which worker answered — with nothing in the response or the
+    logs to indicate why. That is not defensible in a model-risk review, where the requirement
+    is that a score can be reproduced exactly.
+
+    Persisting the snapshot makes the graph a shared, dated, auditable artifact: every worker
+    reads the same edges for a given as-of date, and an investigator can reconstruct the exact
+    graph a historical decision was made against.
+    """
+    __tablename__ = "graph_snapshots"
+    __table_args__ = (UniqueConstraint("tenant_id", "as_of_date", name="uq_graph_snapshot"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UuidType(), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UuidType(), ForeignKey("tenant_banks.id"), nullable=False)
+    # The graph covers [as_of_date - window_days, as_of_date). Quantising to a date is what
+    # makes it reproducible: two workers building "2026-07-27" produce byte-identical graphs
+    # regardless of when they build.
+    as_of_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    window_days: Mapped[int] = mapped_column(default=30)
+    # Edge list as [[node_a, node_b, weight], ...] and the confirmed-fraud account nodes.
+    edges: Mapped[list] = mapped_column(JSON, default=list)
+    fraud_nodes: Mapped[list] = mapped_column(JSON, default=list)
+    node_count: Mapped[int] = mapped_column(default=0)
+    edge_count: Mapped[int] = mapped_column(default=0)
+    built_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)
 
 
 class DeviceAccountMap(Base):

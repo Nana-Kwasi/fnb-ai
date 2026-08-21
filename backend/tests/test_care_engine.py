@@ -29,10 +29,18 @@ class TestRagSnippet(unittest.TestCase):
         self.assertIn("Our balance info", _rag_snippet(chunks))
 
     def test_truncates(self):
-        chunks = [_chunk("x" * 300)]
+        """Long passages are trimmed to a word boundary rather than sliced mid-word — the
+        passage is shown to the customer verbatim, and a cut inside a word reads as a fault."""
+        chunks = [_chunk("word " * 100)]
         out = _rag_snippet(chunks, max_len=50)
-        self.assertEqual(len(out), 53)
-        self.assertTrue(out.endswith("..."))
+        self.assertLessEqual(len(out), 51)
+        self.assertTrue(out.endswith("…"))
+        self.assertFalse(out.rstrip("…").endswith("wor"))
+
+    def test_trims_at_a_sentence_when_there_is_one(self):
+        chunks = [_chunk("First sentence is here. " * 10 + "Tail.")]
+        out = _rag_snippet(chunks, max_len=200)
+        self.assertTrue(out.endswith("."))
 
 
 class TestTxContext(unittest.TestCase):
@@ -100,7 +108,9 @@ class TestRuleBasedReply(unittest.TestCase):
             [],
             chunks,
         )
-        self.assertIn("According to our information", reply)
+        # The prefix is no longer chosen per intent: any retrieved passage is attributed
+        # the same way, because relevance is decided by the similarity floor upstream.
+        self.assertIn("From our published information", reply)
         self.assertIn("Balances are updated", reply)
 
     def test_fraud_intent_and_actions(self):
@@ -128,7 +138,7 @@ class TestRuleBasedReply(unittest.TestCase):
     def test_fraud_with_rag(self):
         chunks = [_chunk("Disputes are reviewed within 5 business days.")]
         reply, _, _, _ = _rule_based_reply("chargeback", {"has_customer": True}, [], chunks)
-        self.assertIn("Policy note", reply)
+        self.assertIn("From our published information", reply)
         self.assertIn("Disputes are reviewed", reply)
 
     def test_escalation_confirm_from_history(self):
@@ -242,16 +252,58 @@ class TestRuleBasedReply(unittest.TestCase):
         self.assertIn("balance", reply.lower())
 
     def test_out_of_scope_states_purpose(self):
+        # OUT_OF_SCOPE is the accurate label now that the intent model is trained with a
+        # negative class. GENERAL_SUPPORT stays acceptable because it is what the engine
+        # falls back to when the model artifact is missing, as in a bare checkout.
         reply, intent, _, _ = _rule_based_reply(
             "what is the capital of france",
             {"has_customer": True},
             [],
             [],
         )
-        self.assertIn(intent, {"GENERAL_SUPPORT", "BALANCE_INQUIRY"})
+        self.assertIn(intent, {"OUT_OF_SCOPE", "GENERAL_SUPPORT", "BALANCE_INQUIRY"})
         self.assertTrue(
-            ("virtual assistant" in reply.lower() and "outside" in reply.lower()) or ("did you mean" in reply.lower())
+            ("virtual assistant" in reply.lower() and "help only with" in reply.lower())
+            or ("virtual assistant" in reply.lower() and "outside" in reply.lower())
+            or ("did you mean" in reply.lower())
         )
+
+    def test_off_topic_does_not_route_to_a_banking_intent(self):
+        """The failure the negative class exists to prevent: before it, every one of these
+        came back SECURITY_GUIDANCE and was answered with a wall of anti-phishing advice."""
+        for message in (
+            "tell me a joke about cats",
+            "who won the world cup",
+            "how do I cook rice",
+            "recommend a good movie",
+        ):
+            with self.subTest(message=message):
+                reply, intent, _, _ = _rule_based_reply(
+                    message, {"has_customer": True}, [], []
+                )
+                self.assertNotEqual(intent, "SECURITY_GUIDANCE")
+                self.assertNotIn("phishing", reply.lower())
+
+    def test_account_wording_is_not_a_security_request(self):
+        """'account' alone used to short-circuit to SECURITY_GUIDANCE ahead of the rules,
+        so ordinary account questions were answered with security guidance."""
+        for message, expected in (
+            ("what is my account balance", "BALANCE_INQUIRY"),
+            ("my account is locked out", "ACCOUNT_LOCKED"),
+        ):
+            with self.subTest(message=message):
+                _, intent, _, _ = _rule_based_reply(
+                    message, {"has_customer": True}, [], []
+                )
+                self.assertEqual(intent, expected)
+
+    def test_security_wording_still_routes_to_security(self):
+        for message in ("how do I secure my account", "what is phishing", "someone asked for my otp"):
+            with self.subTest(message=message):
+                _, intent, _, _ = _rule_based_reply(
+                    message, {"has_customer": True}, [], []
+                )
+                self.assertEqual(intent, "SECURITY_GUIDANCE")
 
 
 if __name__ == "__main__":

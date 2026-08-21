@@ -6,6 +6,21 @@ Run: uvicorn gateway:app --reload --port 8002
 import os
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
+
+# Load the same .env main.py uses, and load it BEFORE the os.environ reads below — those run
+# at import time, so a later load would leave BANKAI_API_KEY empty.
+#
+# Without this the gateway started fine and only failed at the moment a customer pressed
+# Transfer, with "BANKAI_API_KEY not set; set env and restart" — after the transaction id had
+# already been issued. The key was sitting in .env the whole time; main.py read it and the
+# gateway did not, so whether payments worked depended on how the process happened to be
+# launched.
+_env_file = Path(__file__).resolve().parent / ".env"
+if _env_file.exists():
+    from dotenv import load_dotenv
+
+    load_dotenv(_env_file)
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request

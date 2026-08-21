@@ -1,5 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import PlatformSidebar from "./components/PlatformSidebar";
+import AgentInbox from "./components/AgentInbox";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
@@ -279,7 +280,12 @@ function CareMetricsPanel({ adminFetch, platformTenantId, careModelRegistered, t
     setLoading(true);
     setError(null);
     try {
-      const res = await adminFetch(`${API_BASE}/api/v1/admin/care/metrics`);
+      // Scoped to the selected bank. Without tenant_id the endpoint sums every tenant's
+      // traffic, so this screen showed one bank the others' conversations.
+      const qs = platformTenantId
+        ? `?tenant_id=${encodeURIComponent(platformTenantId)}`
+        : "";
+      const res = await adminFetch(`${API_BASE}/api/v1/admin/care/metrics${qs}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || res.statusText);
       setMetrics(data);
@@ -644,6 +650,8 @@ function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegi
   const [ccCare, setCcCare] = useState(null);
   const [gateFraud, setGateFraud] = useState(null);
   const [gateCare, setGateCare] = useState(null);
+  const [guardrails, setGuardrails] = useState(null);
+  const [shadowBusy, setShadowBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState(null);
 
@@ -705,10 +713,38 @@ function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegi
         const d = bodies[idx];
         setErr(typeof d?.detail === "string" ? d.detail : "Some observability endpoints failed");
       }
+      try {
+        const gr = await adminFetch(`${API_BASE}/api/v1/admin/monitoring/guardrails?tenant_id=${tid}`);
+        setGuardrails(gr.ok ? await gr.json() : null);
+      } catch (_) {
+        setGuardrails(null);
+      }
     } catch (e) {
       setErr(e.message || "Load failed");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function toggleShadow(enabled) {
+    if (!platformTenantId) return;
+    setShadowBusy(true);
+    setErr(null);
+    try {
+      const res = await adminFetch(`${API_BASE}/api/v1/admin/monitoring/shadow-scoring`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant_id: platformTenantId, enabled }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => null);
+        throw new Error(d?.detail || "Toggle failed");
+      }
+      await load();
+    } catch (e) {
+      setErr(e.message || "Toggle failed");
+    } finally {
+      setShadowBusy(false);
     }
   }
 
@@ -752,18 +788,118 @@ function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegi
 
   function ccRow(label, row) {
     if (!row) return null;
+    const pct = (v) => (v != null ? `${(v * 100).toFixed(0)}%` : "—");
+    const compared = row.compared_traces || 0;
     return (
       <div className="rounded border border-slate-800 bg-slate-950/40 p-3 text-xs text-slate-300">
         <p className="text-[10px] text-slate-500 uppercase mb-1">{label} champion/challenger (24h)</p>
-        <span>Traces {row.total_traces}</span>
-        <span className="mx-2 text-slate-600">·</span>
-        <span>Compared {row.compared_traces}</span>
-        {row.disagree_rate != null && (
-          <>
-            <span className="mx-2 text-slate-600">·</span>
-            <span>Disagree {(row.disagree_rate * 100).toFixed(1)}%</span>
-          </>
+        <div>
+          <span>Traces {row.total_traces}</span>
+          <span className="mx-2 text-slate-600">·</span>
+          <span>Compared {compared}</span>
+          {row.disagree_rate != null && (
+            <>
+              <span className="mx-2 text-slate-600">·</span>
+              <span>Disagree {(row.disagree_rate * 100).toFixed(1)}%</span>
+            </>
+          )}
+        </div>
+        {compared > 0 && (
+          <div className="mt-2 flex flex-col gap-1 text-[11px] border-t border-slate-800 pt-2">
+            <div className="flex justify-between gap-3">
+              <span className="text-slate-500">Champion <span className="font-mono text-slate-400">{row.champion_model_version || "—"}</span></span>
+              <span className="text-slate-300">approve {pct(row.champion_approve_rate)} · OTP {pct(row.champion_otp_rate)} · block {pct(row.champion_block_rate)}</span>
+            </div>
+            <div className="flex justify-between gap-3">
+              <span className="text-slate-500">Challenger <span className="font-mono text-purple-300">{row.challenger_model_version || "—"}</span></span>
+              <span className="text-slate-300">approve {pct(row.challenger_approve_rate)} · OTP {pct(row.challenger_otp_rate)} · block {pct(row.challenger_block_rate)}</span>
+            </div>
+          </div>
         )}
+      </div>
+    );
+  }
+
+  function vsPanel(label, row) {
+    if (!row || !row.compared_traces) return null;
+    const pctNum = (v) => (v != null ? v * 100 : 0);
+    const fmt = (v) => (v != null ? `${(v * 100).toFixed(0)}%` : "—");
+    const metrics = [
+      { key: "approve", champ: row.champion_approve_rate, chal: row.challenger_approve_rate },
+      { key: "OTP", champ: row.champion_otp_rate, chal: row.challenger_otp_rate },
+      { key: "block", champ: row.champion_block_rate, chal: row.challenger_block_rate },
+    ];
+    const disagree = row.disagree_rate != null ? row.disagree_rate : null;
+    const takeaway =
+      disagree === 0
+        ? "Models agree on every payment — the challenger behaves like the champion. Train the challenger on newer or different data to see a real difference."
+        : `The models disagreed on ${(disagree * 100).toFixed(1)}% of payments — review where and why before promoting the challenger.`;
+    return (
+      <div className="rounded-lg border border-purple-800/40 bg-slate-900/50 p-4">
+        <div className="flex items-center justify-between mb-2">
+          <p className="text-[10px] text-slate-500 uppercase tracking-wider">Challenger vs Champion — {label}</p>
+          <span className="text-[10px] text-slate-500">{row.compared_traces} compared · 24h</span>
+        </div>
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-x-3 mb-3 text-[11px]">
+          <span className="text-right font-mono text-slate-400">{row.champion_model_version || "champion"}</span>
+          <span className="text-slate-600 uppercase text-[9px]">vs</span>
+          <span className="font-mono text-purple-300">{row.challenger_model_version || "challenger"}</span>
+        </div>
+        <div className="flex flex-col gap-2.5">
+          {metrics.map((m) => (
+            <div key={m.key} className="grid grid-cols-[1fr_auto_1fr] items-center gap-x-3">
+              <div className="flex items-center gap-2 justify-end">
+                <span className="text-[11px] text-slate-300 tabular-nums">{fmt(m.champ)}</span>
+                <div className="h-1.5 rounded bg-slate-500" style={{ width: `${Math.max(2, pctNum(m.champ))}%` }} />
+              </div>
+              <span className="text-[10px] text-slate-500 uppercase w-12 text-center">{m.key}</span>
+              <div className="flex items-center gap-2">
+                <div className="h-1.5 rounded bg-purple-500/70" style={{ width: `${Math.max(2, pctNum(m.chal))}%` }} />
+                <span className="text-[11px] text-slate-300 tabular-nums">{fmt(m.chal)}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+        <p className="text-[11px] text-slate-400 mt-3 pt-2 border-t border-slate-800">
+          <span className="text-slate-500">Disagreement:</span>{" "}
+          <span className="text-slate-200">{disagree != null ? `${(disagree * 100).toFixed(1)}%` : "—"}</span> — {takeaway}
+        </p>
+      </div>
+    );
+  }
+
+  function guardrailsPanel() {
+    if (!guardrails) return null;
+    const g = guardrails;
+    const chip = (on) => (on ? <b className="text-emerald-400">on</b> : <b className="text-slate-400">off</b>);
+    const shadowOn = !!(g.shadow_scoring_global || g.shadow_scoring_tenant);
+    return (
+      <div className="rounded-lg border border-slate-700 bg-slate-900/50 p-4">
+        <p className="text-[10px] text-slate-500 uppercase tracking-wider mb-3">Guardrails &amp; runtime toggles</p>
+        <div className="flex flex-col gap-2 text-xs">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-slate-300">Strict mapper enforcement <span className="text-slate-500">(deploy-controlled)</span></span>
+            {chip(g.strict_mapper_enforcement)}
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-slate-300">Model fallback allowed <span className="text-slate-500">(deploy-controlled)</span></span>
+            {chip(g.allow_model_fallback)}
+          </div>
+          <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800">
+            <span className="text-slate-300">Challenger (shadow) scoring <span className="text-slate-500">(per-bank · runtime)</span></span>
+            <button
+              type="button"
+              onClick={() => toggleShadow(!shadowOn)}
+              disabled={shadowBusy || g.shadow_scoring_global}
+              className={`px-2.5 py-1 rounded border text-[11px] uppercase tracking-wider disabled:opacity-50 ${shadowOn ? "border-emerald-500/60 bg-emerald-900/35 text-emerald-200" : "border-slate-600 text-slate-300"}`}
+            >
+              {shadowBusy ? "…" : shadowOn ? "On — turn off" : "Off — turn on"}
+            </button>
+          </div>
+          {g.shadow_scoring_global && (
+            <p className="text-[10px] text-slate-500">Shadow scoring is on globally (env), so the per-bank toggle is overridden.</p>
+          )}
+        </div>
       </div>
     );
   }
@@ -840,6 +976,11 @@ function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegi
         {fraudModelRegistered && ccRow("Fraud", ccFraud)}
         {careModelRegistered && ccRow("Care", ccCare)}
       </div>
+      <div className="grid md:grid-cols-2 gap-3">
+        {fraudModelRegistered && vsPanel("Fraud", ccFraud)}
+        {careModelRegistered && vsPanel("Care", ccCare)}
+      </div>
+      {guardrailsPanel()}
       <div className="grid md:grid-cols-2 gap-3">
         {fraudModelRegistered && gateRow("Fraud", gateFraud)}
         {careModelRegistered && gateRow("Care", gateCare)}
@@ -2972,6 +3113,7 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
   const [fraudDriftStatus, setFraudDriftStatus] = useState(null);
   const [splitLoadingId, setSplitLoadingId] = useState(null);
   const [qualityLoadingId, setQualityLoadingId] = useState(null);
+  const [reportLoadingId, setReportLoadingId] = useState(null);
   const [qualityModal, setQualityModal] = useState(null);
   const [qualityByUpload, setQualityByUpload] = useState({});
   const [recoCfg, setRecoCfg] = useState({
@@ -2980,6 +3122,11 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
     trust_amber_min: "0.52",
   });
   const [recoCfgLoading, setRecoCfgLoading] = useState(false);
+  // Which threshold button is mid-flight, and which one just succeeded. The result banner
+  // renders at the top of a long page, so a save could complete with no visible change
+  // anywhere near the button that was clicked.
+  const [recoCfgBusy, setRecoCfgBusy] = useState(null); // "save" | "reset" | null
+  const [recoCfgSaved, setRecoCfgSaved] = useState(null);
 
   async function loadUploads(nextModel = modelType) {
     try {
@@ -3083,7 +3230,27 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
         body: form,
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || res.statusText);
+      if (!res.ok) {
+        // A contract rejection arrives as an object, not a string. Passing it to Error()
+        // produced "[object Object]" — so a file rejected for missing columns looked like
+        // a button that did nothing, and there was no way to learn which columns.
+        const d = data?.detail;
+        if (d && typeof d === "object" && Array.isArray(d.errors)) {
+          const missing = new Set();
+          d.errors.forEach((e) => {
+            String(e).split("\n").forEach((line) => {
+              const m = line.match(/^([a-z_]+)$/);
+              if (m) missing.add(m[1]);
+            });
+          });
+          const cols = missing.size ? ` Missing column(s): ${[...missing].join(", ")}.` : "";
+          throw new Error(
+            `File rejected — it does not match the ${d.contract_version || "v1"} ` +
+            `${modelType} format.${cols} First problem: ${String(d.errors[0]).split("\n")[0]}`
+          );
+        }
+        throw new Error(typeof d === "string" ? d : res.statusText);
+      }
       setMsg(`Uploaded ${data.filename} (${data.row_count} rows).`);
       setFile(null);
       await loadUploads(modelType);
@@ -3094,20 +3261,25 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
     }
   }
 
-  async function triggerTrain(uploadId) {
+  async function triggerTrain(uploadId, asChallenger = false) {
     setTrainPendingId(uploadId);
     setLoading(true);
     setMsg(null);
     try {
       const form = new FormData();
       form.append("upload_id", uploadId);
+      if (asChallenger) form.append("as_challenger", "true");
       const res = await adminFetch(`${API_BASE}/api/v1/admin/training/${modelType}/trigger`, {
         method: "POST",
         body: form,
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || res.statusText);
-      setMsg(data.message || "Training started.");
+      setMsg(
+        asChallenger
+          ? "Challenger training started — it will register as a shadow model to compare against the champion."
+          : data.message || "Training started."
+      );
       await loadUploads(modelType);
     } catch (err) {
       setMsg(err.message || "Failed to start training");
@@ -3268,8 +3440,165 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
     }
   }
 
+  async function downloadFraudValidationReport(uploadId) {
+    setReportLoadingId(uploadId);
+    setMsg(null);
+    try {
+      const res = await adminFetch(
+        `${API_BASE}/api/v1/admin/training/fraud/validation-report?upload_id=${uploadId}&method=holdout`
+      );
+      if (!res.ok) {
+        let detail = res.statusText;
+        try {
+          const j = await res.json();
+          detail = j.detail || detail;
+        } catch (_) {}
+        throw new Error(detail);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `fraud-validation-${uploadId.slice(0, 8)}.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setMsg(err.message || "Validation report failed");
+    } finally {
+      setReportLoadingId(null);
+    }
+  }
+
+  async function downloadFraudFairnessAudit(uploadId) {
+    setReportLoadingId(uploadId);
+    setMsg(null);
+    try {
+      const res = await adminFetch(
+        `${API_BASE}/api/v1/admin/training/fraud/fairness-audit?upload_id=${uploadId}`
+      );
+      if (!res.ok) {
+        let detail = res.statusText;
+        try {
+          const j = await res.json();
+          detail = j.detail || detail;
+        } catch (_) {}
+        throw new Error(detail);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `fairness-audit-${uploadId.slice(0, 8)}.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setMsg(err.message || "Fairness audit failed");
+    } finally {
+      setReportLoadingId(null);
+    }
+  }
+
+  async function downloadFraudModelCard(uploadId) {
+    setReportLoadingId(uploadId);
+    setMsg(null);
+    try {
+      const res = await adminFetch(
+        `${API_BASE}/api/v1/admin/training/fraud/model-card?upload_id=${uploadId}`
+      );
+      if (!res.ok) {
+        let detail = res.statusText;
+        try {
+          const j = await res.json();
+          detail = j.detail || detail;
+        } catch (_) {}
+        throw new Error(detail);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `model-card-fraud-${uploadId.slice(0, 8)}.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setMsg(err.message || "Model card failed");
+    } finally {
+      setReportLoadingId(null);
+    }
+  }
+
+  async function downloadFraudModelCardPdf(uploadId) {
+    setReportLoadingId(uploadId);
+    setMsg(null);
+    try {
+      const res = await adminFetch(
+        `${API_BASE}/api/v1/admin/training/fraud/model-card.pdf?upload_id=${uploadId}`
+      );
+      if (!res.ok) {
+        let detail = res.statusText;
+        try {
+          const j = await res.json();
+          detail = j.detail || detail;
+        } catch (_) {}
+        throw new Error(detail);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `model-card-fraud-${uploadId.slice(0, 8)}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setMsg(err.message || "Model card PDF failed");
+    } finally {
+      setReportLoadingId(null);
+    }
+  }
+
+  async function downloadCareValidationReport(uploadId) {
+    setReportLoadingId(uploadId);
+    setMsg(null);
+    try {
+      const res = await adminFetch(
+        `${API_BASE}/api/v1/admin/training/care/validation-report?upload_id=${uploadId}`
+      );
+      if (!res.ok) {
+        let detail = res.statusText;
+        try {
+          const j = await res.json();
+          detail = j.detail || detail;
+        } catch (_) {}
+        throw new Error(detail);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `care-validation-${uploadId.slice(0, 8)}.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setMsg(err.message || "Validation report failed");
+    } finally {
+      setReportLoadingId(null);
+    }
+  }
+
   async function saveCareRecoConfig() {
     setMsg(null);
+    setRecoCfgBusy("save");
+    setRecoCfgSaved(null);
     try {
       const form = new FormData();
       form.append("trust_green_min", String(Number(recoCfg.trust_green_min)));
@@ -3287,14 +3616,20 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
         trust_amber_min: String(data.trust_amber_min),
       });
       setMsg("Recommendation thresholds saved.");
+      setRecoCfgSaved("save");
+      setTimeout(() => setRecoCfgSaved((v) => (v === "save" ? null : v)), 2500);
       await loadUploads("care");
     } catch (err) {
       setMsg(err.message || "Failed to save recommendation config");
+    } finally {
+      setRecoCfgBusy(null);
     }
   }
 
   async function resetCareRecoConfig() {
     setMsg(null);
+    setRecoCfgBusy("reset");
+    setRecoCfgSaved(null);
     try {
       const res = await adminFetch(`${API_BASE}/api/v1/admin/training/care/retrain-reco-config/reset`, {
         method: "POST",
@@ -3307,9 +3642,13 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
         trust_amber_min: String(data.trust_amber_min),
       });
       setMsg("Recommendation thresholds reset to env defaults.");
+      setRecoCfgSaved("reset");
+      setTimeout(() => setRecoCfgSaved((v) => (v === "reset" ? null : v)), 2500);
       await loadUploads("care");
     } catch (err) {
       setMsg(err.message || "Failed to reset recommendation config");
+    } finally {
+      setRecoCfgBusy(null);
     }
   }
 
@@ -3558,18 +3897,24 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
               <button
                 type="button"
                 onClick={saveCareRecoConfig}
-                disabled={loading || recoCfgLoading}
+                disabled={loading || recoCfgLoading || recoCfgBusy !== null}
                 className="w-full px-4 py-2 rounded-md border border-fuchsia-500 bg-fuchsia-900/40 text-fuchsia-200 text-xs tracking-wider uppercase disabled:opacity-50"
               >
-                {recoCfgLoading ? "Loading..." : "Save thresholds"}
+                {recoCfgBusy === "save"
+                  ? "Saving..."
+                  : recoCfgSaved === "save"
+                    ? "Saved ✓"
+                    : recoCfgLoading
+                      ? "Loading..."
+                      : "Save thresholds"}
               </button>
               <button
                 type="button"
                 onClick={resetCareRecoConfig}
-                disabled={loading || recoCfgLoading}
+                disabled={loading || recoCfgLoading || recoCfgBusy !== null}
                 className="w-full px-4 py-2 rounded-md border border-slate-500 bg-slate-900/60 text-slate-200 text-xs tracking-wider uppercase disabled:opacity-50"
               >
-                Reset defaults
+                {recoCfgBusy === "reset" ? "Resetting..." : recoCfgSaved === "reset" ? "Reset ✓" : "Reset defaults"}
               </button>
             </div>
           </div>
@@ -3682,6 +4027,21 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
                           ? `Retrain ${modelType}`
                           : `Train ${modelType}`}
                       </button>
+                      {/* A challenger only means something when there is a champion to compare
+                          it against. Offering it for a tenant with no registered model of this
+                          type invites training a shadow model that shadows nothing. */}
+                      {u.status === "TRAINED" &&
+                        (modelType === "fraud" ? fraudModelRegistered : careModelRegistered) && (
+                        <button
+                          type="button"
+                          onClick={() => triggerTrain(u.id, true)}
+                          disabled={loading || trainPendingId === u.id || u.status === "TRAINING"}
+                          title="Train a challenger from this dataset — registers as a shadow model to compare against the live champion (does not replace it)"
+                          className="px-2.5 py-1.5 rounded border border-purple-500/60 bg-purple-900/35 text-purple-200 text-[11px] uppercase tracking-wider disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          {trainPendingId === u.id ? "Starting..." : "Train challenger"}
+                        </button>
+                      )}
                       {u.status === "TRAINED" && (
                         <button
                           type="button"
@@ -3707,9 +4067,14 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
                           type="button"
                           onClick={() => autoSplitCareUpload(u.id)}
                           disabled={splitLoadingId === u.id || loading}
+                          title={
+                            u.status === "TRAINED"
+                              ? "Writes this upload's held-out rows to a file so Test external can score against them. Training already held these rows back, so Test on upload does not need this."
+                              : "Splits this upload 80/20 and saves the 20% as the default external holdout file."
+                          }
                           className="px-2.5 py-1.5 rounded border border-violet-500/60 bg-violet-900/35 text-violet-200 text-[11px] uppercase tracking-wider disabled:opacity-50"
                         >
-                          {splitLoadingId === u.id ? "Splitting…" : "Auto split"}
+                          {splitLoadingId === u.id ? "Splitting…" : u.status === "TRAINED" ? "Export holdout" : "Auto split"}
                         </button>
                       )}
                       {modelType === "care" && (
@@ -3722,6 +4087,17 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
                           {qualityLoadingId === u.id ? "Analyzing…" : "Data quality"}
                         </button>
                       )}
+                      {modelType === "care" && u.status === "TRAINED" && (
+                        <button
+                          type="button"
+                          onClick={() => downloadCareValidationReport(u.id)}
+                          disabled={reportLoadingId === u.id || loading}
+                          title="Download an honest holdout validation report (HTML) to share with a bank"
+                          className="px-2.5 py-1.5 rounded border border-emerald-500/60 bg-emerald-900/35 text-emerald-200 text-[11px] uppercase tracking-wider disabled:opacity-50"
+                        >
+                          {reportLoadingId === u.id ? "Building…" : "Validation report"}
+                        </button>
+                      )}
                       {modelType === "fraud" && (
                         <button
                           type="button"
@@ -3730,6 +4106,50 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
                           className="px-2.5 py-1.5 rounded border border-fuchsia-500/60 bg-fuchsia-900/35 text-fuchsia-200 text-[11px] uppercase tracking-wider disabled:opacity-50"
                         >
                           {qualityLoadingId === u.id ? "Analyzing…" : "Data quality"}
+                        </button>
+                      )}
+                      {modelType === "fraud" && u.status === "TRAINED" && (
+                        <button
+                          type="button"
+                          onClick={() => downloadFraudValidationReport(u.id)}
+                          disabled={reportLoadingId === u.id || loading}
+                          title="Download an honest holdout validation report (HTML) to share with a bank"
+                          className="px-2.5 py-1.5 rounded border border-emerald-500/60 bg-emerald-900/35 text-emerald-200 text-[11px] uppercase tracking-wider disabled:opacity-50"
+                        >
+                          {reportLoadingId === u.id ? "Building…" : "Validation report"}
+                        </button>
+                      )}
+                      {modelType === "fraud" && u.status === "TRAINED" && (
+                        <button
+                          type="button"
+                          onClick={() => downloadFraudModelCard(u.id)}
+                          disabled={reportLoadingId === u.id || loading}
+                          title="Download the model card — the governance document a model-risk committee reads"
+                          className="px-2.5 py-1.5 rounded border border-teal-500/60 bg-teal-900/35 text-teal-200 text-[11px] uppercase tracking-wider disabled:opacity-50"
+                        >
+                          {reportLoadingId === u.id ? "Building…" : "Model card"}
+                        </button>
+                      )}
+                      {modelType === "fraud" && u.status === "TRAINED" && (
+                        <button
+                          type="button"
+                          onClick={() => downloadFraudModelCardPdf(u.id)}
+                          disabled={reportLoadingId === u.id || loading}
+                          title="Download the model card as a PDF to share with a model-risk committee"
+                          className="px-2.5 py-1.5 rounded border border-teal-500/40 bg-teal-900/25 text-teal-200 text-[11px] uppercase tracking-wider disabled:opacity-50"
+                        >
+                          {reportLoadingId === u.id ? "Building…" : "Model card (PDF)"}
+                        </button>
+                      )}
+                      {modelType === "fraud" && u.status === "TRAINED" && (
+                        <button
+                          type="button"
+                          onClick={() => downloadFraudFairnessAudit(u.id)}
+                          disabled={reportLoadingId === u.id || loading}
+                          title="Download the bias/fairness audit — decision & error rates across customer segments"
+                          className="px-2.5 py-1.5 rounded border border-amber-500/60 bg-amber-900/35 text-amber-200 text-[11px] uppercase tracking-wider disabled:opacity-50"
+                        >
+                          {reportLoadingId === u.id ? "Building…" : "Fairness audit"}
                         </button>
                       )}
                     </div>
@@ -3772,7 +4192,10 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
                   {" "}
                   {testModal.upload_id === "external_holdout"
                     ? "Using external holdout file."
-                    : "Using holdout test split when available."}
+                    : testModal.sampled
+                      ? `Sampled ${testModal.n_scored} of ${testModal.holdout_total} held-out rows.`
+                      : "Scored every held-out row."}
+                  {testModal.scored_model ? ` Scored with the ${testModal.scored_model}.` : ""}
                 </>
               )}
             </p>
@@ -3810,13 +4233,29 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
                 </>
               )}
             </div>
+            {/* retrain_locked is a fraud-only gate — the care evaluator always returns false.
+                Branching on it meant every care result, including a perfect one, was captioned
+                "Below quality thresholds". Care now reads its own accuracy. */}
             {testModal.retrain_locked ? (
               <div className="rounded-md border border-amber-500/50 bg-amber-950/30 px-3 py-2 text-xs text-amber-100 mb-3">
                 Retrain locked for this upload — manual train button disabled until you upload a new dataset.
               </div>
-            ) : (
+            ) : modelType === "fraud" ? (
               <div className="rounded-md border border-slate-600 bg-slate-900/50 px-3 py-2 text-xs text-slate-300 mb-3">
                 Below quality thresholds — you can run manual train again if you want a new model.
+              </div>
+            ) : testModal.accuracy >= 0.9 ? (
+              <div className="rounded-md border border-emerald-600/50 bg-emerald-950/25 px-3 py-2 text-xs text-emerald-100 mb-3">
+                Above quality thresholds — this model is ready to serve. Scores this high on a dataset written to a
+                template are an upper bound; real customer wording will be messier.
+              </div>
+            ) : testModal.accuracy >= 0.8 ? (
+              <div className="rounded-md border border-slate-600 bg-slate-900/50 px-3 py-2 text-xs text-slate-300 mb-3">
+                Usable, with room to improve — add more examples for the intents scoring lowest below, then train again.
+              </div>
+            ) : (
+              <div className="rounded-md border border-amber-500/50 bg-amber-950/30 px-3 py-2 text-xs text-amber-100 mb-3">
+                Below quality thresholds — add more examples for the weak intents below and run manual train again.
               </div>
             )}
             <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-1">Sample predictions</div>
@@ -4185,11 +4624,11 @@ function TriggerFraudTrain({ adminFetch }) {
     <div>
       <div className="flex flex-wrap items-center gap-2 mb-2">
         <span className="inline-flex items-center rounded-md border border-amber-500/50 bg-amber-950/35 px-2.5 py-1 text-[10px] font-bold tracking-wider text-amber-200">
-          Scheduled / DB retrain
+          Retrain from database
         </span>
         <span className="text-[11px] text-slate-500 max-w-xl">
-          Runs the standard trainer over labelled <code className="text-slate-400">FraudOutcome</code> rows already in
-          the database — not tied to a CSV upload above.
+          Trains over labelled <code className="text-slate-400">FraudOutcome</code> rows already in the database — not
+          tied to a CSV upload above. The same job runs automatically on the platform schedule; this button runs it now.
         </span>
       </div>
       <p className="text-[10px] text-slate-500 uppercase mb-2">Trigger fraud train</p>
@@ -4226,7 +4665,7 @@ function TriggerFraudTrain({ adminFetch }) {
   );
 }
 
-function FraudTab({ adminFetch, platformTenantId, fraudModelRegistered, tenantRegLoading, onOpenModelRegistry }) {
+function FraudTab({ adminFetch, platformTenantId, activeBankName, fraudModelRegistered, tenantRegLoading, onOpenModelRegistry }) {
   const [alerts, setAlerts] = useState([]);
   const [alertsLoading, setAlertsLoading] = useState(false);
   const [alertsError, setAlertsError] = useState(null);
@@ -4313,16 +4752,20 @@ function FraudTab({ adminFetch, platformTenantId, fraudModelRegistered, tenantRe
       setReviewAlertsLoading(false);
     }
     try {
-      const params = new URLSearchParams({ limit: "200" }).toString();
+      // Ask the server for the decisions this tab shows, rather than pulling a page of
+      // recent activity and filtering it here. A tenant with 1,621 blocked payments whose
+      // latest 200 were all OTP challenges produced an empty "blocked" tab under the old
+      // approach — the rows existed, they were just outside the window that was fetched.
+      const wanted = ["REQUEST_OTP", "BLOCK", "SOFT_DECLINE", "MANUAL_REVIEW", "LIMITED_APPROVAL"];
+      const params = new URLSearchParams({
+        limit: "200",
+        decision: (activeReviewCfg?.decisions || wanted).join(","),
+      }).toString();
       const tRes = await adminFetch(`${API_BASE}/api/v1/fraud/transactions?${params}`);
       const tData = await tRes.json();
       if (!tRes.ok) throw new Error(tData.detail || tRes.statusText);
       const rows = Array.isArray(tData) ? tData : [];
-      setReviewTx(
-        rows.filter((r) =>
-          ["REQUEST_OTP", "BLOCK", "SOFT_DECLINE", "MANUAL_REVIEW", "LIMITED_APPROVAL"].includes(r?.decision),
-        ),
-      );
+      setReviewTx(rows.filter((r) => wanted.includes(r?.decision)));
       setReviewTxPage(1);
     } catch (err) {
       setReviewTx([]);
@@ -4595,6 +5038,17 @@ function FraudTab({ adminFetch, platformTenantId, fraudModelRegistered, tenantRe
   };
 
   const activeReviewCfg = reviewQueueConfig[reviewQueueMode] || reviewQueueConfig["stepup-block"];
+
+  // The queue is now fetched per tab, so changing tab has to refetch. The effect above only
+  // watches the tenant, which was harmless while every tab filtered the same downloaded page
+  // and is not any more: without this, switching to "blocked" would keep showing whichever
+  // decisions were fetched on mount.
+  useEffect(() => {
+    if (!platformTenantId) return;
+    loadReviewQueue();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewQueueMode]);
+
   const filteredReviewAlerts = Array.isArray(reviewAlerts)
     ? reviewAlerts.filter((a) => !activeReviewCfg.alertTypes || activeReviewCfg.alertTypes.includes(a.alert_type))
     : [];
@@ -4896,7 +5350,33 @@ function FraudTab({ adminFetch, platformTenantId, fraudModelRegistered, tenantRe
               </thead>
               <tbody>
                 {filteredReviewTx.length === 0 && !reviewTxLoading && (
-                  <tr><td colSpan={7} className="p-4 text-slate-500">No {activeReviewCfg.label} decisions in last 200.</td></tr>
+                  <tr><td colSpan={7} className="p-4 text-slate-400">
+                    {reviewTx.length === 0 ? (
+                      /* Nothing actionable at all for this bank — almost always the wrong
+                         bank is selected. Saying "no BLOCK decisions" here is true and
+                         useless: it reads as a broken screen rather than an empty one. */
+                      <>
+                        <span className="text-slate-200">
+                          {activeBankName || "This bank"} has no scored transactions yet.
+                        </span>
+                        <span className="block mt-1 text-xs text-slate-500">
+                          Nothing has been through fraud scoring for it. Switch banks at the
+                          top, or send a payment through the app or simulator to create some.
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-slate-200">
+                          No {activeReviewCfg.label} decisions in the last 200 scored.
+                        </span>
+                        <span className="block mt-1 text-xs text-slate-500">
+                          {activeBankName || "This bank"} has {reviewTx.length} recent
+                          decision{reviewTx.length === 1 ? "" : "s"}, none of them{" "}
+                          {activeReviewCfg.label}. Try another tab.
+                        </span>
+                      </>
+                    )}
+                  </td></tr>
                 )}
                 {filteredReviewTx
                   .slice((reviewTxPage - 1) * pageSize, reviewTxPage * pageSize)
@@ -7101,7 +7581,7 @@ function Header({ email, bankLabel, onLogout }) {
           <div className="w-2.5 h-2.5 rounded-full bg-cyan-300 shadow-[0_0_12px] shadow-cyan-300/60 animate-pulse" />
           <span className="text-slate-400 text-[11px] tracking-[0.24em] uppercase">Admin Console</span>
         </div>
-        <h1 className="m-0 text-2xl font-bold tracking-tight text-slate-100">BankAI Platform</h1>
+        <h1 className="m-0 text-2xl font-bold tracking-tight text-slate-100">TIGER EYE</h1>
         <p className="mt-1 text-slate-400 text-sm">
           {bankLabel ? (
             <>
@@ -7124,6 +7604,247 @@ function Header({ email, bankLabel, onLogout }) {
           </button>
         )}
       </div>
+    </div>
+  );
+}
+
+// Documents the care assistant is allowed to answer from. Everything here feeds the same
+// retrieval step: a customer question is compared against these by meaning, and the closest
+// passage — if any is genuinely close — is used to ground the reply.
+const KB_ACCEPTED = ".pdf,.docx,.txt,.md,.csv";
+
+function KnowledgeBasePanel({ adminFetch, platformTenantId, activeBankName }) {
+  const [docs, setDocs] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const [file, setFile] = useState(null);
+  const [category, setCategory] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const fileRef = useRef(null);
+
+  async function load() {
+    if (!platformTenantId) return;
+    setLoading(true);
+    setErr(null);
+    try {
+      const r = await adminFetch(
+        `${API_BASE}/api/v1/admin/knowledge?tenant_id=${encodeURIComponent(platformTenantId)}`
+      );
+      const d = await r.json();
+      if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Could not load documents");
+      setDocs(Array.isArray(d) ? d : []);
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [platformTenantId]);
+
+  async function upload(e) {
+    e?.preventDefault?.();
+    if (!file || !platformTenantId) return;
+    setBusy(true);
+    setErr(null);
+    setNotice(null);
+    try {
+      const body = new FormData();
+      body.append("file", file);
+      const qs = new URLSearchParams({ tenant_id: platformTenantId });
+      if (category.trim()) qs.set("category", category.trim());
+      const r = await adminFetch(`${API_BASE}/api/v1/admin/knowledge/upload?${qs}`, {
+        method: "POST",
+        body,
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Upload failed");
+      setNotice(
+        d.chunks_replaced
+          ? `Replaced “${d.document_name}” — ${d.chunks_created} passages now searchable.`
+          : `Added “${d.document_name}” — ${d.chunks_created} passages now searchable.`
+      );
+      // The encoder is optional; without it a document stores but can never be retrieved,
+      // which is worth saying out loud rather than showing a success message that isn't true.
+      if (d.embedded === false) {
+        setErr("Stored, but the search index is unavailable — this document cannot be found by customers yet. Re-upload once it is back.");
+      }
+      setFile(null);
+      if (fileRef.current) fileRef.current.value = "";
+      setCategory("");
+      load();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(documentName) {
+    if (!platformTenantId) return;
+    if (!window.confirm(`Remove “${documentName}”? Customers will stop getting answers from it.`)) return;
+    setErr(null);
+    setNotice(null);
+    try {
+      const qs = new URLSearchParams({ tenant_id: platformTenantId, document_name: documentName });
+      const r = await adminFetch(`${API_BASE}/api/v1/admin/knowledge?${qs}`, { method: "DELETE" });
+      const d = await r.json();
+      if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Could not remove");
+      setNotice(`Removed “${documentName}”.`);
+      load();
+    } catch (e) {
+      setErr(e.message);
+    }
+  }
+
+  function onDrop(e) {
+    e.preventDefault();
+    setDragging(false);
+    const f = e.dataTransfer?.files?.[0];
+    if (f) setFile(f);
+  }
+
+  const totalPassages = docs.reduce((n, d) => n + (d.chunks || 0), 0);
+
+  if (!platformTenantId) {
+    return (
+      <div className="max-w-3xl space-y-4">
+        <p className="text-slate-400 text-[11px] tracking-wider uppercase">Knowledge base</p>
+        <p className="text-sm text-slate-400">
+          Select a bank first — documents are stored per bank, and each bank's assistant only
+          ever reads its own.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-3xl space-y-6">
+      <div>
+        <p className="text-slate-400 text-[11px] tracking-wider uppercase">Knowledge base</p>
+        <p className="mt-2 text-sm text-slate-300">
+          Documents the assistant can answer {activeBankName ? `${activeBankName}'s` : "this bank's"} customers from.
+          A question is matched against these by meaning — so “are you open Saturday?” finds the
+          opening-hours paragraph without anyone writing that phrase down.
+        </p>
+        <p className="mt-1 text-xs text-slate-500">
+          If nothing here is actually about the question, nothing is used. A wrong paragraph is
+          worse than none.
+        </p>
+      </div>
+
+      {err && <p className="text-rose-400 text-sm">{err}</p>}
+      {notice && <p className="text-emerald-400 text-sm">{notice}</p>}
+
+      <form onSubmit={upload} className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
+        <div
+          onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={onDrop}
+          onClick={() => fileRef.current?.click()}
+          className={`cursor-pointer rounded-lg border-2 border-dashed px-4 py-8 text-center transition ${
+            dragging ? "border-emerald-500 bg-emerald-500/5" : "border-slate-700 hover:border-slate-600"
+          }`}
+        >
+          <p className="text-sm text-slate-200">
+            {file ? file.name : "Drop a document here, or click to choose"}
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500">
+            PDF, Word, text, Markdown or CSV — up to 10MB
+          </p>
+        </div>
+        <input
+          ref={fileRef}
+          type="file"
+          accept={KB_ACCEPTED}
+          className="hidden"
+          onChange={(e) => setFile(e.target.files?.[0] || null)}
+        />
+        <input
+          value={category}
+          onChange={(e) => setCategory(e.target.value)}
+          placeholder="Label (optional) — e.g. fees, cards, accounts"
+          className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+        />
+        <div className="flex items-center gap-3">
+          <button
+            type="submit"
+            disabled={!file || busy}
+            className="rounded bg-emerald-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
+          >
+            {busy ? "Reading document…" : "Add to knowledge base"}
+          </button>
+          <p className="text-[11px] text-slate-500">
+            Uploading a file with the same name replaces the old version.
+          </p>
+        </div>
+      </form>
+
+      <div className="rounded-xl border border-slate-800 bg-slate-900/50">
+        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+          <p className="text-sm text-slate-200">
+            {docs.length} document{docs.length === 1 ? "" : "s"}
+            {totalPassages > 0 && (
+              <span className="text-slate-500"> · {totalPassages} searchable passages</span>
+            )}
+          </p>
+          <button onClick={load} className="text-xs text-slate-400 hover:text-slate-200">
+            Refresh
+          </button>
+        </div>
+
+        {loading && <p className="px-4 py-6 text-sm text-slate-400">Loading…</p>}
+
+        {!loading && docs.length === 0 && (
+          <div className="px-4 py-8 text-center">
+            <p className="text-sm text-slate-300">Nothing uploaded yet.</p>
+            <p className="mt-1 text-xs text-slate-500">
+              Until a document is added, the assistant answers only from its built-in banking
+              topics. Add a tariff sheet or policy and it will start quoting this bank's own wording.
+            </p>
+          </div>
+        )}
+
+        {!loading && docs.length > 0 && (
+          <table className="w-full text-left text-xs">
+            <thead className="text-slate-500">
+              <tr>
+                <th className="px-4 py-2 font-normal">Document</th>
+                <th className="px-4 py-2 font-normal">Label</th>
+                <th className="px-4 py-2 font-normal tabular-nums">Passages</th>
+                <th className="px-4 py-2" />
+              </tr>
+            </thead>
+            <tbody>
+              {docs.map((d) => (
+                <tr key={d.document_name} className="border-t border-slate-800">
+                  <td className="px-4 py-2 text-slate-200">{d.document_name}</td>
+                  <td className="px-4 py-2 text-slate-400">{d.category || "—"}</td>
+                  <td className="px-4 py-2 text-slate-400 tabular-nums">{d.chunks}</td>
+                  <td className="px-4 py-2 text-right">
+                    <button
+                      onClick={() => remove(d.document_name)}
+                      className="text-rose-400 hover:text-rose-300"
+                    >
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <p className="text-[11px] text-slate-500">
+        Scanned PDFs cannot be read — they are pictures of text. Convert them, or upload the
+        original document instead.
+      </p>
     </div>
   );
 }
@@ -7510,7 +8231,7 @@ export default function App() {
   const showAuthLoading = Boolean(accessToken && meLoading);
 
   return (
-    <div className="h-screen overflow-hidden flex flex-col text-slate-100 bg-[radial-gradient(1200px_800px_at_20%_0%,rgba(56,189,248,0.18),transparent_60%),radial-gradient(900px_700px_at_90%_20%,rgba(34,197,94,0.10),transparent_55%),linear-gradient(180deg,#050812_0%,#060a14_55%,#04060e_100%)]">
+    <div className="h-screen overflow-hidden flex flex-col text-slate-100 bg-[#171B21]">
       {!canUseApp && (
         <div className="flex-1 flex items-center justify-center p-8">
           <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/80 p-8 shadow-xl">
@@ -7731,6 +8452,21 @@ export default function App() {
                   tenantRegLoading={tenantModelReg.loading}
                 />
               )}
+              {activeView === "escalations" && (
+                <AgentInbox
+                  adminFetch={adminFetch}
+                  platformTenantId={activeTenantId}
+                  activeBankName={activeBankName}
+                  currentUser={userMe?.email}
+                />
+              )}
+              {activeView === "knowledge" && (
+                <KnowledgeBasePanel
+                  adminFetch={adminFetch}
+                  platformTenantId={activeTenantId}
+                  activeBankName={activeBankName}
+                />
+              )}
               {activeView === "ops-cutover" && <OpsCutoverPanel adminFetch={adminFetch} />}
               {activeView === "observability" && (
                 <TenantObservabilityPanel
@@ -7793,6 +8529,7 @@ export default function App() {
                   <FraudTab
                     adminFetch={adminFetch}
                     platformTenantId={activeTenantId || undefined}
+                    activeBankName={activeBankName}
                     fraudModelRegistered={tenantModelReg.fraudRegistered}
                     tenantRegLoading={tenantModelReg.loading}
                     onOpenModelRegistry={() => setActiveView("model-registry")}

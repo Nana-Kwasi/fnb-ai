@@ -21,6 +21,12 @@ def backend_app_dir() -> Path:
 
 
 def packaged_fraud_models_dir() -> Path:
+    # Explicit per-run output override. Tenant training sets this (in the training
+    # subprocess only) so the model is written straight into the tenant's own directory,
+    # never transiting the shared default — this removes the copy step and its race.
+    out_override = os.getenv("FRAUD_MODEL_OUT_DIR", "").strip()
+    if out_override:
+        return Path(out_override)
     env_path = os.getenv("MODEL_PATH", "").strip()
     repo_fraud = repo_root() / "models" / "fraud"
     if env_path and env_path != "/models":

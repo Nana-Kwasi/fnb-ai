@@ -25,6 +25,20 @@ class Transaction(Base):
     device_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     ip_address_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     channel: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    # Who the money went to. Until this existed the graph could only link accounts through
+    # shared infrastructure (a handset, an IP), which catches a ring that is careless with
+    # devices and misses one that is not. Mule networks are defined by money movement, so a
+    # transfer edge is the single most direct ring signal available.
+    #
+    # Two columns because a counterparty is either on this bank's book or it is not:
+    #   counterparty_customer_id — internal, joins the account graph directly
+    #   counterparty_ref         — external (account/bank reference, hashed upstream); still
+    #                              useful, since several accounts paying one external ref is
+    #                              itself a funnel pattern
+    counterparty_customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        UuidType(), ForeignKey("customers.id"), nullable=True
+    )
+    counterparty_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="PENDING")
     tx_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)

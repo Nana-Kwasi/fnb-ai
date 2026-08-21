@@ -11,7 +11,7 @@ import {
   ScrollView,
 } from "react-native";
 import { useAuth } from "../context/AuthContext";
-import { registerUser } from "../api";
+import { registerUser, loginUser, makeBasicAuth } from "../api";
 
 export default function RegisterScreen({ onLogin, onSuccess }) {
   const { setUser } = useAuth();
@@ -42,7 +42,11 @@ export default function RegisterScreen({ onLogin, onSuccess }) {
         phone: phone.trim() || "",
         country: country.trim() || "GH",
       });
-      await setUser(u, p);
+      // Log in right after registering so we obtain the Care token + account id.
+      // Registration alone does not mint the Care JWT — only /api/auth/login does.
+      const authHeader = makeBasicAuth(u, p);
+      const out = await loginUser(authHeader);
+      await setUser(u, p, { accountId: out.account_id || null, careToken: out.care_token || null });
     } catch (e) {
       setError(e.message || "Registration failed");
     } finally {

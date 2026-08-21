@@ -1,43 +1,43 @@
 [
   {
     "feature": "amount",
-    "importance_gain": 42610.13906260661
+    "importance_gain": 35107.7337436676
   },
   {
     "feature": "txn_count_1h",
-    "importance_gain": 27.814699172973633
-  },
-  {
-    "feature": "total_amount_1h",
-    "importance_gain": 2.03666058951077e-05
-  },
-  {
-    "feature": "txn_count_24h",
-    "importance_gain": 25.727899551798142
-  },
-  {
-    "feature": "total_amount_24h",
-    "importance_gain": 141.25168336458572
-  },
-  {
-    "feature": "txn_count_7d",
-    "importance_gain": 242.59883069778232
-  },
-  {
-    "feature": "total_amount_7d",
-    "importance_gain": 483.1933292846591
-  },
-  {
-    "feature": "amount_vs_avg_ratio",
-    "importance_gain": 123.77365544842061
-  },
-  {
-    "feature": "is_new_device",
     "importance_gain": 0.0
   },
   {
+    "feature": "total_amount_1h",
+    "importance_gain": 0.0
+  },
+  {
+    "feature": "txn_count_24h",
+    "importance_gain": 7.653369903564453
+  },
+  {
+    "feature": "total_amount_24h",
+    "importance_gain": 21.222999572753906
+  },
+  {
+    "feature": "txn_count_7d",
+    "importance_gain": 63.47082996368408
+  },
+  {
+    "feature": "total_amount_7d",
+    "importance_gain": 211.02149772644043
+  },
+  {
+    "feature": "amount_vs_avg_ratio",
+    "importance_gain": 299.1538028717041
+  },
+  {
+    "feature": "is_new_device",
+    "importance_gain": 42.4827995300293
+  },
+  {
     "feature": "hour_of_day",
-    "importance_gain": 18.77989959832608
+    "importance_gain": 36.547430992126465
   },
   {
     "feature": "is_weekend",
@@ -45,7 +45,7 @@
   },
   {
     "feature": "days_since_last_txn",
-    "importance_gain": 153.97560547157352
+    "importance_gain": 175.0407576560974
   },
   {
     "feature": "customer_risk_score",
@@ -53,7 +53,7 @@
   },
   {
     "feature": "merchant_cat_risk",
-    "importance_gain": 346.3360061645508
+    "importance_gain": 0.0
   },
   {
     "feature": "devices_seen_last_30d_for_customer",
@@ -65,11 +65,7 @@
   },
   {
     "feature": "ips_seen_last_30d_for_customer",
-    "importance_gain": 76.32339480532261
-  },
-  {
-    "feature": "device_reuse_ratio",
-    "importance_gain": 0.006766099948436022
+    "importance_gain": 0.0
   },
   {
     "feature": "email_reuse_ratio",
@@ -77,23 +73,19 @@
   },
   {
     "feature": "device_fraud_ratio_90d",
-    "importance_gain": 161.85874221577842
-  },
-  {
-    "feature": "ip_fraud_ratio_90d",
-    "importance_gain": 137.82950278966564
-  },
-  {
-    "feature": "card_fraud_ratio_90d",
     "importance_gain": 0.0
   },
   {
+    "feature": "ip_fraud_ratio_90d",
+    "importance_gain": 272.05760192871094
+  },
+  {
     "feature": "merchant_fraud_rate_90d",
-    "importance_gain": 1438.0807617174528
+    "importance_gain": 0.0
   },
   {
     "feature": "merchant_volume_7d",
-    "importance_gain": 81.97556001710062
+    "importance_gain": 213.32004517316818
   },
   {
     "feature": "merchant_country_mismatch",
@@ -101,39 +93,39 @@
   },
   {
     "feature": "accounts_seen_for_device_7d",
-    "importance_gain": 2.912370067331693e-10
+    "importance_gain": 679.877498626709
   },
   {
     "feature": "accounts_seen_for_device_30d",
-    "importance_gain": 0.0
+    "importance_gain": 69.39799880981445
   },
   {
     "feature": "device_risk_score",
-    "importance_gain": 35.049938031472266
+    "importance_gain": 0.0
   },
   {
     "feature": "accounts_seen_for_ip_7d",
-    "importance_gain": 64.3240966796875
+    "importance_gain": 0.0
   },
   {
     "feature": "accounts_seen_for_ip_30d",
-    "importance_gain": 21.84694238329838
+    "importance_gain": 0.0
   },
   {
     "feature": "ip_risk_score",
-    "importance_gain": 20.740369655032396
+    "importance_gain": 0.0
   },
   {
     "feature": "merchant_fraud_rate_30d",
-    "importance_gain": 594.6486332810297
+    "importance_gain": 1959.5510873794556
   },
   {
     "feature": "merchant_transaction_volume_7d",
-    "importance_gain": 18.8747314470932
+    "importance_gain": 88.45271897315979
   },
   {
     "feature": "merchant_risk_score",
-    "importance_gain": 87.3568286895752
+    "importance_gain": 0.0
   },
   {
     "feature": "device_shared_account_count",
@@ -177,6 +169,26 @@
   },
   {
     "feature": "graph_risk_score",
-    "importance_gain": 127.9080610795063
+    "importance_gain": 0.0
+  },
+  {
+    "feature": "impossible_travel",
+    "importance_gain": 0.0
+  },
+  {
+    "feature": "travel_speed_kmh",
+    "importance_gain": 41.17359924316406
+  },
+  {
+    "feature": "velocity_ewma_1h",
+    "importance_gain": 0.0
+  },
+  {
+    "feature": "velocity_ewma_24h",
+    "importance_gain": 166.89066177606583
+  },
+  {
+    "feature": "graph_account_risk_score",
+    "importance_gain": 28.16770076751709
   }
 ]

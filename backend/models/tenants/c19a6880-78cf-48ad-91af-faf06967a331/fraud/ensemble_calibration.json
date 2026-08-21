@@ -1,0 +1,77 @@
+{
+ "fitted_at": "2026-07-28T00:33:55.763363+00:00",
+ "holdout_from": "2026-06-20T20:35:33+00:00",
+ "n": 1030,
+ "n_fraud": 110,
+ "n_eval": 412,
+ "n_eval_fraud": 38,
+ "evaluation": "out-of-sample: fitted on the first 60% of the holdout, measured on the rest",
+ "ece_before": 0.09795883495145633,
+ "ece_after": 0.007764772958467305,
+ "auc_before": 0.7860962566844919,
+ "auc_after": 0.7958767238952997,
+ "reliability_before": [
+  {
+   "band": "0.00-0.12",
+   "n": 370,
+   "predicted": 0.11118245945945948,
+   "actual": 0.032432432432432434
+  },
+  {
+   "band": "0.12-0.25",
+   "n": 11,
+   "predicted": 0.1401681818181818,
+   "actual": 0.0
+  },
+  {
+   "band": "0.25-0.38",
+   "n": 2,
+   "predicted": 0.28042999999999996,
+   "actual": 0.0
+  },
+  {
+   "band": "0.38-0.50",
+   "n": 9,
+   "predicted": 0.43217555555555554,
+   "actual": 0.6666666666666666
+  },
+  {
+   "band": "0.50-0.62",
+   "n": 5,
+   "predicted": 0.5454800000000001,
+   "actual": 1.0
+  },
+  {
+   "band": "0.62-0.75",
+   "n": 15,
+   "predicted": 0.68428,
+   "actual": 1.0
+  }
+ ],
+ "reliability_after": [
+  {
+   "band": "0.00-0.12",
+   "n": 379,
+   "predicted": 0.02827328672769167,
+   "actual": 0.0316622691292876
+  },
+  {
+   "band": "0.12-0.25",
+   "n": 4,
+   "predicted": 0.13415277056838826,
+   "actual": 0.0
+  },
+  {
+   "band": "0.75-0.88",
+   "n": 8,
+   "predicted": 0.7972563808012648,
+   "actual": 0.625
+  },
+  {
+   "band": "0.88-1.00",
+   "n": 21,
+   "predicted": 1.0,
+   "actual": 1.0
+  }
+ ]
+}

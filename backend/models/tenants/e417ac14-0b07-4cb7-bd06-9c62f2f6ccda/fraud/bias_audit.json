@@ -1,0 +1,185 @@
+{
+  "overall": {
+    "n": 3595,
+    "fraud_rate": 0.0848,
+    "auc": 0.8579,
+    "block_rate": 0.0492,
+    "fpr": 0.004,
+    "tpr": 0.5377,
+    "tp": 164,
+    "fp": 13,
+    "fn": 141,
+    "tn": 3277
+  },
+  "by_country": {},
+  "by_merchant_risk": {
+    "standard": {
+      "n": 3481,
+      "fraud_rate": 0.0707,
+      "auc": 0.8291,
+      "block_rate": 0.0385,
+      "fpr": 0.0034,
+      "tpr": 0.5,
+      "tp": 123,
+      "fp": 11,
+      "fn": 123,
+      "tn": 3224
+    },
+    "high_risk": {
+      "n": 114,
+      "fraud_rate": 0.5175,
+      "auc": 0.9267,
+      "block_rate": 0.3772,
+      "fpr": 0.0364,
+      "tpr": 0.6949,
+      "tp": 41,
+      "fp": 2,
+      "fn": 18,
+      "tn": 53
+    }
+  },
+  "by_hour_quartile": {
+    "night_00_06": {
+      "n": 365,
+      "fraud_rate": 0.1808,
+      "auc": 0.9468,
+      "block_rate": 0.137,
+      "fpr": 0.0067,
+      "tpr": 0.7273,
+      "tp": 48,
+      "fp": 2,
+      "fn": 18,
+      "tn": 297
+    },
+    "morning_06_12": {
+      "n": 977,
+      "fraud_rate": 0.0983,
+      "auc": 0.8592,
+      "block_rate": 0.0645,
+      "fpr": 0.0079,
+      "tpr": 0.5833,
+      "tp": 56,
+      "fp": 7,
+      "fn": 40,
+      "tn": 874
+    },
+    "afternoon_12_18": {
+      "n": 1600,
+      "fraud_rate": 0.0587,
+      "auc": 0.7876,
+      "block_rate": 0.0244,
+      "fpr": 0.002,
+      "tpr": 0.383,
+      "tp": 36,
+      "fp": 3,
+      "fn": 58,
+      "tn": 1503
+    },
+    "evening_18_24": {
+      "n": 653,
+      "fraud_rate": 0.075,
+      "auc": 0.8672,
+      "block_rate": 0.0383,
+      "fpr": 0.0017,
+      "tpr": 0.4898,
+      "tp": 24,
+      "fp": 1,
+      "fn": 25,
+      "tn": 603
+    }
+  },
+  "by_amount_tier": {
+    "micro": {
+      "n": 303,
+      "fraud_rate": 0.1914,
+      "auc": 0.8971,
+      "block_rate": 0.1749,
+      "fpr": 0.0245,
+      "tpr": 0.8103,
+      "tp": 47,
+      "fp": 6,
+      "fn": 11,
+      "tn": 239
+    },
+    "small": {
+      "n": 2296,
+      "fraud_rate": 0.0514,
+      "auc": 0.7199,
+      "block_rate": 0.0148,
+      "fpr": 0.0014,
+      "tpr": 0.2627,
+      "tp": 31,
+      "fp": 3,
+      "fn": 87,
+      "tn": 2175
+    },
+    "medium": {
+      "n": 721,
+      "fraud_rate": 0.104,
+      "auc": 0.9404,
+      "block_rate": 0.0707,
+      "fpr": 0.0046,
+      "tpr": 0.64,
+      "tp": 48,
+      "fp": 3,
+      "fn": 27,
+      "tn": 643
+    },
+    "large": {
+      "n": 243,
+      "fraud_rate": 0.2181,
+      "auc": 0.9678,
+      "block_rate": 0.1605,
+      "fpr": 0.0053,
+      "tpr": 0.717,
+      "tp": 38,
+      "fp": 1,
+      "fn": 15,
+      "tn": 189
+    },
+    "very_large": {
+      "n": 32,
+      "fraud_rate": 0.0312,
+      "auc": 1.0,
+      "block_rate": 0.0,
+      "fpr": 0.0,
+      "tpr": 0.0,
+      "tp": 0,
+      "fp": 0,
+      "fn": 1,
+      "tn": 31
+    }
+  },
+  "disparate_impact_flags": [
+    {
+      "section": "by_merchant_risk",
+      "stratum": "high_risk",
+      "fpr": 0.0364,
+      "min_fpr_stratum": "standard",
+      "min_fpr": 0.0034,
+      "ratio": 10.71,
+      "severity": "HIGH",
+      "recommendation": "False positive rate for 'high_risk' is 10.7\u00d7 higher than the lowest group. Review threshold or collect more labelled data for this segment."
+    },
+    {
+      "section": "by_hour_quartile",
+      "stratum": "night_00_06",
+      "fpr": 0.0067,
+      "min_fpr_stratum": "evening_18_24",
+      "min_fpr": 0.0017,
+      "ratio": 3.94,
+      "severity": "MEDIUM",
+      "recommendation": "False positive rate for 'night_00_06' is 3.9\u00d7 higher than the lowest group. Review threshold or collect more labelled data for this segment."
+    },
+    {
+      "section": "by_hour_quartile",
+      "stratum": "morning_06_12",
+      "fpr": 0.0079,
+      "min_fpr_stratum": "evening_18_24",
+      "min_fpr": 0.0017,
+      "ratio": 4.65,
+      "severity": "HIGH",
+      "recommendation": "False positive rate for 'morning_06_12' is 4.6\u00d7 higher than the lowest group. Review threshold or collect more labelled data for this segment."
+    }
+  ]
+}

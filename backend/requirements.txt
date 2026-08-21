@@ -52,6 +52,11 @@ apscheduler==3.10.4
 openpyxl==3.1.5
 python-docx==1.1.2
 
+# ── Care knowledge base ingestion ───────────────
+# Text extraction for uploaded policy documents. Without it the knowledge endpoints reject
+# PDFs with an explanatory 400 rather than failing, but PDF is the format a bank sends first.
+pypdf==6.14.2
+
 # ── Utilities ───────────────────────────────────
 httpx==0.27.0
 tenacity==8.3.0

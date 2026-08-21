@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, Header
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,8 +36,21 @@ from app.config import settings
 from app.services.tenant_registry_gate import tenant_has_registered_model
 from app.database import get_db, get_read_db
 from app.models import TenantBank
+from app.models.action_connector import (
+    AUTH_NONE,
+    CAPABILITY_CARD_BLOCK,
+    CAPABILITY_CARD_UNBLOCK,
+    KNOWN_AUTH_TYPES,
+    KNOWN_CAPABILITIES,
+    KNOWN_MODES,
+    MODE_LIVE,
+    MODE_MIRROR,
+    TenantActionConnector,
+)
 from app.models.audit import AuditLog
+from app.models.card import CustomerCard
 from app.models.customer import Customer
+from app.services import bank_connector, card_service
 from app.models.fraud import FraudScore
 from app.models.fraud_extra import FraudAlert, FraudOutcome
 from app.models.calibration import CalibrationArtifact
@@ -55,7 +68,20 @@ from app.services.care_upload_eval import (
 )
 from app.services.care_engine import summarise_care_events
 from app.services.fraud_drift import compute_tenant_drift
-from app.services.fraud_upload_eval import evaluate_fraud_external_rows, evaluate_fraud_upload
+from app.services.fraud_upload_eval import (
+    build_upload_feature_matrix,
+    evaluate_fraud_external_rows,
+    evaluate_fraud_upload,
+)
+from app.services.fraud_validation import (
+    compute_validation,
+    holdout_validate,
+    render_html_report,
+)
+from app.services.care_validation import render_care_html_report
+from app.services.model_card import build_fraud_model_card, render_model_card_html, render_model_card_pdf
+from app.services.bias_audit import holdout_bias_audit, render_bias_html_report
+from app.services.runtime_flags import get_tenant_flag, set_tenant_flag
 from app.services.mapper_validation import get_contract_schema, validate_and_dry_run, validate_mapper_shape
 from app.services.artifact_store import fetch_artifact_uri_to_local_path
 from app.tasks.model_challenger_evaluator import run_challenger_evaluator
@@ -332,11 +358,17 @@ def _training_upload_meta_fields(
 def _extract_care_text_intent(payload: dict) -> tuple[str, str]:
     lower = {str(k).strip().lower(): v for k, v in (payload or {}).items()}
     text = (
-        lower.get("text")
+        # message_text first: it is the canonical field name the upload contract requires,
+        # and it was missing from this list. A file therefore could not satisfy both halves
+        # of the system at once — uploading demanded message_text, training demanded one of
+        # the aliases below, and neither would accept what the other produced.
+        lower.get("message_text")
+        or lower.get("text")
         or lower.get("prompt")
         or lower.get("message")
         or lower.get("utterance")
         or lower.get("query")
+        or lower.get("question")
         or ""
     )
     intent = (
@@ -434,9 +466,26 @@ async def onboard_bank(
 @router.get("/care/metrics", response_model=CareMetricsOut)
 async def get_care_metrics(
     window_hours: int = Query(24, ge=1, le=168),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    tenant_id: uuid.UUID | None = Query(
+        None,
+        description="Restrict to one bank. Omit only for a platform-wide view — a bank's "
+                    "own console should always pass it.",
+    ),
+    admin_ctx: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
 ) -> CareMetricsOut:
-    data = summarise_care_events(window_hours=window_hours)
+    """Care health for a bank over the recent window.
+
+    Without tenant_id this summarises every tenant's traffic together, which is what the
+    console was previously showing on a per-bank screen: First National Bank's page counted
+    conversations that belonged to Demo Bank and Acme.
+    """
+    if tenant_id is not None:
+        await ensure_tenant_access(db, admin_ctx, tenant_id)
+    data = summarise_care_events(
+        window_hours=window_hours,
+        tenant_id=str(tenant_id) if tenant_id else None,
+    )
     return CareMetricsOut(**data)
 
 
@@ -639,6 +688,10 @@ class FraudUploadTestOut(BaseModel):
     confusion: Dict[str, Any] | None = None
     threshold_metrics: List[Dict[str, Any]] | None = None
     segments: Dict[str, Any] | None = None
+    # Which model produced these numbers, and whether the holdout was sampled down.
+    scored_model: str | None = None
+    holdout_total: int | None = None
+    sampled: bool | None = None
 
 
 class FraudDataQualityOut(BaseModel):
@@ -1171,6 +1224,173 @@ async def split_care_upload(
     )
 
 
+@router.get("/training/fraud/validation-report")
+async def fraud_validation_report(
+    upload_id: str,
+    method: str = "holdout",
+    block_threshold: float = 0.80,
+    otp_threshold: float = 0.55,
+    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Generate a downloadable fraud-model validation report (HTML) for a TRAINED upload.
+
+    method=holdout (default) trains a fresh model on 80% and measures on the unseen 20% —
+    the honest number. method=insample scores every row through the current model (optimistic;
+    use only as a quick sanity check). Returned as an HTML attachment.
+    """
+    try:
+        uid = uuid.UUID(upload_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid upload_id.")
+    X, y, amounts, timestamps = await build_upload_feature_matrix(db, uid)
+    if not y:
+        raise HTTPException(status_code=400, detail="No usable labeled rows in this upload (train it first).")
+
+    m = (method or "holdout").lower()
+    if m == "holdout":
+        try:
+            result = holdout_validate(X, y, amounts, timestamps=timestamps,
+                                      block_threshold=block_threshold, otp_threshold=otp_threshold)
+            ho = result.get("holdout", {})
+            oot = ho.get("split_method") == "chronological_out_of_time"
+            how = ("the 20% that came *after* them in time" if oot
+                   else "a random 20% holdout")
+            subtitle = (f"Trained on {ho.get('n_train', 0):,} payments, measured on "
+                        f"{ho.get('n_holdout', 0):,} the model never saw — {how} "
+                        f"({ho.get('algo', 'model')}). Numbers reflect this dataset — a real "
+                        f"pilot uses the bank's data.")
+        except ValueError:
+            m = "insample"  # too few rows for a split; fall back
+    if m != "holdout":
+        # Score every row through the currently deployed model (in-sample — optimistic).
+        from app.services.fraud_upload_eval import _load_fraud_predictor
+        import numpy as np
+
+        predict_fn = _load_fraud_predictor()
+        scores = np.clip(predict_fn(np.asarray(X, dtype=float)), 0.0, 1.0).tolist()
+        result = compute_validation(y, scores, amounts=amounts,
+                                    block_threshold=block_threshold, otp_threshold=otp_threshold)
+        subtitle = ("In-sample sanity check (scored on the model's own training data — optimistic). "
+                    "Use the holdout report for an honest number.")
+
+    html_doc = render_html_report(result, title="Fraud Model — Validation Report", subtitle=subtitle)
+    fn = f"fraud-validation-{upload_id[:8]}-{m}.html"
+    return HTMLResponse(
+        content=html_doc,
+        headers={"Content-Disposition": f'attachment; filename="{fn}"'},
+    )
+
+
+@router.get("/training/fraud/fairness-audit")
+async def fraud_fairness_audit(
+    upload_id: str,
+    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Generate a downloadable bias/fairness audit (HTML) for a TRAINED fraud upload. Slices the
+    model's decisions and errors across country, channel, amount band and merchant category on a
+    holdout, flags disparate impact and unequal false-positive rates."""
+    try:
+        uid = uuid.UUID(upload_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid upload_id.")
+    from app.services.fraud_upload_eval import build_upload_records
+
+    X, y, segments = await build_upload_records(db, uid)
+    try:
+        result = holdout_bias_audit(X, y, segments)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    subtitle = (f"{result['n_holdout']:,} held-out payments across country, channel, amount and "
+                "merchant. Numbers reflect this dataset — a real audit uses the bank's own data.")
+    html_doc = render_bias_html_report(result, subtitle=subtitle)
+    fn = f"fairness-audit-{upload_id[:8]}.html"
+    return HTMLResponse(content=html_doc, headers={"Content-Disposition": f'attachment; filename="{fn}"'})
+
+
+@router.get("/training/fraud/model-card")
+async def fraud_model_card(
+    upload_id: str,
+    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Generate a downloadable fraud model card (HTML) — the governance document a model-risk
+    committee reads. Assembles architecture, live holdout performance, top features, lineage,
+    limitations and monitoring; sections needing an outside party are marked 'pending'."""
+    try:
+        uuid.UUID(upload_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid upload_id.")
+    card = await build_fraud_model_card(db, upload_id)
+    html_doc = render_model_card_html(card)
+    fn = f"model-card-fraud-{upload_id[:8]}.html"
+    return HTMLResponse(content=html_doc, headers={"Content-Disposition": f'attachment; filename="{fn}"'})
+
+
+@router.get("/training/fraud/model-card.pdf")
+async def fraud_model_card_pdf(
+    upload_id: str,
+    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Download the fraud model card as a PDF (for sharing with a model-risk committee)."""
+    try:
+        uuid.UUID(upload_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid upload_id.")
+    card = await build_fraud_model_card(db, upload_id)
+    pdf_bytes = render_model_card_pdf(card)
+    fn = f"model-card-fraud-{upload_id[:8]}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fn}"'},
+    )
+
+
+@router.get("/training/care/validation-report")
+async def care_validation_report(
+    upload_id: str,
+    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Generate a downloadable care intent-model validation report (HTML) for a TRAINED upload.
+
+    Evaluates on the messages held out at training time (an honest holdout) — accuracy,
+    per-intent precision/recall/F1, and the most-confused intents. Returned as an HTML attachment.
+    """
+    try:
+        uid = uuid.UUID(upload_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid upload_id.")
+    # Measure the model this tenant actually serves, on the rows held back when it was
+    # trained. This used to fit a brand-new throwaway classifier on the upload and report
+    # that instead, so the report and the "test on upload" panel were describing two
+    # different models and could not be reconciled by the person reading them.
+    upload = (await db.execute(select(TrainingUpload).where(TrainingUpload.id == uid))).scalar_one_or_none()
+    if not upload:
+        raise HTTPException(status_code=404, detail="Upload not found.")
+    meta = upload.meta if isinstance(upload.meta, dict) else {}
+    tid = meta.get("tenant_id")
+    if tid:
+        await ensure_tenant_access(db, admin_ctx, uuid.UUID(str(tid)))
+
+    try:
+        result = await evaluate_care_upload(db, uid, sample_max=100_000)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    await db.commit()
+
+    subtitle = (
+        f"The {result.get('scored_model', 'care model')} scored on {result.get('n_scored', 0):,} messages "
+        "held back when it was trained. Numbers reflect this dataset — a real pilot uses the bank's own chats."
+    )
+    html_doc = render_care_html_report(result, title="Care Model — Validation Report", subtitle=subtitle)
+    fn = f"care-validation-{upload_id[:8]}.html"
+    return HTMLResponse(content=html_doc, headers={"Content-Disposition": f'attachment; filename="{fn}"'})
+
+
 @router.get("/training/fraud/data-quality", response_model=FraudDataQualityOut)
 async def fraud_data_quality(
     upload_id: str = Query(...),
@@ -1200,15 +1420,22 @@ async def fraud_data_quality(
     if total == 0:
         raise HTTPException(status_code=400, detail="No rows in upload.")
 
+    # Stored rows are canonical contract rows: the id is `transaction_id`, and the tenant is
+    # held on the upload rather than repeated on every row. Reading only the importer's names
+    # counted every row as missing a critical field and reported "MISSING CRITICAL 100%" for a
+    # dataset that was in fact complete — which reads as a data problem when it is a naming
+    # one. Same fallbacks used by build_upload_feature_matrix and evaluate_fraud_upload.
+    upload_tid = str(upload.tenant_id or tid_u or "").strip()
+
     seen_ext: dict[str, int] = {}
     class_counts: dict[str, int] = {}
     channel_counts: dict[str, int] = {}
     missing = 0
     for p in payloads:
-        ext = str(p.get("external_tx_id") or "").strip()
+        ext = str(p.get("external_tx_id") or p.get("transaction_id") or "").strip()
         cls = str(p.get("classification") or "").strip().upper()
         ch = str(p.get("channel") or "UNKNOWN").strip().upper() or "UNKNOWN"
-        tenant = str(p.get("tenant_id") or "").strip()
+        tenant = str(p.get("tenant_id") or "").strip() or upload_tid
         if not ext or not tenant or cls not in {"CONFIRMED_FRAUD", "FALSE_POSITIVE", "CONFIRMED_LEGIT"}:
             missing += 1
         if ext:
@@ -1437,6 +1664,7 @@ async def care_upload_label_mapping(
 async def trigger_training_from_upload(
     model_type: str,
     upload_id: str = Form(...),
+    as_challenger: bool = Form(False),
     admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1464,7 +1692,8 @@ async def trigger_training_from_upload(
     await assert_training_upload_allowed(db, upload=upload, model_type=model_type)
     if upload.status == "TRAINING":
         raise HTTPException(status_code=400, detail="Training already in progress for this upload.")
-    if model_type == "fraud" and upload.meta and upload.meta.get("retrain_locked"):
+    # A challenger train doesn't touch the champion, so the retrain lock doesn't apply to it.
+    if not as_challenger and model_type == "fraud" and upload.meta and upload.meta.get("retrain_locked"):
         raise HTTPException(
             status_code=400,
             detail="Retrain locked: last evaluation met quality thresholds on this upload. Upload a new dataset to train again.",
@@ -1475,20 +1704,23 @@ async def trigger_training_from_upload(
     await _audit_admin_change(
         db,
         "TRAINING_TRIGGERED",
-        {"model_type": model_type, "upload_id": str(uid), "mode": "single"},
+        {"model_type": model_type, "upload_id": str(uid), "mode": "challenger" if as_challenger else "single"},
         actor=admin_ctx.actor_id,
     )
 
+    cmd = [
+        sys.executable,
+        "scripts/train_from_uploaded_data.py",
+        "--model",
+        model_type,
+        "--upload-id",
+        str(uid),
+    ]
+    if as_challenger:
+        cmd.append("--as-challenger")
     env = os.environ.copy()
     subprocess.Popen(
-        [
-            sys.executable,
-            "scripts/train_from_uploaded_data.py",
-            "--model",
-            model_type,
-            "--upload-id",
-            str(uid),
-        ],
+        cmd,
         env=env,
         cwd=str(BACKEND_ROOT),
         stdout=subprocess.DEVNULL,
@@ -3701,6 +3933,69 @@ async def list_job_runs(
     ]
 
 
+class GuardrailsOut(BaseModel):
+    strict_mapper_enforcement: bool
+    allow_model_fallback: bool
+    enforce_production_hardening: bool
+    shadow_scoring_global: bool
+    shadow_scoring_tenant: bool | None = None
+    deploy_controlled: list[str]
+    tenant_toggles: list[str]
+
+
+@router.get("/monitoring/guardrails", response_model=GuardrailsOut)
+async def platform_guardrails(
+    tenant_id: str | None = Query(None),
+    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Show the state of platform safety guardrails (read-only — these are deploy-controlled)
+    and per-tenant operational toggles like shadow scoring."""
+    shadow_tenant = None
+    if tenant_id:
+        try:
+            tid = uuid.UUID(tenant_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid tenant_id.") from exc
+        shadow_tenant = await get_tenant_flag(db, tid, "shadow_scoring", default=False)
+    return GuardrailsOut(
+        strict_mapper_enforcement=bool(settings.strict_mapper_enforcement),
+        allow_model_fallback=bool(settings.allow_model_fallback),
+        enforce_production_hardening=bool(settings.enforce_production_hardening),
+        shadow_scoring_global=bool(settings.shadow_scoring_enabled),
+        shadow_scoring_tenant=shadow_tenant,
+        deploy_controlled=["strict_mapper_enforcement", "allow_model_fallback", "enforce_production_hardening"],
+        tenant_toggles=["shadow_scoring"],
+    )
+
+
+class ShadowScoringToggleIn(BaseModel):
+    tenant_id: str
+    enabled: bool
+
+
+@router.post("/monitoring/shadow-scoring")
+async def set_shadow_scoring(
+    payload: ShadowScoringToggleIn,
+    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Turn challenger (shadow) scoring on/off for one tenant at runtime — no restart. Safe,
+    per-tenant, and audited. Does NOT touch the platform-wide safety guardrails."""
+    try:
+        tid = uuid.UUID(payload.tenant_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid tenant_id.") from exc
+    await ensure_tenant_access(db, admin_ctx, tid)
+    await set_tenant_flag(db, tid, "shadow_scoring", payload.enabled, actor=str(admin_ctx.actor_id))
+    await _audit_admin_change(
+        db, "SHADOW_SCORING_TOGGLED",
+        {"tenant_id": payload.tenant_id, "enabled": payload.enabled}, actor=admin_ctx.actor_id,
+    )
+    await db.commit()
+    return {"tenant_id": payload.tenant_id, "shadow_scoring_enabled": payload.enabled}
+
+
 @router.get("/monitoring/champion-challenger", response_model=ChampionChallengerKpiOut)
 async def champion_challenger_kpis(
     tenant_id: uuid.UUID = Query(...),
@@ -4007,7 +4302,28 @@ async def cutover_gate_batch(
     fail_count = 0
     for t in tenants:
         for m in mt:
-            g = await cutover_gate(tenant_id=t.id, model_type=m, _admin=_admin, db=db)
+            try:
+                g = await cutover_gate(tenant_id=t.id, model_type=m, _admin=_admin, db=db)
+            except HTTPException as exc:
+                # A bank without a registered model for this type shouldn't fail the whole
+                # batch — report it as its own not-ready row instead of erroring the screen.
+                fail_count += 1
+                detail = exc.detail if isinstance(exc.detail, str) else "No model registered for this tenant."
+                items.append(
+                    BatchCutoverGateItemOut(
+                        tenant_id=str(t.id),
+                        tenant_name=str(t.name or ""),
+                        model_type=m,
+                        pass_gate=False,
+                        blockers=[detail],
+                        warnings=[],
+                        fallback_trace_count_24h=0,
+                        latest_labeled_count_30d=0,
+                        latest_precision_30d=None,
+                        checked_at=datetime.now(timezone.utc).isoformat(),
+                    )
+                )
+                continue
             if g.pass_gate:
                 pass_count += 1
                 if not include_passed:
@@ -4748,3 +5064,601 @@ async def fraud_train_status(
         )
     except (ValueError, OSError):
         return FraudTrainStatusOut(state="unknown")
+
+
+# ---------------------------------------------------------------------------
+# Customer cards
+#
+# The care assistant can block and unblock a card (app/services/care_actions.py), which
+# means a bank has to be able to tell the platform which cards exist. These endpoints are
+# that registration path. They are admin/bank-side on purpose: a customer must never be
+# able to mint a card record, only to act on one the bank has registered.
+#
+# No PAN is accepted. The bank sends its own card identifier plus the last four digits,
+# which is all the assistant needs to name the card back to the customer, and keeps the
+# platform out of PCI scope.
+# ---------------------------------------------------------------------------
+
+
+class CardIn(BaseModel):
+    customer_external_id: str = Field(..., min_length=1, max_length=255)
+    external_card_id: str = Field(..., min_length=1, max_length=255)
+    last4: str | None = Field(default=None, min_length=4, max_length=4)
+    brand: str | None = Field(default=None, max_length=30)
+    card_type: str = Field(default="DEBIT", max_length=20)
+    label: str | None = Field(default=None, max_length=60)
+    status: str = Field(default="ACTIVE", max_length=20)
+
+    @field_validator("last4")
+    @classmethod
+    def _digits_only(cls, v: str | None) -> str | None:
+        if v is not None and not v.isdigit():
+            raise ValueError("last4 must be four digits")
+        return v
+
+    @field_validator("external_card_id")
+    @classmethod
+    def _not_a_pan(cls, v: str) -> str:
+        # A 13-19 digit run is a card number, not an identifier. Refuse it outright rather
+        # than storing it: the caller has almost certainly sent the PAN by mistake, and a
+        # PAN written to this table is a compliance incident that no later fix undoes.
+        digits = re.sub(r"\D", "", v or "")
+        if len(digits) >= 13 and digits == re.sub(r"[\s-]", "", v or ""):
+            raise ValueError("external_card_id looks like a card number; send a card reference instead")
+        return v
+
+    @field_validator("status")
+    @classmethod
+    def _known_status(cls, v: str) -> str:
+        allowed = {"ACTIVE", "BLOCKED", "EXPIRED", "CLOSED"}
+        up = (v or "").strip().upper()
+        if up not in allowed:
+            raise ValueError(f"status must be one of {sorted(allowed)}")
+        return up
+
+
+class CardOut(BaseModel):
+    id: str
+    customer_external_id: str
+    external_card_id: str
+    masked: str
+    last4: str | None
+    brand: str | None
+    card_type: str
+    label: str | None
+    status: str
+    status_reason: str | None
+    status_actor: str | None
+    status_changed_at: str | None
+
+
+def _card_out(card: CustomerCard, customer_external_id: str) -> CardOut:
+    return CardOut(
+        id=str(card.id),
+        customer_external_id=customer_external_id,
+        external_card_id=card.external_card_id,
+        masked=card.masked,
+        last4=card.last4,
+        brand=card.brand,
+        card_type=card.card_type,
+        label=card.label,
+        status=card.status,
+        status_reason=card.status_reason,
+        status_actor=card.status_actor,
+        status_changed_at=card.status_changed_at.isoformat() if card.status_changed_at else None,
+    )
+
+
+@router.get("/tenants/{tenant_id}/cards", response_model=List[CardOut])
+async def list_tenant_cards(
+    tenant_id: uuid.UUID,
+    customer_external_id: str | None = Query(default=None),
+    admin_ctx: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Cards registered for a bank, optionally narrowed to one customer."""
+    await ensure_tenant_access(db, admin_ctx, tenant_id)
+    stmt = (
+        select(CustomerCard, Customer.external_id)
+        .join(Customer, Customer.id == CustomerCard.customer_id)
+        .where(CustomerCard.tenant_id == tenant_id)
+        .order_by(CustomerCard.created_at.asc())
+    )
+    if customer_external_id:
+        stmt = stmt.where(Customer.external_id == customer_external_id)
+    rows = (await db.execute(stmt)).all()
+    return [_card_out(card, ext) for card, ext in rows]
+
+
+@router.post("/tenants/{tenant_id}/cards", response_model=CardOut)
+async def register_tenant_card(
+    tenant_id: uuid.UUID,
+    payload: CardIn,
+    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Register (or update) a card the care assistant may act on.
+
+    Idempotent on ``(tenant_id, external_card_id)`` so a bank can re-sync its card file
+    without creating duplicates — duplicates would show a customer the same card twice and
+    make "which one?" unanswerable.
+    """
+    await ensure_tenant_access(db, admin_ctx, tenant_id)
+    customer = (
+        await db.execute(
+            select(Customer).where(
+                Customer.tenant_id == tenant_id,
+                Customer.external_id == payload.customer_external_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if customer is None:
+        raise HTTPException(status_code=404, detail="Customer not found for this bank")
+
+    existing = (
+        await db.execute(
+            select(CustomerCard).where(
+                CustomerCard.tenant_id == tenant_id,
+                CustomerCard.external_card_id == payload.external_card_id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if existing is not None:
+        existing.customer_id = customer.id
+        existing.last4 = payload.last4
+        existing.brand = payload.brand
+        existing.card_type = payload.card_type
+        existing.label = payload.label
+        if existing.status != payload.status:
+            existing.status = payload.status
+            existing.status_reason = "Set by bank via admin API"
+            existing.status_actor = "issuer"
+            existing.status_changed_at = datetime.now(timezone.utc)
+        card = existing
+        event = "TENANT_CARD_UPDATED"
+    else:
+        card = CustomerCard(
+            tenant_id=tenant_id,
+            customer_id=customer.id,
+            external_card_id=payload.external_card_id,
+            last4=payload.last4,
+            brand=payload.brand,
+            card_type=payload.card_type,
+            label=payload.label,
+            status=payload.status,
+            status_actor="issuer",
+            status_changed_at=datetime.now(timezone.utc),
+        )
+        db.add(card)
+        event = "TENANT_CARD_REGISTERED"
+    await db.flush()
+    await _audit_admin_change(
+        db,
+        event,
+        {
+            "tenant_id": str(tenant_id),
+            "card_id": str(card.id),
+            "external_card_id": card.external_card_id,
+            "customer_external_id": payload.customer_external_id,
+            "status": card.status,
+        },
+        actor=admin_ctx.actor_id,
+    )
+    return _card_out(card, payload.customer_external_id)
+
+
+@router.delete("/tenants/{tenant_id}/cards/{card_id}")
+async def delete_tenant_card(
+    tenant_id: uuid.UUID,
+    card_id: uuid.UUID,
+    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Remove a card record. Does not touch the issuer — this only stops the assistant seeing it."""
+    await ensure_tenant_access(db, admin_ctx, tenant_id)
+    card = (
+        await db.execute(
+            select(CustomerCard).where(CustomerCard.id == card_id, CustomerCard.tenant_id == tenant_id)
+        )
+    ).scalar_one_or_none()
+    if card is None:
+        raise HTTPException(status_code=404, detail="Card not found")
+    await db.execute(delete(CustomerCard).where(CustomerCard.id == card_id))
+    await _audit_admin_change(
+        db,
+        "TENANT_CARD_DELETED",
+        {"tenant_id": str(tenant_id), "card_id": str(card_id), "external_card_id": card.external_card_id},
+        actor=admin_ctx.actor_id,
+    )
+    return {"deleted": True, "card_id": str(card_id)}
+
+
+# ---------------------------------------------------------------------------
+# Action connectors: where a customer action is sent so the bank performs it
+#
+# The care assistant can get a customer's consent to block a card, but only the issuer can
+# block it. These endpoints are how a bank's card API is registered, tested and switched on,
+# so onboarding one is configuration rather than a release.
+#
+# Credentials are never accepted or returned here. A connector names an environment variable
+# (`secret_env`) that holds the credential, so nothing secret is written to the database or
+# rendered on an admin screen.
+# ---------------------------------------------------------------------------
+
+
+class ActionConnectorIn(BaseModel):
+    mode: str = Field(default=MODE_MIRROR, max_length=10)
+    method: str = Field(default="POST", max_length=10)
+    url_template: str = Field(default="", max_length=1000)
+    request_template: Dict[str, Any] = Field(default_factory=dict)
+    static_headers: Dict[str, str] = Field(default_factory=dict)
+    auth_type: str = Field(default=AUTH_NONE, max_length=20)
+    auth_header: str | None = Field(default=None, max_length=60)
+    secret_env: str | None = Field(default=None, max_length=120)
+    response_status_path: str | None = Field(default=None, max_length=200)
+    status_value_map: Dict[str, str] = Field(default_factory=dict)
+    timeout_ms: int = Field(default=6000, ge=500, le=30000)
+    max_retries: int = Field(default=1, ge=0, le=3)
+    verify_tls: bool = True
+    is_active: bool = True
+    notes: str | None = Field(default=None, max_length=500)
+
+    @field_validator("mode")
+    @classmethod
+    def _mode(cls, v: str) -> str:
+        m = (v or "").strip().lower()
+        if m not in KNOWN_MODES:
+            raise ValueError(f"mode must be one of {list(KNOWN_MODES)}")
+        return m
+
+    @field_validator("auth_type")
+    @classmethod
+    def _auth(cls, v: str) -> str:
+        a = (v or "").strip().lower()
+        if a not in KNOWN_AUTH_TYPES:
+            raise ValueError(f"auth_type must be one of {list(KNOWN_AUTH_TYPES)}")
+        return a
+
+    @field_validator("method")
+    @classmethod
+    def _method(cls, v: str) -> str:
+        m = (v or "").strip().upper()
+        if m not in ("GET", "POST", "PUT", "PATCH"):
+            raise ValueError("method must be GET, POST, PUT or PATCH")
+        return m
+
+    @field_validator("secret_env")
+    @classmethod
+    def _secret_env_is_a_name(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        name = v.strip()
+        # Guard against the obvious and costly mistake: pasting the credential itself into
+        # the field that is supposed to name the variable holding it. An env var name is
+        # upper snake case, so anything else is almost certainly the secret.
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", name):
+            raise ValueError(
+                "secret_env must be the NAME of an environment variable (e.g. ACME_CARD_API_TOKEN), "
+                "not the credential itself"
+            )
+        return name
+
+
+class ActionConnectorOut(BaseModel):
+    id: str
+    tenant_id: str
+    capability: str
+    mode: str
+    method: str
+    url_template: str
+    request_template: dict
+    static_headers: dict
+    auth_type: str
+    auth_header: str | None
+    secret_env: str | None
+    # Whether that environment variable is actually populated in this process. The commonest
+    # live-integration failure is a connector configured correctly against a variable nobody
+    # set on the host, and it is invisible until a customer's card block fails.
+    secret_present: bool
+    response_status_path: str | None
+    status_value_map: dict
+    timeout_ms: int
+    max_retries: int
+    verify_tls: bool
+    is_active: bool
+    notes: str | None
+
+
+def _connector_out(c: TenantActionConnector) -> ActionConnectorOut:
+    return ActionConnectorOut(
+        id=str(c.id),
+        tenant_id=str(c.tenant_id),
+        capability=c.capability,
+        mode=c.mode,
+        method=c.method,
+        url_template=c.url_template,
+        request_template=dict(c.request_template or {}),
+        static_headers=dict(c.static_headers or {}),
+        auth_type=c.auth_type,
+        auth_header=c.auth_header,
+        secret_env=c.secret_env,
+        secret_present=bool(c.secret_env and os.getenv(c.secret_env)),
+        response_status_path=c.response_status_path,
+        status_value_map=dict(c.status_value_map or {}),
+        timeout_ms=c.timeout_ms,
+        max_retries=c.max_retries,
+        verify_tls=c.verify_tls,
+        is_active=c.is_active,
+        notes=c.notes,
+    )
+
+
+@router.get("/tenants/{tenant_id}/action-connectors", response_model=List[ActionConnectorOut])
+async def list_action_connectors(
+    tenant_id: uuid.UUID,
+    admin_ctx: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Every configured connector for a bank, and whether its credential is present."""
+    await ensure_tenant_access(db, admin_ctx, tenant_id)
+    rows = (
+        await db.execute(
+            select(TenantActionConnector)
+            .where(TenantActionConnector.tenant_id == tenant_id)
+            .order_by(TenantActionConnector.capability.asc())
+        )
+    ).scalars().all()
+    return [_connector_out(c) for c in rows]
+
+
+@router.put("/tenants/{tenant_id}/action-connectors/{capability}", response_model=ActionConnectorOut)
+async def upsert_action_connector(
+    tenant_id: uuid.UUID,
+    capability: str,
+    payload: ActionConnectorIn,
+    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Configure how a capability reaches the bank.
+
+    Placeholders available in `url_template` and in string values of `request_template`:
+    `{card_external_id}`, `{card_last4}`, `{customer_external_id}`, `{tenant_id}`,
+    `{target_status}`, `{reason}`, `{idempotency_key}`. URL values are percent-encoded.
+
+    Set `mode` to `mirror` while integrating (the platform updates its own card records and
+    makes no outbound call), `live` once the endpoint works, or `disabled` to stop the
+    assistant offering the action at all.
+    """
+    await ensure_tenant_access(db, admin_ctx, tenant_id)
+    cap = (capability or "").strip().lower()
+    if cap not in KNOWN_CAPABILITIES:
+        raise HTTPException(
+            status_code=400, detail=f"capability must be one of {list(KNOWN_CAPABILITIES)}"
+        )
+    # A live connector with no URL would fail on the customer's turn instead of here.
+    if payload.mode == MODE_LIVE and not payload.url_template.strip():
+        raise HTTPException(status_code=400, detail="url_template is required for mode 'live'")
+
+    existing = (
+        await db.execute(
+            select(TenantActionConnector).where(
+                TenantActionConnector.tenant_id == tenant_id,
+                TenantActionConnector.capability == cap,
+            )
+        )
+    ).scalar_one_or_none()
+
+    fields = payload.model_dump()
+    if existing is None:
+        connector = TenantActionConnector(tenant_id=tenant_id, capability=cap, **fields)
+        db.add(connector)
+        event = "TENANT_ACTION_CONNECTOR_CREATED"
+    else:
+        for key, value in fields.items():
+            setattr(existing, key, value)
+        connector = existing
+        event = "TENANT_ACTION_CONNECTOR_UPDATED"
+    await db.flush()
+    await _audit_admin_change(
+        db,
+        event,
+        {
+            "tenant_id": str(tenant_id),
+            "capability": cap,
+            "mode": connector.mode,
+            "url_template": connector.url_template,
+            "auth_type": connector.auth_type,
+            "secret_env": connector.secret_env,
+        },
+        actor=admin_ctx.actor_id,
+    )
+    return _connector_out(connector)
+
+
+@router.delete("/tenants/{tenant_id}/action-connectors/{capability}")
+async def delete_action_connector(
+    tenant_id: uuid.UUID,
+    capability: str,
+    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Remove a connector. The capability reverts to mirror mode (local records only)."""
+    await ensure_tenant_access(db, admin_ctx, tenant_id)
+    cap = (capability or "").strip().lower()
+    connector = (
+        await db.execute(
+            select(TenantActionConnector).where(
+                TenantActionConnector.tenant_id == tenant_id,
+                TenantActionConnector.capability == cap,
+            )
+        )
+    ).scalar_one_or_none()
+    if connector is None:
+        raise HTTPException(status_code=404, detail="Connector not found")
+    await db.execute(delete(TenantActionConnector).where(TenantActionConnector.id == connector.id))
+    await _audit_admin_change(
+        db,
+        "TENANT_ACTION_CONNECTOR_DELETED",
+        {"tenant_id": str(tenant_id), "capability": cap},
+        actor=admin_ctx.actor_id,
+    )
+    return {"deleted": True, "capability": cap}
+
+
+class ConnectorTestIn(BaseModel):
+    # Which card to exercise. Required so the request that is sent is the real shape, not a
+    # synthetic one that happens to work.
+    card_external_id: str = Field(..., min_length=1, max_length=255)
+    customer_external_id: str = Field(..., min_length=1, max_length=255)
+
+
+class ConnectorTestOut(BaseModel):
+    ok: bool
+    http_status: int | None
+    latency_ms: int
+    attempts: int
+    detail: str | None
+    request_method: str | None
+    request_url: str | None
+    request_headers: dict
+    idempotency_key: str | None
+    response_excerpt: str | None
+    # What the platform read out of the response via response_status_path, after
+    # status_value_map. None means the mapping did not resolve — usually the real bug.
+    parsed_status: str | None
+
+
+@router.post(
+    "/tenants/{tenant_id}/action-connectors/{capability}/test",
+    response_model=ConnectorTestOut,
+)
+async def test_action_connector(
+    tenant_id: uuid.UUID,
+    capability: str,
+    payload: ConnectorTestIn,
+    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Send one real request to the bank and report exactly what came back.
+
+    This is how a new integration gets verified before any customer relies on it. It performs
+    the call for real — a `cards.block` test really does ask the bank to block that card —
+    but it does **not** touch the platform's own card records, so what you see is purely the
+    bank's behaviour. Use a test card.
+
+    The response includes the URL and headers as sent (credentials redacted), the parsed
+    status the platform extracted, and the raw response excerpt, because a connector that
+    returns 200 while the status mapping silently yields nothing is the failure mode that
+    otherwise reaches production.
+    """
+    await ensure_tenant_access(db, admin_ctx, tenant_id)
+    cap = (capability or "").strip().lower()
+    connector = (
+        await db.execute(
+            select(TenantActionConnector).where(
+                TenantActionConnector.tenant_id == tenant_id,
+                TenantActionConnector.capability == cap,
+            )
+        )
+    ).scalar_one_or_none()
+    if connector is None:
+        raise HTTPException(status_code=404, detail="Connector not found")
+    if not connector.url_template.strip():
+        raise HTTPException(status_code=400, detail="Connector has no url_template to call")
+
+    target = (
+        "BLOCKED"
+        if cap == CAPABILITY_CARD_BLOCK
+        else ("ACTIVE" if cap == CAPABILITY_CARD_UNBLOCK else "")
+    )
+    idem = bank_connector.new_idempotency_key(
+        tenant_id=str(tenant_id), capability=cap, subject=payload.card_external_id
+    )
+    call = await bank_connector.execute(
+        connector,
+        {
+            "card_external_id": payload.card_external_id,
+            "card_last4": payload.card_external_id[-4:],
+            "customer_external_id": payload.customer_external_id,
+            "tenant_id": str(tenant_id),
+            "target_status": target,
+            "reason": "Connector test from admin API",
+            "idempotency_key": idem,
+        },
+        idempotency_key=idem,
+    )
+    audit = bank_connector.audit_payload(call, connector)
+    await _audit_admin_change(
+        db,
+        "TENANT_ACTION_CONNECTOR_TESTED",
+        {"tenant_id": str(tenant_id), **audit},
+        actor=admin_ctx.actor_id,
+    )
+
+    raw_status = bank_connector.extract_path(call.body, connector.response_status_path)
+    mapping = {str(k).upper(): str(v).upper() for k, v in (connector.status_value_map or {}).items()}
+    parsed = None
+    if raw_status is not None:
+        parsed = mapping.get(str(raw_status).upper(), str(raw_status).upper())
+
+    return ConnectorTestOut(
+        ok=call.ok,
+        http_status=call.http_status,
+        latency_ms=call.latency_ms,
+        attempts=call.attempts,
+        detail=call.detail,
+        request_method=call.request_method,
+        request_url=call.request_url,
+        request_headers=call.redacted_headers,
+        idempotency_key=call.idempotency_key,
+        response_excerpt=audit.get("response_excerpt"),
+        parsed_status=parsed,
+    )
+
+
+class CardSyncOut(BaseModel):
+    cards_synced: int
+    error: str | None
+
+
+@router.post("/tenants/{tenant_id}/customers/{customer_external_id}/cards/sync", response_model=CardSyncOut)
+async def sync_customer_cards(
+    tenant_id: uuid.UUID,
+    customer_external_id: str,
+    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """Refresh a customer's card records from the bank's `cards.list` endpoint.
+
+    Reads are deliberately not done on the chat hot path — every care turn builds a customer
+    profile, and an outage at the bank should not look like an outage in the assistant. The
+    local records are the read model, and this refreshes them on demand.
+    """
+    await ensure_tenant_access(db, admin_ctx, tenant_id)
+    bank = (await db.execute(select(TenantBank).where(TenantBank.id == tenant_id))).scalar_one_or_none()
+    if bank is None:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    customer = (
+        await db.execute(
+            select(Customer).where(
+                Customer.tenant_id == tenant_id, Customer.external_id == customer_external_id
+            )
+        )
+    ).scalar_one_or_none()
+    if customer is None:
+        raise HTTPException(status_code=404, detail="Customer not found for this bank")
+
+    count, error = await card_service.sync_cards_from_bank(db, bank=bank, customer=customer)
+    await _audit_admin_change(
+        db,
+        "TENANT_CARDS_SYNCED",
+        {
+            "tenant_id": str(tenant_id),
+            "customer_external_id": customer_external_id,
+            "cards_synced": count,
+            "error": error,
+        },
+        actor=admin_ctx.actor_id,
+    )
+    return CardSyncOut(cards_synced=count, error=error)

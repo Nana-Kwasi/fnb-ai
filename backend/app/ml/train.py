@@ -27,7 +27,9 @@ from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
 
 from sqlalchemy import select
-from app.database import AsyncSessionLocal
+# Training reads labelled history across every tenant, which no single RLS tenant
+# context can satisfy; use the owner connection rather than the API role.
+from app.database import AsyncAdminSessionLocal as AsyncSessionLocal
 from app.models import Transaction, Customer, FraudOutcome
 from app.services.feature_engine import FEATURE_NAMES, build_feature_vector
 from app.ml.model_card import generate_model_card
@@ -123,7 +125,7 @@ def make_synthetic(n_legit: int = 160, n_fraud: int = 40) -> Tuple[np.ndarray, n
         np.random.exponential(30, n_fraud),   # fraud: very short sessions
     ])
     biometric_signals_present = np.random.binomial(1, 0.7, n).astype(float)
-    gnn_account_risk = np.concatenate([
+    graph_account_risk = np.concatenate([
         np.random.beta(1, 8, n_legit),
         np.random.beta(4, 3, n_fraud),
     ])
@@ -148,7 +150,7 @@ def make_synthetic(n_legit: int = 160, n_fraud: int = 40) -> Tuple[np.ndarray, n
         amount_log_scaled,
         biometric_confidence, typing_speed_dev, touch_pressure_dev,
         session_age, biometric_signals_present,
-        gnn_account_risk,
+        graph_account_risk,
     ])
 
     X = np.column_stack([base_features, network_zeros, new_features])
@@ -165,19 +167,50 @@ def make_synthetic(n_legit: int = 160, n_fraud: int = 40) -> Tuple[np.ndarray, n
     return X, y
 
 
-async def _load_real_samples(limit: int | None = None) -> Tuple[np.ndarray, np.ndarray]:
+async def _load_real_samples(
+    limit: int | None = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Load labelled transactions from the database and build feature matrix + labels.
 
     Uses FraudOutcome.classification as the supervised label and build_feature_vector
     to generate the input features so train-time features match serving.
+
+    Returns (X, y, timestamps); timestamps drive the chronological validation split.
+    The query is ordered by tx_timestamp so that a LIMIT takes a contiguous, ordered
+    and reproducible block of history. Without the ORDER BY the database was free to
+    return any rows it liked, so a limit smaller than the labelled set silently
+    discarded an unknown share of the (already rare) fraud cases and made successive
+    training runs non-reproducible.
     """
+    # FRAUD_TRAIN_TENANT_ID scopes training to a single tenant. Without it every tenant's
+    # model would be trained on every other tenant's transactions, which is both a data
+    # governance problem a bank will raise immediately and a modelling one: tenants have
+    # different books and different data-generating processes, so a shared model learns an
+    # average of patterns that belong to nobody.
+    # Accepts one id or a comma-separated list. A shared base model trained across every
+    # tenant inherits the most extreme book in the set: one test tenant here carried 20.7%
+    # fraud against 12% elsewhere and average amounts 7.5x higher, and at 21% of the rows it
+    # dragged the training prior from 8.6% to 15% and re-created the amount/fraud correlation
+    # the seeding work had just removed. Naming the tenants to train on is how you keep a
+    # base model representative of the books it will actually score.
+    tenant_ids = [t.strip() for t in (os.getenv("FRAUD_TRAIN_TENANT_ID") or "").split(",") if t.strip()]
+
     async with AsyncSessionLocal() as db:
         stmt = (
             select(Transaction, FraudOutcome)
             .join(FraudOutcome, FraudOutcome.transaction_id == Transaction.id)
-            .limit(limit or 10_000)
+            .order_by(Transaction.tx_timestamp)
         )
+        if tenant_ids:
+            stmt = stmt.where(Transaction.tenant_id.in_(tenant_ids))
+            print(f"Training scoped to {len(tenant_ids)} tenant(s): {', '.join(tenant_ids)}")
+        # No limit means all labelled history. This previously fell back to 10,000 rows even
+        # when the caller asked for everything, and combined with the ORDER BY that silently
+        # truncated training to the oldest slice of the book — the period before the data
+        # carries its risk signal — while reporting the run as if it had used the whole set.
+        if limit:
+            stmt = stmt.limit(limit)
         result = await db.execute(stmt)
         rows = result.all()
         if not rows:
@@ -191,6 +224,7 @@ async def _load_real_samples(limit: int | None = None) -> Tuple[np.ndarray, np.n
 
         X_list: list[list[float]] = []
         y_list: list[int] = []
+        ts_list: list[float] = []
         step = max(500, total // 20)
 
         for i, row in enumerate(rows):
@@ -227,13 +261,16 @@ async def _load_real_samples(limit: int | None = None) -> Tuple[np.ndarray, np.n
             else:
                 # Unknown label – skip
                 X_list.pop()
+                continue
+            ts_list.append(tx.tx_timestamp.timestamp())
 
         if not X_list:
             raise RuntimeError("No usable labelled samples after feature generation.")
 
         X = np.asarray(X_list, dtype=np.float32)
         y = np.asarray(y_list, dtype=np.int32)
-        return X, y
+        ts = np.asarray(ts_list, dtype=np.float64)
+        return X, y, ts
 
 
 def _focal_loss_objective(y_pred: np.ndarray, dtrain, gamma: float = 2.0, alpha: float = 0.25):
@@ -394,25 +431,69 @@ def _debug_scenarios(out_dir: Path, X_val: np.ndarray | None = None) -> None:
     except Exception:
         return
 
+    # Zero is not neutral for every feature. shortest_path_to_known_fraud uses 999 as
+    # its "no path to any known fraud" sentinel, so a zero-filled vector describes an
+    # account sitting directly on a fraud ring — the most suspicious value there is.
+    # Filling the baseline with zeros pinned all four scenarios at maximum graph risk
+    # and made their scores identical, which hid exactly the behaviour this check
+    # exists to reveal.
+    neutral = {
+        "shortest_path_to_known_fraud": 999.0,
+        "fraud_cluster_size": 1.0,
+        "amount_vs_avg_ratio": 1.0,
+        "days_since_last_txn": 3.0,
+        "amount": 100.0,
+        "hour_of_day": 14.0,
+        "txn_count_24h": 3.0,
+        "total_amount_24h": 300.0,
+    }
+
     def make_vector(overrides: dict[str, float]) -> list[float]:
         base = {name: 0.0 for name in FEATURE_NAMES}
+        base.update(neutral)
         base.update(overrides)
         return [base[name] for name in FEATURE_NAMES]
 
+    # Each scenario moves the features that typology actually expresses, including the
+    # velocity and recency signals the model leans on. Overriding only niche features
+    # (as an earlier version did) produced identical scores across every scenario and
+    # gave a false all-clear.
     scenarios = {
         "baseline": {},
         "card_testing": {
             "amount": 5.0,
+            "txn_count_1h": 14.0,
+            "total_amount_1h": 60.0,
+            "days_since_last_txn": 0.002,
+            "is_new_device": 1.0,
             "fingerprint_repeat_count": 10.0,
             "fingerprint_velocity_1h": 5.0,
         },
+        "account_takeover": {
+            "amount": 4200.0,
+            "amount_vs_avg_ratio": 9.0,
+            "is_new_device": 1.0,
+            "impossible_travel": 1.0,
+            "travel_speed_kmh": 4200.0,
+            "days_since_last_txn": 0.01,
+        },
         "device_ring": {
             "accounts_seen_for_device_7d": 10.0,
+            "accounts_seen_for_device_30d": 18.0,
+            "customers_seen_last_7d_for_device": 12.0,
             "device_risk_score": 0.9,
+            "graph_risk_score": 0.8,
         },
         "high_risk_merchant": {
             "merchant_risk_score": 0.9,
             "merchant_fraud_rate_30d": 0.8,
+            "merchant_cat_risk": 1.0,
+        },
+        "low_and_slow": {
+            "amount": 260.0,
+            "amount_vs_avg_ratio": 2.1,
+            "is_new_device": 1.0,
+            "days_since_last_txn": 1.6,
         },
     }
 
@@ -423,12 +504,34 @@ def _debug_scenarios(out_dir: Path, X_val: np.ndarray | None = None) -> None:
         print(f"  {name}: {float(score):.4f}")
 
 
-def _split_train_val(X: np.ndarray, y: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def _split_indices(
+    n: int,
+    timestamps: np.ndarray | None = None,
+    train_frac: float = 0.8,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Return (train_idx, val_idx).
+
+    When ``timestamps`` is supplied the split is chronological: the model trains on
+    the earlier period and is validated on the later one. A random split is not
+    defensible for fraud data — a single fraud episode is many transactions from one
+    customer seconds apart, so shuffling scatters near-duplicate rows across both
+    sides and reports an AUC that deployment will never reproduce. Production always
+    scores transactions that are newer than everything the model was fitted on, and
+    validation has to mirror that.
+
+    Indices are returned rather than sliced arrays so that labels and sample weights
+    stay aligned with X (the previous version permuted X/y internally while weights
+    were sliced from the unpermuted array, silently mismatching the two).
+    """
+    if timestamps is not None and len(timestamps) == n:
+        order = np.argsort(timestamps, kind="stable")
+        cut = int(train_frac * n)
+        return order[:cut], order[cut:]
     rng = np.random.default_rng(42)
-    idx = rng.permutation(len(X))
-    X, y = X[idx], y[idx]
-    train_size = int(0.8 * len(X))
-    return X[:train_size], y[:train_size], X[train_size:], y[train_size:]
+    idx = rng.permutation(n)
+    cut = int(train_frac * n)
+    return idx[:cut], idx[cut:]
 
 
 def _evaluate(y_true: np.ndarray, y_proba: np.ndarray) -> None:
@@ -554,10 +657,15 @@ def main():
         pass
 
     # ── Load labelled training data ───────────────────────────────────────────
+    timestamps: np.ndarray | None = None
     if mode == "real":
-        limit = int(os.getenv("FRAUD_TRAIN_LIMIT", "5000"))
-        print(f"Training fraud model from real data (limit={limit})")
-        X, y = asyncio.run(_load_real_samples(limit=limit))
+        # Default to every labelled row. The old default of 5,000 took the oldest 5,000 of
+        # 16,454 labels, so training saw the first week of a six-month book and validated on
+        # the second — a window in which the seeded risk signal has not yet appeared. Set
+        # FRAUD_TRAIN_LIMIT to a positive number to cap it deliberately.
+        limit = int(os.getenv("FRAUD_TRAIN_LIMIT", "0")) or None
+        print(f"Training fraud model from real data (limit={limit or 'all labelled rows'})")
+        X, y, timestamps = asyncio.run(_load_real_samples(limit=limit))
     else:
         n_total = int(os.getenv("FRAUD_TRAIN_SAMPLES", "200"))
         n_fraud = max(10, n_total // 5)
@@ -569,24 +677,42 @@ def main():
     X_ri, y_ri, w_ri = asyncio.run(_load_reject_inference_samples_if_enabled())
     n_reject_inference_samples = len(X_ri)
 
+    # Split the confirmed-label rows first, then append pseudo-labelled reject-inference
+    # rows to the training side only. Those rows carry inferred labels, so scoring them
+    # in validation would measure agreement with a guess and would also skew the
+    # calibrators fitted on the validation predictions.
+    n_confirmed = len(X)
+    train_idx, val_idx = _split_indices(n_confirmed, timestamps=timestamps)
+
+    X_train, y_train = X[train_idx], y[train_idx]
+    X_val, y_val = X[val_idx], y[val_idx]
+    w_train = None
+
     if n_reject_inference_samples > 0:
-        # Confirmed labels get weight 1.0; pseudo-labels get lower weights (set in reject_inference)
-        confirmed_weights = np.ones(len(X), dtype=np.float32)
+        w_train = np.concatenate([
+            np.ones(len(train_idx), dtype=np.float32),
+            w_ri.astype(np.float32),
+        ])
+        X_train = np.vstack([X_train, X_ri])
+        y_train = np.concatenate([y_train, y_ri])
+        # Keep the full arrays consistent for the unsupervised model below.
         X = np.vstack([X, X_ri])
         y = np.concatenate([y, y_ri])
-        confirmed_weights = np.concatenate([confirmed_weights, w_ri])
-    else:
-        confirmed_weights = None
 
-    X_train, y_train, X_val, y_val = _split_train_val(X, y)
-
-    # Split sample weights if we have them
-    if confirmed_weights is not None:
-        n_train_end = int(0.8 * len(X))
-        w_train = confirmed_weights[:n_train_end]
-        # w_val not needed for calibration (use unweighted val set)
-    else:
-        w_train = None
+    validation_split = "Random holdout (no transaction timestamps available for ordering)"
+    validation_boundary: str | None = None
+    if timestamps is not None:
+        from datetime import datetime as _dt
+        boundary = _dt.utcfromtimestamp(float(timestamps[train_idx].max()))
+        validation_boundary = boundary.replace(tzinfo=timezone.utc).isoformat()
+        validation_split = (
+            "Chronological out-of-time holdout: the model trains on transactions before the "
+            "boundary and is scored only on transactions after it, so validation never sees "
+            "a period the model was fitted on."
+        )
+        print(f"Chronological split at {boundary:%Y-%m-%d %H:%M} UTC — "
+              f"train={len(train_idx)} (fraud={int(y_train[:len(train_idx)].sum())}), "
+              f"val={len(val_idx)} (fraud={int(y_val.sum())})")
 
     # ── Train models ──────────────────────────────────────────────────────────
     feature_importances = _train_supervised(X_train, y_train, X_val, y_val, out_dir, sample_weights=w_train)
@@ -664,6 +790,8 @@ def main():
             bias_metrics=bias_metrics,
             reject_inference_samples=n_reject_inference_samples,
             training_duration_seconds=training_duration,
+            validation_split=validation_split,
+            validation_boundary=validation_boundary,
         )
     except Exception as exc:
         print(f"Warning: model card generation failed: {exc}")

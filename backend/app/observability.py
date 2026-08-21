@@ -163,6 +163,29 @@ try:
         "fraud_model_auc",
         "Latest fraud model AUC on validation set",
     )
+    # A feature that fails and falls back to a neutral value is invisible: the score still
+    # looks well-formed, so nothing downstream can tell that part of the model went dark.
+    # This makes that visible and alertable.
+    FEATURE_DEGRADED = Counter(
+        "fraud_feature_degraded_total",
+        "Times a feature could not be computed and fell back to a neutral default",
+        ["tenant_id", "feature"],
+    )
+
+    # Age of the oldest entity profile a tenant is serving from. Once scoring reads the
+    # online store, staleness IS the failure mode: a lagging profile produces a confident
+    # score from an out-of-date velocity picture with nothing else to signal it.
+    FEATURE_PROFILE_AGE = Gauge(
+        "fraud_feature_profile_age_seconds",
+        "Age of the oldest entity profile per tenant",
+        ["tenant_id"],
+    )
+
+    FEATURE_SHADOW_COMPARISONS = Counter(
+        "fraud_feature_shadow_total",
+        "Online feature path compared against the authoritative one on live traffic",
+        ["tenant_id", "outcome"],
+    )
 
     _PROMETHEUS_AVAILABLE = True
 
@@ -193,6 +216,9 @@ except ImportError:
     TRAINING_RUNS = _NoopMetric()
     TRAINING_DURATION = _NoopMetric()
     MODEL_AUC = _NoopMetric()
+    FEATURE_DEGRADED = _NoopMetric()
+    FEATURE_SHADOW_COMPARISONS = _NoopMetric()
+    FEATURE_PROFILE_AGE = _NoopMetric()
 
 
 # ── Sentry ────────────────────────────────────────────────────────────────────
@@ -279,6 +305,22 @@ def record_training_run(model_type: str, success: bool, duration_s: float, auc: 
 
 def update_model_status(loaded: bool) -> None:
     FRAUD_MODEL_STATUS.set(1.0 if loaded else 0.0)
+
+
+def record_feature_degraded(tenant_id: str, feature: str, error: str) -> None:
+    """A feature fell back to a neutral default. Never silent: logged and counted.
+
+    Neutral defaults are the right runtime behaviour — a broken feature must not take the
+    scoring endpoint down — but they are indistinguishable from a genuine "no risk here"
+    reading, so the fallback has to announce itself or the model degrades unnoticed.
+    """
+    FEATURE_DEGRADED.labels(tenant_id=str(tenant_id), feature=feature).inc()
+    get_logger(__name__).error(
+        "feature_degraded",
+        feature=feature,
+        tenant_id=str(tenant_id),
+        error=str(error)[:500],
+    )
 
 
 def init_observability(

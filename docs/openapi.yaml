@@ -1,46 +1,1195 @@
-openapi: 3.0.0
+# GENERATED FILE — do not edit by hand.
+# Regenerate: cd backend && python scripts/export_api_contract.py
+# Hand-editing is how the previous version drifted to 46 stale lines.
+openapi: 3.1.0
 info:
-  title: BankAI Platform API
-  version: 1.0.0
-  description: White-label Fraud Detection + Customer Care API
+  title: BankAI Platform
+  description: 'White-label fraud detection and customer care API.
+
+
+    **Authentication**
+
+    - All endpoints: `X-API-Key: <your bank''s key>` — issued at onboarding, scopes every request to your
+    tenant.
+
+    - `/api/v1/care/*` additionally requires `Authorization: Bearer <end-user token>` — a short-lived
+    JWT your channel mints for the signed-in customer. The customer is taken from that token, never from
+    the request body.
+
+
+    **Tenant isolation** is enforced in the database (PostgreSQL row-level security), not only in application
+    code: with no tenant context bound, queries return zero rows.
+
+
+    **Idempotency** — `POST /fraud/score` treats `transaction_id` as the natural key. Replaying the same
+    id with the same payload returns the original decision; the same id with a different payload returns
+    409.'
+  version: 1.0.5
 paths:
-  /api/v1/health:
-    get:
-      summary: Health check
-      responses:
-        "200":
-          description: OK
-  /api/v1/admin/onboard:
+  /api/v1/fraud/predict:
     post:
-      summary: Register a new bank tenant
+      tags:
+      - fraud
+      summary: '[Deprecated] Score a transaction — use POST /fraud/score'
+      description: '**Deprecated — use `POST /api/v1/fraud/score`.**
+
+
+        An earlier, narrower form of the same call. It accepts no `transaction_id`, so retries
+
+        cannot be made idempotent and a timeout may score the same payment twice; and no
+
+        `timestamp` or `channel`, so time-of-day and channel signals are unavailable to the model.
+
+        It also predates `degraded_features`, which means a caller cannot distinguish a clean
+
+        result from one the engine could not fully compute.
+
+
+        Existing integrations keep working. New ones should use `/fraud/score`, whose request
+
+        body is a superset of this one.'
+      operationId: predict_api_v1_fraud_predict_post
+      deprecated: true
+      security:
+      - TenantApiKey: []
+      parameters:
+      - name: Authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: X-Tenant-ID
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant-Id
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [name, country_code]
-              properties:
-                name: { type: string }
-                country_code: { type: string }
+              $ref: '#/components/schemas/PredictIn'
       responses:
-        "200":
-          description: Created; returns bank_id and api_key (show once)
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PredictOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/v1/fraud/score:
     post:
+      tags:
+      - fraud
       summary: Score a transaction for fraud
-      security: [{ ApiKeyAuth: [] }]
+      description: 'Score a payment and get the decision to act on.
+
+
+        This is the call to put in the authorisation path. Send the transaction, act on
+
+        `decision`: `APPROVE`, `REQUEST_OTP`, `MANUAL_REVIEW`, `SOFT_DECLINE`,
+
+        `LIMITED_APPROVAL` or `BLOCK`. `recommended_action` restates that as a concrete
+
+        instruction, and `reasons` carries the human-readable drivers to show an analyst or log.
+
+
+        **Send the same `transaction_id` to retry safely.** A repeated call replays the original
+
+        decision instead of re-scoring, so a network timeout cannot turn one payment into two
+
+        scored events or two rows in the customer''s velocity history.
+
+
+        **Check `degraded_features` before trusting a low score.** When a feature could not be
+
+        computed it falls back to a neutral value, and the result looks identical to a genuinely
+
+        clean transaction. A non-empty list means "we could not fully tell", not "this is fine".
+
+
+        `?include=shap,components` returns the evidence behind the score. Cross-customer graph
+
+        evidence is not available here by design — it names other people''s accounts, and this
+
+        response is routinely forwarded to the end-user''s app. Use `/fraud/score/detail` for that.
+
+
+        Scores are only as good as the outcomes you send back: pair this with
+
+        `POST /fraud/outcome` or the model never learns from what it got wrong.'
+      operationId: score_transaction_api_v1_fraud_score_post
+      security:
+      - TenantApiKey: []
+      parameters:
+      - name: include
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: 'Comma-separated extras: `shap` for per-feature contributions, `components` for
+            the individual model/anomaly/rule/network/graph scores behind the blend. Omit for the lean
+            response.'
+          examples:
+          - shap,components
+          title: Include
+        description: 'Comma-separated extras: `shap` for per-feature contributions, `components` for the
+          individual model/anomaly/rule/network/graph scores behind the blend. Omit for the lean response.'
+      - name: Authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: X-Tenant-ID
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant-Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransactionIn'
       responses:
-        "200":
-          description: Fraud score and decision
+        '200':
+          description: The decision, the score behind it, and the reasons for it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FraudScoreOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/fraud/score/detail:
+    post:
+      tags:
+      - fraud
+      summary: Score a transaction with full investigator evidence
+      description: 'The same scoring as `/fraud/score`, with the evidence an investigator needs to justify
+        it.
+
+
+        Adds `shap_values` (what pushed this score up or down), the individual component scores,
+
+        and `graph_evidence` — the shared device, IP or counterparty linking this account to
+
+        others, how many of those are confirmed fraud, and the hop distance to the nearest one.
+
+
+        **Do not forward this response to an end-user application.** `graph_evidence` describes
+
+        *other customers''* accounts and devices. It exists so a fraud analyst can see why a ring
+
+        was flagged; surfacing it to the customer whose payment was scored would disclose third
+
+        parties'' data. `/fraud/score` is the endpoint intended for the customer-facing path, and
+
+        its `?include=shap,components` returns the same per-transaction evidence without the
+
+        cross-customer part.
+
+
+        Same request body as `/fraud/score`. Note that this endpoint does not carry the retry
+
+        replay behaviour, so treat it as an analyst tool rather than an authorisation-path call.'
+      operationId: score_transaction_detail_api_v1_fraud_score_detail_post
+      security:
+      - TenantApiKey: []
+      parameters:
+      - name: Authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: X-Tenant-ID
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant-Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransactionIn'
+      responses:
+        '200':
+          description: The score, its components, per-feature attribution and network evidence.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScoreDetailOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/fraud/device-check:
+    post:
+      tags:
+      - fraud
+      summary: Check a device's reputation
+      description: 'Ask about a device before there is a payment to score.
+
+
+        Intended for login, enrolment, adding a payee, or a password reset — the moments where an
+
+        account takeover is worth catching but `/fraud/score` does not apply because no money is
+
+        moving yet. `is_known` distinguishes a device seen on this account before from one that
+
+        has never appeared; `risk` reflects blacklisting and how many accounts share the device.
+
+
+        Lighter than `/fraud/score`: it looks only at the device, not the customer''s velocity,
+
+        merchant or network context. Use it as a gate on a session, not as a substitute for
+
+        scoring the transaction that follows.'
+      operationId: device_check_api_v1_fraud_device_check_post
+      security:
+      - TenantApiKey: []
+      parameters:
+      - name: Authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: X-Tenant-ID
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant-Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PredictIn'
+      responses:
+        '200':
+          description: Whether the device is known, and how risky it looks.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceCheckOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/fraud/outcome:
+    post:
+      tags:
+      - fraud
+      summary: Tell us what a transaction turned out to be
+      description: 'Report the truth about a transaction you previously scored.
+
+
+        **This is half the integration, not an optional extra.** The model learns only from
+
+        outcomes you send back. Without them it is frozen at the day it was trained, drift
+
+        monitoring has nothing to compare against, and the accuracy figures in your reports
+
+        describe a static snapshot rather than live performance.
+
+
+        Send one whenever the answer becomes known: a confirmed fraud, a chargeback, a customer
+
+        report, or an analyst clearing an alert as legitimate. Both directions matter — labelling
+
+        only fraud teaches the model that everything it never hears about was fine.
+
+
+        Timeliness matters more than volume. A label that arrives weeks late still helps
+
+        retraining, but too late to inform the decisions made in between.'
+      operationId: label_fraud_outcome_api_v1_fraud_outcome_post
+      security:
+      - TenantApiKey: []
+      parameters:
+      - name: Authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: X-Tenant-ID
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant-Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OutcomeIn'
+      responses:
+        '200':
+          description: Confirmation that the label was recorded.
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/v1/care/chat:
     post:
-      summary: Send customer message to care agent
-      security: [{ ApiKeyAuth: [] }]
+      tags:
+      - care
+      summary: Send a customer message and get a reply
+      description: 'Answer a banking question from an authenticated customer.
+
+
+        Send the message; render `response`. `suggested_actions` are the follow-ups worth showing
+
+        as tappable chips, and `escalate_to_human` is set when the conversation should be handed
+
+        to an agent — honour it rather than continuing the bot.
+
+
+        `intent` tells you what the message was understood as. Two values deserve handling:
+
+        `OUT_OF_SCOPE` means the question was not about banking and the reply says so politely,
+
+        and `HUMAN_ESCALATION` means the customer asked for a person. `unresolved` is true when
+
+        the engine could not map the message to a banking intent at all, which is the signal to
+
+        fall back to your own general assistant if you have one.
+
+
+        The customer is identified by the end-user token, not by the request body. A
+
+        `customer_id` in the payload must match that token; it is a legacy field and is verified,
+
+        not trusted.
+
+
+        Statements and uploaded files come back as short-lived signed URLs inside the response —
+
+        open them directly rather than treating them as API endpoints.'
+      operationId: chat_api_v1_care_chat_post
+      security:
+      - TenantApiKey: []
+        EndUserToken: []
+      parameters:
+      - name: Authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: X-Tenant-ID
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant-Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatIn'
       responses:
-        "200":
-          description: Agent response and suggested actions
-securitySchemes:
-  ApiKeyAuth:
-    type: apiKey
-    in: header
-    name: X-API-Key
+        '200':
+          description: The reply, the intent it was understood as, and any suggested actions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/care/chat/stream:
+    post:
+      tags:
+      - care
+      summary: Send a customer message and stream the reply as it is written
+      description: "The same answer as `POST /care/chat`, delivered as it is produced.\n\nUse this for\
+        \ a chat UI. `/care/chat` returns nothing until the whole reply exists, which\non a conversational\
+        \ turn can be several seconds of blank screen; this emits the reply as\nit is written, so it arrives\
+        \ the way a person types.\n\nThe response is a `text/event-stream`. Four event types:\n\n- `status`\
+        \ — `{\"text\": \"…\"}`, something truthful to display while work is in progress.\n- `delta` —\
+        \ `{\"text\": \"…\"}`, more reply text. Append these in order and you have the reply.\n- `reset`\
+        \ — discard every `delta` received for this message and start the bubble again.\n  Emitted when\
+        \ a partially written reply is withdrawn; the replacement follows as fresh\n  `delta` events.\
+        \ Honour it, or the customer keeps text the bank has retracted.\n- `done` — the full response\
+        \ object, identical in shape to `/care/chat`, including\n  `intent`, `suggested_actions`, `pdf_url`,\
+        \ `humanized` and `model_used`. Prefer this\n  object over your accumulated text for anything\
+        \ other than display.\n\nAuthentication, customer scoping and validation are identical to `/care/chat`:\
+        \ the\ncustomer comes from the end-user token, and a `customer_id` in the body must match it."
+      operationId: chat_stream_api_v1_care_chat_stream_post
+      security:
+      - TenantApiKey: []
+        EndUserToken: []
+      parameters:
+      - name: Authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: X-Tenant-ID
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant-Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatIn'
+      responses:
+        '200':
+          description: A Server-Sent Events stream of the reply.
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/care/my-transactions:
+    get:
+      tags:
+      - care
+      summary: List the signed-in customer's recent transactions
+      description: 'The customer''s own transaction history, for display in your app.
+
+
+        Scoped to the customer behind the end-user token — there is no account parameter, so this
+
+        cannot be pointed at somebody else''s history. `range` narrows the window (for example
+
+        `this_week`), `decision` filters to a fraud outcome such as `BLOCK`, and `limit` caps the
+
+        result at 50 by default.
+
+
+        Timestamps are rendered in the tenant''s configured timezone rather than UTC, so they match
+
+        what the customer sees elsewhere in your app.'
+      operationId: my_transactions_api_v1_care_my_transactions_get
+      security:
+      - TenantApiKey: []
+        EndUserToken: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Range
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 50
+          title: Limit
+      - name: decision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Decision
+      - name: Authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: X-Tenant-ID
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant-Id
+      responses:
+        '200':
+          description: Transactions for the authenticated customer, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyTxOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/care/uploads:
+    post:
+      tags:
+      - care
+      summary: Attach a file to a customer conversation
+      description: 'Let a customer attach evidence to a support conversation.
+
+
+        Pass `session_id` — the same one you use for `/care/chat` — and the attachment is recorded
+
+        as a turn in that conversation. Without it the file is stored but no conversation knows it
+
+        exists, which is how this endpoint behaved before: the customer sent a receipt and the
+
+        assistant, and any agent reading the transcript afterwards, had no idea.
+
+
+        **The assistant cannot read the file.** The care model is text-only, so an attachment is
+
+        evidence for a human — the fraud team or an agent — not something the bot can interpret.
+
+        It will acknowledge that a file arrived and will not pretend to have seen inside it.
+
+
+        For the cases where a description is not enough — a photo of a disputed receipt, a
+
+        screenshot of a suspicious message, a statement to query. Accepts `.png`, `.jpg`,
+
+        `.jpeg`, `.webp` and `.pdf` within a size cap; anything else is rejected rather than
+
+        stored.
+
+
+        Returns a short-lived signed URL, not a permanent one. Files are stored per tenant and
+
+        per customer, and the upload is attributed to the customer behind the end-user token —
+
+        a caller cannot file an attachment against somebody else''s account.'
+      operationId: care_upload_to_cloudinary_api_v1_care_uploads_post
+      security:
+      - TenantApiKey: []
+        EndUserToken: []
+      parameters:
+      - name: Authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: X-Tenant-ID
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Tenant-Id
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_care_upload_to_cloudinary_api_v1_care_uploads_post'
+      responses:
+        '200':
+          description: A short-lived signed URL for the stored file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CareUploadOut'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/health:
+    get:
+      summary: Health
+      operationId: health_api_v1_health_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+      security: []
+components:
+  schemas:
+    Body_care_upload_to_cloudinary_api_v1_care_uploads_post:
+      properties:
+        file:
+          type: string
+          format: binary
+          title: File
+        session_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Id
+      type: object
+      required:
+      - file
+      title: Body_care_upload_to_cloudinary_api_v1_care_uploads_post
+    CareUploadOut:
+      properties:
+        download_url:
+          type: string
+          title: Download Url
+        expires_in_seconds:
+          type: integer
+          title: Expires In Seconds
+        public_id:
+          type: string
+          title: Public Id
+        resource_type:
+          type: string
+          title: Resource Type
+        filename:
+          type: string
+          title: Filename
+        size_bytes:
+          type: integer
+          title: Size Bytes
+      type: object
+      required:
+      - download_url
+      - expires_in_seconds
+      - public_id
+      - resource_type
+      - filename
+      - size_bytes
+      title: CareUploadOut
+    ChatIn:
+      properties:
+        session_id:
+          type: string
+          title: Session Id
+        customer_id:
+          type: string
+          title: Customer Id
+        message:
+          type: string
+          title: Message
+        channel:
+          type: string
+          title: Channel
+          default: mobile_app
+      type: object
+      required:
+      - session_id
+      - customer_id
+      - message
+      title: ChatIn
+    ChatOut:
+      properties:
+        session_id:
+          type: string
+          title: Session Id
+        intent:
+          type: string
+          title: Intent
+        response:
+          type: string
+          title: Response
+        escalate_to_human:
+          type: boolean
+          title: Escalate To Human
+        suggested_actions:
+          items:
+            type: string
+          type: array
+          title: Suggested Actions
+        processing_time_ms:
+          type: integer
+          title: Processing Time Ms
+        pdf_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pdf Url
+        humanized:
+          type: boolean
+          title: Humanized
+          default: false
+        model_used:
+          type: string
+          title: Model Used
+          default: deterministic
+      type: object
+      required:
+      - session_id
+      - intent
+      - response
+      - escalate_to_human
+      - suggested_actions
+      - processing_time_ms
+      title: ChatOut
+    DeviceCheckOut:
+      properties:
+        device_id:
+          type: string
+          title: Device Id
+        is_known:
+          type: boolean
+          title: Is Known
+        risk:
+          type: string
+          title: Risk
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+      type: object
+      required:
+      - device_id
+      - is_known
+      - risk
+      - reason
+      title: DeviceCheckOut
+    FraudScoreOut:
+      properties:
+        transaction_id:
+          type: string
+          title: Transaction Id
+        decision:
+          type: string
+          title: Decision
+        fraud_score:
+          type: number
+          title: Fraud Score
+        confidence:
+          type: string
+          title: Confidence
+        reasons:
+          items:
+            type: string
+          type: array
+          title: Reasons
+        recommended_action:
+          type: string
+          title: Recommended Action
+        processing_time_ms:
+          type: integer
+          title: Processing Time Ms
+        degraded_features:
+          items:
+            type: string
+          type: array
+          title: Degraded Features
+          default: []
+        shap_values:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Shap Values
+        model_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Model Score
+        anomaly_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Anomaly Score
+        rule_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Rule Score
+        network_risk_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Network Risk Score
+        graph_risk_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Graph Risk Score
+      type: object
+      required:
+      - transaction_id
+      - decision
+      - fraud_score
+      - confidence
+      - reasons
+      - recommended_action
+      - processing_time_ms
+      title: FraudScoreOut
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    MyTxOut:
+      properties:
+        range:
+          type: string
+          title: Range
+        transactions:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Transactions
+      type: object
+      required:
+      - range
+      - transactions
+      title: MyTxOut
+    OutcomeIn:
+      properties:
+        transaction_id:
+          type: string
+          title: Transaction Id
+        classification:
+          type: string
+          title: Classification
+        source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source
+        notes:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Notes
+      type: object
+      required:
+      - transaction_id
+      - classification
+      title: OutcomeIn
+    PredictIn:
+      properties:
+        account_id:
+          type: string
+          title: Account Id
+        amount:
+          type: number
+          title: Amount
+        currency:
+          type: string
+          title: Currency
+          default: USD
+        device_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Device Id
+        ip_address:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ip Address
+        location:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Location
+        merchant_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Merchant Id
+      type: object
+      required:
+      - account_id
+      - amount
+      title: PredictIn
+    PredictOut:
+      properties:
+        risk_score:
+          type: number
+          title: Risk Score
+        decision:
+          type: string
+          title: Decision
+        reason:
+          type: string
+          title: Reason
+        model_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Model Score
+        anomaly_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Anomaly Score
+        rule_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Rule Score
+        processing_time_ms:
+          type: integer
+          title: Processing Time Ms
+      type: object
+      required:
+      - risk_score
+      - decision
+      - reason
+      - processing_time_ms
+      title: PredictOut
+    ScoreDetailOut:
+      properties:
+        transaction_id:
+          type: string
+          title: Transaction Id
+        risk_score:
+          type: number
+          title: Risk Score
+        model_score:
+          type: number
+          title: Model Score
+        anomaly_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Anomaly Score
+        rule_score:
+          type: number
+          title: Rule Score
+        network_risk_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Network Risk Score
+        graph_risk_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Graph Risk Score
+        decision:
+          type: string
+          title: Decision
+        reasons:
+          items:
+            type: string
+          type: array
+          title: Reasons
+        rule_reasons:
+          items:
+            type: string
+          type: array
+          title: Rule Reasons
+        shap_values:
+          additionalProperties: true
+          type: object
+          title: Shap Values
+        processing_time_ms:
+          type: integer
+          title: Processing Time Ms
+        graph_evidence:
+          additionalProperties: true
+          type: object
+          title: Graph Evidence
+          default: {}
+      type: object
+      required:
+      - transaction_id
+      - risk_score
+      - model_score
+      - anomaly_score
+      - rule_score
+      - decision
+      - reasons
+      - rule_reasons
+      - shap_values
+      - processing_time_ms
+      title: ScoreDetailOut
+    TransactionIn:
+      properties:
+        transaction_id:
+          type: string
+          title: Transaction Id
+        account_id:
+          type: string
+          title: Account Id
+        amount:
+          type: number
+          title: Amount
+        currency:
+          type: string
+          title: Currency
+        merchant_category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Merchant Category
+        mcc:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Mcc
+        merchant_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Merchant Id
+        merchant_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Merchant Name
+        location:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Location
+        device_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Device Id
+        ip_address:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ip Address
+        channel:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Channel
+        timestamp:
+          type: string
+          title: Timestamp
+        counterparty_account_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Counterparty Account Id
+        counterparty_ref:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Counterparty Ref
+        biometrics:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Biometrics
+      type: object
+      required:
+      - transaction_id
+      - account_id
+      - amount
+      - currency
+      - timestamp
+      title: TransactionIn
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+  securitySchemes:
+    APIKeyHeader:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    TenantApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Per-bank key issued at onboarding.
+    EndUserToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Short-lived token for the signed-in customer. Care endpoints only.
+servers:
+- url: https://sandbox.api.bankai.example.com
+  description: Sandbox

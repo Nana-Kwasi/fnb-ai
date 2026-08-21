@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from sqlalchemy import String, Integer, DateTime, ForeignKey, JSON
+from sqlalchemy import String, Integer, DateTime, ForeignKey, JSON, Numeric
 from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 from app.db_types import UuidType, StringArrayType
@@ -22,6 +22,11 @@ class FraudScore(Base):
     shap_values: Mapped[dict] = mapped_column(JSON, nullable=False)
     reason_codes: Mapped[list] = mapped_column(StringArrayType(), nullable=False)
     feature_vector: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    model_version: Mapped[str] = mapped_column(String(20), nullable=False)
+    # The line the score was compared against. Thresholds move per transaction (rolling
+    # percentile, adaptive modifier, cost-based), so a score alone cannot explain a decision.
+    block_threshold: Mapped[Decimal | None] = mapped_column(Numeric(8, 5), nullable=True)
+    otp_threshold: Mapped[Decimal | None] = mapped_column(Numeric(8, 5), nullable=True)
+    policy_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    model_version: Mapped[str] = mapped_column(String(64), nullable=False)
     processing_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)

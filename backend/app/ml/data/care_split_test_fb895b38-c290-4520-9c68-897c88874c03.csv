@@ -1,0 +1,601 @@
+text,intent
+"do you know wire GHS 20000 to my brother, thanks",WIRE_TRANSFER
+close my current account pls,ACCOUNT_CLOSURE
+kindly provide wire GHS 10000 to my brother asap,WIRE_TRANSFER
+i want to add a new direct debit instruction today,DIRECT_DEBIT
+wat is wire GHS 25000 to my brother today,WIRE_TRANSFER
+what is your SWFIT code,SWIFT_CODE
+whats the rate for cedi to pound,CURRENCY_EXCHANGE
+what's how airplanes fly,OUT_OF_SCOPE
+wat is the fee for sending GHS 8000,TRANSFER_FEES
+can i get get a loan of GHS 15000 now,LOAN_APPLICATION
+please send the sort code for a UK transfer pls,SORT_CODE
+update my postal address this week,ADDRESS_UPDATE
+"can you update my address to Kumasi, thanks",ADDRESS_UPDATE
+"send me how to claim on my travel insurance, kindly help",TRAVEL_INSURANCE
+"i wish to open a new account, thanks",NEW_ACCOUNT
+i want to send a wire transfer abroad today,WIRE_TRANSFER
+"can i get know my available overdraft limit, thanks",OVERDRAFT
+would like to cancel autopay on my account urgently,DIRECT_DEBIT
+wat is the fee for sending GHS 2000 please,TRANSFER_FEES
+need to open a savings account please,NEW_ACCOUNT
+pls can you get a loan of GHS 500 this week,LOAN_APPLICATION
+"send me how much NGN is in cedis, thanks",CURRENCY_EXCHANGE
+trying to a mortgage to buy a house in Accra for me,MORTGAGE
+i want to a mortgage to buy a house in Takoradi urgently,MORTGAGE
+want to apply for a personal loan urgently,LOAN_APPLICATION
+could you please the interest on your savings account now,SAVINGS_PRODUCTS
+i'd like to update my number for OTP alerts please,PHONE_UPDATE
+"urgently need to correct my phone number, kindly help",PHONE_UPDATE
+trying to get a loan of GHS 3500 please,LOAN_APPLICATION
+"kindly your mutual funds, thanks",INVESTMENTS
+what's how fixed deposits work,INVESTMENTS
+"please send the SWIFT code for an international transfer, thanks",SWIFT_CODE
+want to know the cost of a same day transfer please,TRANSFER_FEES
+"pls cover for a business trip to the UK, kindly help",TRAVEL_INSURANCE
+kindly open a savings account this week,NEW_ACCOUNT
+am trying to remove my standing debit instruction this week,DIRECT_DEBIT
+can you help with the best schools in Accra,OUT_OF_SCOPE
+trying to update my address to Accra for me,ADDRESS_UPDATE
+send me my full IBAN,IBAN
+"can u open a joint account, kindly help",NEW_ACCOUNT
+requesting to get a loan of GHS 25000,LOAN_APPLICATION
+pls can you order a corporate cheque book please,CHEQUE_BOOK
+"do you know a mortgage to buy a house in Accra, kindly help",MORTGAGE
+"kindly get the acount opening form, thanks",NEW_ACCOUNT
+whats a mortgage to buy a house in Accra this week,MORTGAGE
+"i wish to cancel my direct debit, thanks",DIRECT_DEBIT
+trying to raise my card limit to GHS 1000 for me,CREDIT_LIMIT
+could you please wire GHS 5000 to my brother urgently,WIRE_TRANSFER
+am trying to update my address to Kasoa asap,ADDRESS_UPDATE
+pls can you open a domiciliary account today,NEW_ACCOUNT
+confirm my IBAN number now,IBAN
+want to know apply for a mortgage asap,MORTGAGE
+checking the buying rate for dollars now,CURRENCY_EXCHANGE
+send me the sort code for the Sunyani branch,SORT_CODE
+wat is how to fix a cracked phone screen,OUT_OF_SCOPE
+requesting my IBAN today,IBAN
+"need wire GHS 8000 to my brother, thanks",WIRE_TRANSFER
+confirm the sort code for this branch please,SORT_CODE
+want to your investment options today,INVESTMENTS
+any idea about how far Accra is from Kumasi,OUT_OF_SCOPE
+checking a mortgage to buy a house in Takoradi now,MORTGAGE
+i wish to open a student acount,NEW_ACCOUNT
+"share a mortgage to buy a house in Takoradi, kindly help",MORTGAGE
+help me wire GHS 500 to my brother today,WIRE_TRANSFER
+trying to update my residential address pls,ADDRESS_UPDATE
+could you please open an account with no maintenance fee this week,NEW_ACCOUNT
+tell me about a good podcast to listen to,OUT_OF_SCOPE
+share travel insurance for a schengen visa plz,TRAVEL_INSURANCE
+pls can you add a second phone number to my account pls,PHONE_UPDATE
+requesting to travel insurance for two weeks now,TRAVEL_INSURANCE
+"what is an overdraft of GHS 25000, kindly help",OVERDRAFT
+share SWIFT and account details for a payment now,SWIFT_CODE
+"requesting travel insurance coveirng the US, thank you",TRAVEL_INSURANCE
+want to know my IBAN details now,IBAN
+plz correct my address please,ADDRESS_UPDATE
+wats the capital of France,OUT_OF_SCOPE
+kindly help me delete my account today,ACCOUNT_CLOSURE
+can you update my address to Sunyani now,ADDRESS_UPDATE
+confirm the sort code for the Sunyani branch now,SORT_CODE
+checking get a loan of GHS 20000 todya,LOAN_APPLICATION
+"send me a savings plan to buy a car, thanks",SAVINGS_PRODUCTS
+checking the correct SWIFT code,SWIFT_CODE
+send me the sort code for this branch,SORT_CODE
+urgently need to open an account with no maintenance fee asap,NEW_ACCOUNT
+can i get send a wire transfer abroad asap,WIRE_TRANSFER
+what's the fee for sedning GHS 20000 now,TRANSFER_FEES
+"whats your SWIFT BIC code, thanks",SWIFT_CODE
+do you know the trfafic situation in Accra,OUT_OF_SCOPE
+urgently need to a mortgage to buy a house in Tema,MORTGAGE
+what's the rate to exchange cash,CURRENCY_EXCHANGE
+want to know the minimum investment amount now,INVESTMENTS
+send me your SWIFT BIC code today,SWIFT_CODE
+"requesting what your travel cover plan includes, kindly help",TRAVEL_INSURANCE
+"could you please open an account for my child, thanks",NEW_ACCOUNT
+requesting wire GHS 500 to my brother,WIRE_TRANSFER
+"hoping to register a new account, kindly help",NEW_ACCOUNT
+i want to activate direct debit for school fees for me,DIRECT_DEBIT
+wnat to know your high interest savings account please,SAVINGS_PRODUCTS
+"confirm apply for an overdraft facility, kindly help",OVERDRAFT
+i need to reorder my chequebook now,CHEQUE_BOOK
+do you know the best investment for returns asap,INVESTMENTS
+send me how much ZAR is in cedis pls,CURRENCY_EXCHANGE
+whats how to grow my savings through investment,INVESTMENTS
+could you please wire GHS 3500 to my brother for me,WIRE_TRANSFER
+send me the exchange rate for cedi to naira now,CURRENCY_EXCHANGE
+can you help with how to speak Twi,OUT_OF_SCOPE
+help me with how volcanoes form,OUT_OF_SCOPE
+can u appyl for a loan for me,LOAN_APPLICATION
+share the exchange rate for NGN asap,CURRENCY_EXCHANGE
+what's my IBAN number please please,IBAN
+can you tell me send a wire transfer abroad now,WIRE_TRANSFER
+i'd like to a savings account with no fees pls,SAVINGS_PRODUCTS
+requesting to open an account for my child asap,NEW_ACCOUNT
+please update my address to Kumasi asap,ADDRESS_UPDATE
+would like to change my mobile number now,PHONE_UPDATE
+what's send a wire transfer abroad this week,WIRE_TRANSFER
+can you tell me what your travel cover plan includes this week,TRAVEL_INSURANCE
+confirm my sort code and account number today,SORT_CODE
+"can you the best savings account for interest, thanks",SAVINGS_PRODUCTS
+please stop my account,ACCOUNT_CLOSURE
+could you please raise my card limit to GHS 5000,CREDIT_LIMIT
+send me the fee for sending GHS 15000 today,TRANSFER_FEES
+want to know how much CFA is in cedis now,CURRENCY_EXCHANGE
+wat is a mortgage to buy a house in Tema today,MORTGAGE
+kindly open a business current account please,NEW_ACCOUNT
+want to your target savings plan pls,SAVINGS_PRODUCTS
+confirm how the susu savings scheme works now,SAVINGS_PRODUCTS
+want to know confirmation of my IBAN asap,IBAN
+trying to get a loan of GHS 25000 now,LOAN_APPLICATION
+give me the SWIFT code for receiving USD please,SWIFT_CODE
+give me the fee for sending GHS 25000 asap,TRANSFER_FEES
+can i get the SWIFT code for this branch pls,SWIFT_CODE
+give me get a loan of GHS 2000 for me,LOAN_APPLICATION
+"please send wire GHS 2000 to my brother, thanks",WIRE_TRANSFER
+"can you tell me the SWIFT code for wire instructions, thanks",SWIFT_CODE
+"i want to travel insurance for a family trip, kindly help",TRAVEL_INSURANCE
+can u wire GHS 8000 to my brother please,WIRE_TRANSFER
+could you please set up a direct debit this week,DIRECT_DEBIT
+what's get a loan of GHS 500 now,LOAN_APPLICATION
+plz a savings plan for my kids education now,SAVINGS_PRODUCTS
+what is an IBAN for my savings account today,IBAN
+"pls can you cover for a business trip to the UK, thank you",TRAVEL_INSURANCE
+send me a mortgage to buy a house in Tema please,MORTGAGE
+trying to change my address now,ADDRESS_UPDATE
+hoping to add a second phone number to my account asap,PHONE_UPDATE
+kindly provide how much USD is in cedis today,CURRENCY_EXCHANGE
+kindly increase my credit limit to 25000 ecdis now,CREDIT_LIMIT
+let me know the sort code on my account asap,SORT_CODE
+"hoping to correct my address, thank you",ADDRESS_UPDATE
+confirm know my available overdraft limit now,OVERDRAFT
+confirm activate overdraft protection now,OVERDRAFT
+"am trying to a fixde savings plan, thanks",SAVINGS_PRODUCTS
+would like to know my available overdraft limit,OVERDRAFT
+share the exchange rate for NGN today,CURRENCY_EXCHANGE
+can u open an account with no maintenance fee for me,NEW_ACCOUNT
+"let me know wire GHS 8000 to my brother, thank you",WIRE_TRANSFER
+wat should I wear to a wedding,OUT_OF_SCOPE
+kindly help me order chequebook now,CHEQUE_BOOK
+help me close my account for good pls,ACCOUNT_CLOSURE
+can u a savings plan to buy a car please,SAVINGS_PRODUCTS
+can i get confirmation of my IBAN today,IBAN
+"whats the cost of a same day transfer, thanks",TRANSFER_FEES
+plz order a 50 leaf cheque book please,CHEQUE_BOOK
+let me know the sort code for a UK transfer please,SORT_CODE
+what is the rate for cedi to pound please,CURRENCY_EXCHANGE
+update my address to Tamale please,ADDRESS_UPDATE
+"trying to process my cheque book request, thank you",CHEQUE_BOOK
+kindly help me change my address on your system pls,ADDRESS_UPDATE
+"send me the exchange rate for ZAR, thanks",CURRENCY_EXCHANGE
+can you tell me your mutual funds now,INVESTMENTS
+i want to register a new account now,NEW_ACCOUNT
+"could you plz set up auto deduction for church tithe, thanks",DIRECT_DEBIT
+want to raise my card limit to GHS 25000,CREDIT_LIMIT
+what is the exchange rate for cedi to naira today,CURRENCY_EXCHANGE
+"want to know the sort code for this branch, thanks",SORT_CODE
+could you please increase my credit limit to 3500 cedis this week,CREDIT_LIMIT
+"requesting your investment packages, thanks",INVESTMENTS
+"please send an overdraft of GHS 5000, thanks",OVERDRAFT
+can you help with how to fix my wifi router,OUT_OF_SCOPE
+i wish to update my contact details uregntly,PHONE_UPDATE
+could you please change the phone number linked to my account this week,PHONE_UPDATE
+i'd like to get a loan of GHS 3500 pls,LOAN_APPLICATION
+pls can you order chequebook pls,CHEQUE_BOOK
+"hoping to travel insurance covering the US, thanks",TRAVEL_INSURANCE
+can u an overdrfat of GHS 15000 for me,OVERDRAFT
+i'd like to travel insurance for a family trip this week,TRAVEL_INSURANCE
+whats the cost of an international wire transfer please,TRANSFER_FEES
+trying to your target savings plan asap,SAVINGS_PRODUCTS
+what's an IBAN for my savings account asap,IBAN
+checking the sort code for the Tema branch now,SORT_CODE
+help me update my registered contact number now,PHONE_UPDATE
+need the fee for sending to a MTN number asap,TRANSFER_FEES
+do you know SWIFT and account details for a payment pls,SWIFT_CODE
+wat is my IBAN for an international transfer please,IBAN
+need your SWIFT BIC code asap,SWIFT_CODE
+how to grow my savings through investment,INVESTMENTS
+requesting to wire GHS 25000 to my rbother for me,WIRE_TRANSFER
+let me know a mortgage to buy a house in Accra now,MORTGAGE
+can you order a new cheque book asap,CHEQUE_BOOK
+am triyng to update my address to Kumasi urgently,ADDRESS_UPDATE
+requesting how to claim on my travel insurance pls,TRAVEL_INSURANCE
+update my residential address now,ADDRESS_UPDATE
+pls can you process my cheque book request urgently,CHEQUE_BOOK
+"could you plz send a wire transfer abroad, thanks",WIRE_TRANSFER
+i wish to deactivate my direct debit mandate urgently,DIRECT_DEBIT
+confirm the fee for sending to a MTN number asap,TRANSFER_FEES
+can you how fixed deposits work now,INVESTMENTS
+could you please set up auto deduction for church tithe for me,DIRECT_DEBIT
+help me your inevstment packages pls,INVESTMENTS
+pls can you change my registered phone number this week,PHONE_UPDATE
+checking a mortgage to buy a house in Accra now,MORTGAGE
+kindly provide my sort code asap,SORT_CODE
+requesting your mutual funds now,INVESTMENTS
+can you tell me the sort code for the Cape Coast branch now,SORT_CODE
+help me cover for a business trip to the UK pls,TRAVEL_INSURANCE
+please activate overdraft protection asap,OVERDRAFT
+want to know the exchange rate for cedi to CFA today,CURRENCY_EXCHANGE
+wnat to collect my new cheque book please,CHEQUE_BOOK
+send me a childrens savings account asap,SAVINGS_PRODUCTS
+whats the meaning of life,OUT_OF_SCOPE
+i want to a mortgage to buy a house in Accra this week,MORTGAGE
+"checking travel insurance for two weeks, kindly help",TRAVEL_INSURANCE
+give me the sort code for the Cape Coast branch today,SORT_CODE
+i need to apply for a personal loan for me,LOAN_APPLICATION
+"get a replacemetn cheque book, thanks",CHEQUE_BOOK
+please open an account online this week,NEW_ACCOUNT
+please send the bank SWIFT code,SWIFT_CODE
+checking a retirement investment plan please,INVESTMENTS
+i need to process my cheque book request today,CHEQUE_BOOK
+can i get how much ZAR is in cedis pls,CURRENCY_EXCHANGE
+can you tell me your transfer fees now,TRANSFER_FEES
+need wire GHS 500 to my brother,WIRE_TRANSFER
+hoping to a mortgage to buy a house in Tema urgently,MORTGAGE
+kindly provide wire GHS 1000 to my brtoher urgently,WIRE_TRANSFER
+pls can you update address on file this week,ADDRESS_UPDATE
+i want to a mortgage to buy a house in Sunyani today,MORTGAGE
+share how fixed deposits work pls,INVESTMENTS
+would like to get a loan of GHS 500 please,LOAN_APPLICATION
+requesting to cancel autopay on my account urgently,DIRECT_DEBIT
+i need to update my home address urgently,ADDRESS_UPDATE
+"what's the fee for sending GHS 20000, thanks",TRANSFER_FEES
+kindly provide the correct SWIFT code today,SWIFT_CODE
+need to update address on file today,ADDRESS_UPDATE
+can you tell me wire GHS 20000 to my brother urgently,WIRE_TRANSFER
+can you a mortggae to buy a house in Cape Coast pls,MORTGAGE
+give me an overdraft of GHS 1000,OVERDRAFT
+urgently need to get a loan of GHS 2000 please,LOAN_APPLICATION
+pls can you get a loan of GHS 15000 today,LOAN_APPLICATION
+"i need to raise my card limit to GHS 8000, kindly help",CREDIT_LIMIT
+i want to raise my card limit to GHS 25000 today,CREDIT_LIMIT
+"can u get a loan of GHS 20000, thank you",LOAN_APPLICATION
+explain how to lose weight fast to me,OUT_OF_SCOPE
+please send the branch sort code now,SORT_CODE
+"am trying to add a second phone number to my account, thanks",PHONE_UPDATE
+please send the fee for sending GHS 25000 now,TRANSFER_FEES
+help me open a joint account,NEW_ACCOUNT
+kindly help me reorder my chequebook this week,CHEQUE_BOOK
+what's the sort code for this branch asap,SORT_CODE
+"requesting to close my current account, thank you",ACCOUNT_CLOSURE
+can you become a customer here,NEW_ACCOUNT
+requesting my IBAN details now,IBAN
+pls can you add a new direct debit instruction please,DIRECT_DEBIT
+urgently need to open a savings account asap,NEW_ACCOUNT
+pls get a loan of GHS 20000 urgently,LOAN_APPLICATION
+help me update the mobile linked to mobile banking urgently,PHONE_UPDATE
+what is the SWIFT code for an internatioanl transfer,SWIFT_CODE
+"urgently need to the best investment for returns, thanks",INVESTMENTS
+need to raise my card limit to GHS 25000 asap,CREDIT_LIMIT
+"i'd like to change my house address, thanks",ADDRESS_UPDATE
+pls update my address to Cape Coast today,ADDRESS_UPDATE
+"pls share the exchange rate for NGN, thanks",CURRENCY_EXCHANGE
+need the sort code attached to my account,SORT_CODE
+i want to update the number on my account,PHONE_UPDATE
+"i want to remove my standing debit instruction, kindly help",DIRECT_DEBIT
+please cancel autopay on my account asap,DIRECT_DEBIT
+can i get wire GHS 2000 to my brother for me,WIRE_TRANSFER
+i'd like to your savings products asap,SAVINGS_PRODUCTS
+send me the SWIFT code for receiving USD pls,SWIFT_CODE
+would like to apply for a personal loan for me,LOAN_APPLICATION
+"do you know the SWIFT code for wire instructions, thakns",SWIFT_CODE
+what's the fee for sending GHS 20000 asap,TRANSFER_FEES
+can i get the bank SWIFT code pls,SWIFT_CODE
+whats travel insurance for a trip abroad,TRAVEL_INSURANCE
+checking a fixed savings plan today,SAVINGS_PRODUCTS
+am trying to change my address on your system asap,ADDRESS_UPDATE
+"what is the rate to buy euros, thansk",CURRENCY_EXCHANGE
+what's the cost of an international wire transfer asap,TRANSFER_FEES
+want to know the dollar rate today,CURRENCY_EXCHANGE
+am curious about the latest phone release,OUT_OF_SCOPE
+am trying to update my address to Kasoa,ADDRESS_UPDATE
+pls can you get another cheque book for me,CHEQUE_BOOK
+i wish to get a loan of GHS 25000 please,LOAN_APPLICATION
+order a 50 leaf cehque book now,CHEQUE_BOOK
+i need to remove my standing debit instruction,DIRECT_DEBIT
+help me with what to wear to a wedding,OUT_OF_SCOPE
+am curious about the best schools in Accra,OUT_OF_SCOPE
+change my registered phone number this week,PHONE_UPDATE
+i wish to set up a direct debit this week,DIRECT_DEBIT
+what is the SWIFT code for wire instructions asap,SWIFT_CODE
+requesting the sort code for a UK transfer pls,SORT_CODE
+could you please collect my new cheque book asap,CHEQUE_BOOK
+"kindly update my address to Cape Coast, kindly help",ADDRESS_UPDATE
+"urgently need to an overdraft of GHS 25000, thanks",OVERDRAFT
+"want to apply for a personal loan, thanks",LOAN_APPLICATION
+can you send a wire transfer aborad,WIRE_TRANSFER
+kindly help me get an overdraft on my account please,OVERDRAFT
+let me know my IBAN number pls,IBAN
+i want to increase my credit card limit now,CREDIT_LIMIT
+give me confirmation of my IBAN asap,IBAN
+requesting the sort code attached to my account today,SORT_CODE
+"help me update my contact details, thanks",PHONE_UPDATE
+can you tell me the sort code for the Sunyani branch plz,SORT_CODE
+requesting a retirement investment plan today,INVESTMENTS
+share wire GHS 25000 to my brother please,WIRE_TRANSFER
+pls share the sort code for the Tamale branch now,SORT_CODE
+do you know the fee schedule for wire transfers,TRANSFER_FEES
+can i get the exchange rate for NGN asap,CURRENCY_EXCHANGE
+requesting to set up a direct debit please,DIRECT_DEBIT
+i'd like to change the phone number linked to my account now,PHONE_UPDATE
+give me travel insurance for a trip abroad this week,TRAVEL_INSURANCE
+wat is a good series to binge,OUT_OF_SCOPE
+confirm wire GHS 500 to my brother asap,WIRE_TRANSFER
+please an overdraft of GHS 20000 for me,OVERDRAFT
+do you know remove the overdraft facility urgently,OVERDRAFT
+can i get cover for a business trip to the UK pls,TRAVEL_INSURANCE
+i want to how to grow my savings through investment now,INVESTMENTS
+can you help with how to learn swimming,OUT_OF_SCOPE
+kindly help me get a loan of GHS 500 pls,LOAN_APPLICATION
+"pls raise my card limit to GHS 3500, kindly help",CREDIT_LIMIT
+need the sort code for the Tema branch please,SORT_CODE
+share the fee for esnding to a MTN number pls,TRANSFER_FEES
+hoping to increase my credit limit to 25000 cedis urgently,CREDIT_LIMIT
+"requesting a savings account with no fees, thanks",SAVINGS_PRODUCTS
+"can you your mortgage rates, thanks",MORTGAGE
+am trying to collect my new cheque book for me,CHEQUE_BOOK
+hoping to issue me a new chequebook pls,CHEQUE_BOOK
+requesting my IBAN number please pls,IBAN
+hoping to update my number for OTP alerts asap,PHONE_UPDATE
+need to how the susu savings scheme works,SAVINGS_PRODUCTS
+what is my IBAN number pls,IBAN
+"do you know a goal based savings plan, htanks",SAVINGS_PRODUCTS
+wat is good investment plans for beginners asap,INVESTMENTS
+trying to increase my credit limit to 5000 cedis asap,CREDIT_LIMIT
+trying to get a loan of GHS 20000 pls,LOAN_APPLICATION
+kindly help me travel insurance covering the US this week,TRAVEL_INSURANCE
+could you please a mortgage to buy a house in Accra this week,MORTGAGE
+"i need to get an overdraft on my account, thank you",OVERDRAFT
+what's how volcanoes form,OUT_OF_SCOPE
+pls register a new account now,NEW_ACCOUNT
+"let me know the rate for cedi to pound, thanks",CURRENCY_EXCHANGE
+kindly order a 50 leaf cheque book pls,CHEQUE_BOOK
+want to your unit trust products today,INVESTMENTS
+share how to learn swimming with me,OUT_OF_SCOPE
+pls get a replacement cheque book pls,CHEQUE_BOOK
+"let me know how to start investing, thanks",INVESTMENTS
+share confirmation of my IBAN,IBAN
+"urgently need to how to claim on my travel insurance, thanks",TRAVEL_INSURANCE
+"let me know good investment plans for beginners, thanks",INVESTMENTS
+"wat is why I was charged extra on my transfer, thanks",TRANSFER_FEES
+i need to close my current account please,ACCOUNT_CLOSURE
+pls can you update my address to Tamale this week,ADDRESS_UPDATE
+tell me about a recipe for okro soup,OUT_OF_SCOPE
+"want to get a loan of GHS 8000, thanks",LOAN_APPLICATION
+kindly get the acount opening form,NEW_ACCOUNT
+help me an overdraft facility today,OVERDRAFT
+can you help with a good book to read,OUT_OF_SCOPE
+"would like to a goal based savings plan, thanks",SAVINGS_PRODUCTS
+give me apply for a loan today,LOAN_APPLICATION
+tell me about how to cook banku,OUT_OF_SCOPE
+need to update my residential address this week,ADDRESS_UPDATE
+send me an overdraft of GHS 2000,OVERDRAFT
+pls can you process my cheque book request toady,CHEQUE_BOOK
+need to your unit trust products today,INVESTMENTS
+help me close my account permanently now,ACCOUNT_CLOSURE
+checking how much GBP is in cedis now,CURRENCY_EXCHANGE
+do you know the exchange rate for CFA todya,CURRENCY_EXCHANGE
+please send an overdraft of GHS 25000 urgently,OVERDRAFT
+pls raise my card limit to GHS 10000 today,CREDIT_LIMIT
+pls can you update my address to Kasoa today,ADDRESS_UPDATE
+please apply for an overdraft facility asap,OVERDRAFT
+i'd like to get a cheque book issued asap,CHEQUE_BOOK
+need get a loan of GHS 20000 now,LOAN_APPLICATION
+kindly provide the buying rate for dollars pls,CURRENCY_EXCHANGE
+can i get the sort code attached to my account asap,SORT_CODE
+"send me get an overdraft on my acount, thanks",OVERDRAFT
+please send a retirement investment plan now,INVESTMENTS
+i'd like to get another cheque book for me,CHEQUE_BOOK
+"requesting to change my rgeistered phone number, thanks",PHONE_UPDATE
+"kindly provide a childrens savings acount, thanks",SAVINGS_PRODUCTS
+kindly a mortgage to buy a house in Takroadi asap,MORTGAGE
+can you know my available overdraft limit asap,OVERDRAFT
+requesting to your investment packages pls,INVESTMENTS
+please send the charges for sending to Nigeria,TRANSFER_FEES
+"kindly help me increase my credit limit to 8000 cedis, kindly help",CREDIT_LIMIT
+help me your mortgage rates for me,MORTGAGE
+"pls can you raise my card limit to GHS 15000, thank you",CREDIT_LIMIT
+i want to activate direct debit for school fees now,DIRECT_DEBIT
+get a loan of GHS 25000 urgently,LOAN_APPLICATION
+what's how to cook banku,OUT_OF_SCOPE
+kindly provide apply for a personal loan plz,LOAN_APPLICATION
+wat is an IBAN for my savings account please,IBAN
+"can you close down my acct, kindly help",ACCOUNT_CLOSURE
+checking my IBAN number today,IBAN
+would like to end my account pls,ACCOUNT_CLOSURE
+please close my account this week,ACCOUNT_CLOSURE
+"kindly provide SWIFT and account details for a payment, thanks",SWIFT_CODE
+pls share the fee for sending GHS 3500 now,TRANSFER_FEES
+"wat is an overdraft of GHS 10000, thanks",OVERDRAFT
+"requesting to change the amount on my direct debit, thanks",DIRECT_DEBIT
+"can u order a 50 leaf cheque book, thanks",CHEQUE_BOOK
+can u your unit trust products,INVESTMENTS
+"kindly travel insurance for two weeks, thank you",TRAVEL_INSURANCE
+wat is your SWIFT code today,SWIFT_CODE
+"would like to increase my credit limit to 5000 cedis, thanks",CREDIT_LIMIT
+can i get the SWIFT code for international wire pls,SWIFT_CODE
+i'd like to activate direct debit for school fees asap,DIRECT_DEBIT
+requesting to a savings plan to buy a car please,SAVINGS_PRODUCTS
+hoping to get a loan of GHS 20000 now,LOAN_APPLICATION
+can you tell me get a loan of GHS 2000,LOAN_APPLICATION
+"let me know the fee for sending GHS 8000, thanks",TRANSFER_FEES
+"could you please update my address to Cape Coast, thank you",ADDRESS_UPDATE
+i'd like to change the amount on my idrect debit today,DIRECT_DEBIT
+can you reorder my chequebook asap,CHEQUE_BOOK
+give me the SWIFT code for this branch pls,SWIFT_CODE
+"kindly activate direct debit for school fees, kindly help",DIRECT_DEBIT
+kindly help me update the number on my account,PHONE_UPDATE
+hoping to a mortgage to buy a house in Kasoa urgently,MORTGAGE
+urgently need to terminate my account this week,ACCOUNT_CLOSURE
+i'd like to increase my credit limit to 25000 cedis for me,CREDIT_LIMIT
+can u a mortgage to buy a house in Tema for me,MORTGAGE
+increase my credit limit to 2000 cedis pls,CREDIT_LIMIT
+urgently need to wire GHS 5000 to my brother for me,WIRE_TRANSFER
+what's apply for a mortgage pls,MORTGAGE
+do you know a good podcast to listen to,OUT_OF_SCOPE
+hoping to activate direct debit for school fees for me,DIRECT_DEBIT
+kindly help me update my residential address asap,ADDRESS_UPDATE
+hoping to a childrens savings account now,SAVINGS_PRODUCTS
+i'd like to amend my address today,ADDRESS_UPDATE
+need the exchange rate for EUR asap,CURRENCY_EXCHANGE
+want to your high interest savings account asap,SAVINGS_PRODUCTS
+"kindly provide a mortgage to buy a house in Cape Coast, thanks",MORTGAGE
+requesting the exchnage rate for USD now,CURRENCY_EXCHANGE
+i want to what your travel cover plan includes urgently,TRAVEL_INSURANCE
+"kindly help me update the mobile linked to mobile banking, kindly help",PHONE_UPDATE
+wat is the exchange rate for NGN now,CURRENCY_EXCHANGE
+i wish to change my mobile number today,PHONE_UPDATE
+can you order chequebook this week,CHEQUE_BOOK
+wnat to know the SWIFT code for receiving USD pls,SWIFT_CODE
+pls get a cheque book delivered please,CHEQUE_BOOK
+what's your mutual funds pls,INVESTMENTS
+wat is the fee schedule for wire transfers asap,TRANSFER_FEES
+please set up automatic bill payment today,DIRECT_DEBIT
+i'd like to wire GHS 1000 to my brother for me,WIRE_TRANSFER
+"can u shut down my account, kindly help",ACCOUNT_CLOSURE
+"update the number on my account, kindly help",PHONE_UPDATE
+pls can you get a loan of GHS 500 urgently,LOAN_APPLICATION
+confirm the cost of a same day transfer pls,TRANSFER_FEES
+kindly close my acct now,ACCOUNT_CLOSURE
+"pls swap my old number for a new one, kindly help",PHONE_UPDATE
+checking the cost of an international wire transfer today,TRANSFER_FEES
+want to change my registered phone number now,PHONE_UPDATE
+pls update my address to Tema this week,ADDRESS_UPDATE
+do you know a savings account with no fees,SAVINGS_PRODUCTS
+want to know confirmation of my IBAN,IBAN
+share my IBAN asap,IBAN
+what's the cost to transfer money now,TRANSFER_FEES
+need my IBAN for an international transfer today,IBAN
+help me increase my credit limit to 15000 cedis please,CREDIT_LIMIT
+send me travel insurance for two weeks now,TRAVEL_INSURANCE
+"can you tell me the forex rate today, thanks",CURRENCY_EXCHANGE
+help me update my address to Cape Coast urgently,ADDRESS_UPDATE
+want to know a fixed savings plan now,SAVINGS_PRODUCTS
+"kindly help me increase my overdraft limit, thank you",OVERDRAFT
+pls update my address to Tamale please,ADDRESS_UPDATE
+"i want to raise my card limit to GHS 1000, thanks",CREDIT_LIMIT
+correct my phone number urgently,PHONE_UPDATE
+hoping to increase my credit limit to 15000 cedis pls,CREDIT_LIMIT
+"i want to update my residence details, thank you",ADDRESS_UPDATE
+"am trying to change the phone number linked to my account, kindly help",PHONE_UPDATE
+would like to your unit trust products now,INVESTMENTS
+want to a mortgage to buy a house in Cape Coast this week,MORTGAGE
+can you activate direct debit for school fees this week,DIRECT_DEBIT
+wat is the forex rate today now,CURRENCY_EXCHANGE
+what is a travel insurance quote this week,TRAVEL_INSURANCE
+kindly help me a travel insurance quote urgently,TRAVEL_INSURANCE
+what's travel insurance covering the US please,TRAVEL_INSURANCE
+"help me apply for a personal loan, thank you",LOAN_APPLICATION
+please send why I was charged extra on my transfer asap,TRANSFER_FEES
+can i get wire GHS 2000 to my brother urgently,WIRE_TRANSFER
+share the SWIFT code for receiving USD today,SWIFT_CODE
+pls increase my credit limit to 25000 cedis urgently,CREDIT_LIMIT
+"need to update my address to Sunyani, thanks",ADDRESS_UPDATE
+checking get a loan of GHS 20000 urgently,LOAN_APPLICATION
+share a travel insurance quote this week,TRAVEL_INSURANCE
+pls can you increase my credit limit to 10000 cedis urgently,CREDIT_LIMIT
+can i get get a loan of GHS 500 please,LOAN_APPLICATION
+need to process my cheque book request please,CHEQUE_BOOK
+checking wire GHS 10000 to my brother please,WIRE_TRANSFER
+want to know the charges for sending to Nigeria now,TRANSFER_FEES
+let me know confirmation of my IBAN now,IBAN
+please close my acct for me,ACCOUNT_CLOSURE
+let me know the SWIFT code for receiving USD asap,SWIFT_CODE
+what's my sort code today,SORT_CODE
+would like to close my savings account now,ACCOUNT_CLOSURE
+"what is the sort code for the Accra branch, thanks",SORT_CODE
+"pls can you a mortgage to buy a house in Kasoa, kindly help",MORTGAGE
+kindly provide the IBAN on my account today,IBAN
+give me your SWIFT BIC code,SWIFT_CODE
+could you please a mortgage to buy a house in Tema,MORTGAGE
+can i get the sort code for wire instructions now,SORT_CODE
+let me know the rate for cedi to pound pls,CURRENCY_EXCHANGE
+i'd like to open a new acount urgently,NEW_ACCOUNT
+can you udpate my address to Sunyani today,ADDRESS_UPDATE
+i wish to open a savings account please,NEW_ACCOUNT
+kindly update my residence details,ADDRESS_UPDATE
+kindly cover for a business trip to the UK asap,TRAVEL_INSURANCE
+urgently need to open a new account now,NEW_ACCOUNT
+requesting the current forex rate asap,CURRENCY_EXCHANGE
+want to know how the susu savings scheme works today,SAVINGS_PRODUCTS
+what's your SWIFT BIC code today,SWIFT_CODE
+"kindly wire GHS 15000 to my brother, kindly help",WIRE_TRANSFER
+wat is how to learn to code,OUT_OF_SCOPE
+please send the fee for sending GHS 8000,TRANSFER_FEES
+"can u increase my credit limit to 25000 cedis, thanks",CREDIT_LIMIT
+i want to change the amount on my direct debit asap,DIRECT_DEBIT
+kindly provide the sort code for the Snuyani branch today,SORT_CODE
+confirm the SWIFT code for wire instructions please,SWIFT_CODE
+what is the fee for sending GHS 25000 please,TRANSFER_FEES
+i need to update the mobile linked to mobile banking urgently,PHONE_UPDATE
+give me an overdraft facility today,OVERDRAFT
+"do you know the exchange rate for USD, thanks",CURRENCY_EXCHANGE
+"what's why I was charged extra on my transfer, thanks",TRANSFER_FEES
+hoping to process my cheque book request,CHEQUE_BOOK
+can you tell me my IBAN code asap,IBAN
+please order a corporate cheque book urgently,CHEQUE_BOOK
+do you know how to bake a cake,OUT_OF_SCOPE
+"what's the minimum balance for your savings products, thanks",SAVINGS_PRODUCTS
+"kindly help me get a direct debit mandaet form, thank you",DIRECT_DEBIT
+wat is an overdraft of GHS 1000 this week,OVERDRAFT
+share the SWIFT code for international wire today,SWIFT_CODE
+i want to get a loan of GHS 5000 for me,LOAN_APPLICATION
+i wish to a retirement investment plan asap,INVESTMENTS
+would like to a temporary overdraft asap,OVERDRAFT
+i'd like to set up a diretc debit,DIRECT_DEBIT
+what's the fee for sending GHS 3500 today,TRANSFER_FEES
+share the rate to buy euros,CURRENCY_EXCHANGE
+send me the SWIFT code for international wire pls,SWIFT_CODE
+urgently need to a mortgage to buy a house in Kumasi asap,MORTGAGE
+requesting to get a new hcequebook today,CHEQUE_BOOK
+hoping to a travel insurance quote,TRAVEL_INSURANCE
+what's the interest on your savings account today,SAVINGS_PRODUCTS
+could you please get a loan of GHS 10000 asap,LOAN_APPLICATION
+can you help with how to change a car tyre,OUT_OF_SCOPE
+need the fee for sending GHS 2000 plz,TRANSFER_FEES
+requesting to travel insurance for a schengen visa urgently,TRAVEL_INSURANCE
+plz shut down my account this week,ACCOUNT_CLOSURE
+pls can you increase my credit limit to 25000 cedis now,CREDIT_LIMIT
+i wish to remove the overdraft facility pls,OVERDRAFT
+need a savings account with no fees asap,SAVINGS_PRODUCTS
+i wish to close my current account urgently,ACCOUNT_CLOSURE
+i wish to order a corporate cheque book this week,CHEQUE_BOOK
+any idea about a recipe for okro soup,OUT_OF_SCOPE
+hoping to order a new cheque book now,CHEQUE_BOOK
+send me activate overdraft protection this week,OVERDRAFT
+want to know the fee for sending GHS 15000,TRANSFER_FEES
+please open a savings account urgently,NEW_ACCOUNT
+"i'd like to raise my card limit to GHS 8000, thanks",CREDIT_LIMIT
+checking the sort code for the Tamale bracnh now,SORT_CODE
+what's the SWIFT code for an international transfer,SWIFT_CODE
+what is a mortgage to buy a house in Tema now,MORTGAGE
+could you please open a joint account asap,NEW_ACCOUNT
+requesting your SWIFT code now,SWIFT_CODE
+can i get how the susu savings scheme works today,SAVINGS_PRODUCTS
+i need to close my account for me,ACCOUNT_CLOSURE
+let me know investment advice today,INVESTMENTS
+"confirm the exchange rate for EUR, thanks",CURRENCY_EXCHANGE
+can you tell me your mortgage rates for me,MORTGAGE
+i need to raise my card limit to GHS 1000 pls,CREDIT_LIMIT
+can i get the standard fee for outward transfers now,TRANSFER_FEES
+requesting an IBAN confirmation letter asap,IBAN
+"need to cancel my direct debit, thanks",DIRECT_DEBIT
+please open a business current account now,NEW_ACCOUNT
+"kindly help me open an account for my child, thank you",NEW_ACCOUNT
+can you tell me wire GHS 2000 to my brother pls,WIRE_TRANSFER
+i want to shut down my account,ACCOUNT_CLOSURE
+what's your mutual fnuds today,INVESTMENTS
+want to know the charges for mobile money transfers asap,TRANSFER_FEES
+"can u deactivate my direct debit mandate, kindly help",DIRECT_DEBIT
+help me wire GHS 8000 to my brother urgently,WIRE_TRANSFER
+i need to a mortgage to buy a house in Kasoa urgently,MORTGAGE
+urgently need to increase my overdraft limit today,OVERDRAFT
+trying to how fixed deposits work pls,INVESTMENTS
+urgently need to get a cheque book issued for me,CHEQUE_BOOK
+"whats the fee for sending GHS 10000, thanks",TRANSFER_FEES
+can you tell me how much EUR is in ceids now,CURRENCY_EXCHANGE
+can i get my sort code and account number asap,SORT_CODE
+please raise my card limit to GHS 8000 pls,CREDIT_LIMIT
+trying to end my account urgently,ACCOUNT_CLOSURE
+do you know travel insurance for a schengen visa asap,TRAVEL_INSURANCE
+what is the fee for senidng GHS 2000 now,TRANSFER_FEES

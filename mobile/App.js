@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { View, ActivityIndicator, StyleSheet } from "react-native";
-import { NavigationContainer } from "@react-navigation/native";
+import { NavigationContainer, createNavigationContainerRef } from "@react-navigation/native";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -13,8 +13,14 @@ import CareTestScreen from "./src/screens/CareTestScreen";
 import ProfileScreen from "./src/screens/ProfileScreen";
 import LoginScreen from "./src/screens/LoginScreen";
 import RegisterScreen from "./src/screens/RegisterScreen";
+import { onNotificationTap } from "./src/push";
 
 const Tab = createBottomTabNavigator();
+
+// Tapping "Your bank replied" has to land on the conversation it is about. The notification
+// deliberately carries no message text — only identifiers — so opening the chat is where the
+// customer actually reads what the agent said.
+const navigationRef = createNavigationContainerRef();
 
 const tabIcons = {
   Home: { active: "wallet", inactive: "wallet-outline" },
@@ -76,11 +82,21 @@ function AuthGate() {
 }
 
 export default function App() {
+  useEffect(
+    () =>
+      onNotificationTap(() => {
+        // Guarded: a notification can be tapped before the app has finished mounting, and
+        // navigating a container that is not ready throws.
+        if (navigationRef.isReady()) navigationRef.navigate("Care");
+      }),
+    []
+  );
+
   return (
     <SafeAreaProvider>
       <AuthProvider>
         <ApiKeyProvider>
-          <NavigationContainer>
+          <NavigationContainer ref={navigationRef}>
             <AuthGate />
           </NavigationContainer>
         </ApiKeyProvider>

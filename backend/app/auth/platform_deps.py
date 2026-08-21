@@ -8,7 +8,7 @@ from typing import Callable
 import bcrypt
 from fastapi import Depends, Header, HTTPException
 from jose import jwt
-from sqlalchemy import select
+from sqlalchemy import select, text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.legacy_admin import (
@@ -145,6 +145,12 @@ def require_platform_roles(required: set[str]) -> Callable:
         ctx = await resolve_admin_context(db, authorization, x_admin_token)
         if ctx.role not in required:
             raise HTTPException(status_code=403, detail="Insufficient platform role.")
+        # Platform administration is legitimately cross-tenant (onboarding, fleet-wide
+        # dashboards), so no single app.tenant_id applies. Lift RLS for the remainder of
+        # this transaction only, and only after the platform role has been verified
+        # above. Scoped with is_local=true so it cannot leak to the next request that
+        # reuses this pooled connection.
+        await db.execute(sa_text("SELECT set_config('app.rls_bypass', 'on', true)"))
         return ctx
 
     return _dep

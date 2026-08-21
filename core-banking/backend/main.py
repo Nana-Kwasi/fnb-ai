@@ -505,6 +505,68 @@ async def get_balance(account_id: str, session: AsyncSession = Depends(get_sessi
     }
 
 
+@app.get("/api/account-profile")
+async def get_account_profile(account_id: str, session: AsyncSession = Depends(get_session)):
+    """Who an account belongs to, keyed by account id.
+
+    The care platform stores no customer names — deliberately, since the bank's core is the
+    system of record for identity and duplicating it would create a second copy to keep in
+    sync and to protect. So the assistant reads the name from here when it needs to greet
+    someone or confirm whose account it is looking at.
+
+    Balance is included because the caller almost always wants both and this saves a second
+    round trip on the chat hot path.
+    """
+    acc = await _get_account_or_404(session, account_id)
+    user = (
+        await session.execute(select(CBUser).where(CBUser.username == acc.username))
+    ).scalars().first()
+    return {
+        "account_id": acc.account_id,
+        "account_name": acc.name,
+        "customer_name": user.full_name if user else None,
+        "email": user.email if user else None,
+        "phone": user.phone if user else None,
+        "country": user.country if user else None,
+        "currency": acc.currency,
+        "balance": float(acc.balance),
+    }
+
+
+@app.get("/api/customer-accounts")
+async def get_customer_accounts(account_id: str, session: AsyncSession = Depends(get_session)):
+    """Every account held by the person who owns ``account_id``.
+
+    /api/me/accounts already returns this, but only under HTTP Basic with the customer's own
+    password, which the care platform does not have and must never hold. This is the same
+    answer keyed the way the platform actually identifies people — by an account id it was
+    given — so the assistant can answer "how many accounts do I have" from the bank's own
+    records instead of inferring it from the one account it happens to be looking at.
+
+    Ordered so the account that was asked about comes first: it is the one the customer is
+    currently looking at, and a list that opens on a different account reads as the wrong
+    answer even when the set is right.
+    """
+    acc = await _get_account_or_404(session, account_id)
+    rows = (
+        await session.execute(select(Account).where(Account.username == acc.username))
+    ).scalars().all()
+    ordered = sorted(rows, key=lambda a: (a.account_id != acc.account_id, a.account_id))
+    return {
+        "account_id": acc.account_id,
+        "count": len(ordered),
+        "accounts": [
+            {
+                "account_id": a.account_id,
+                "name": a.name,
+                "currency": a.currency,
+                "balance": float(a.balance),
+            }
+            for a in ordered
+        ],
+    }
+
+
 @app.get("/api/transactions")
 async def list_transactions(
     account_id: str,

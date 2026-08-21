@@ -1,0 +1,153 @@
+{
+  "overall": {
+    "n": 1338,
+    "fraud_rate": 0.1203,
+    "auc": 0.922,
+    "block_rate": 0.0822,
+    "fpr": 0.0017,
+    "tpr": 0.6708,
+    "tp": 108,
+    "fp": 2,
+    "fn": 53,
+    "tn": 1175
+  },
+  "by_country": {},
+  "by_merchant_risk": {
+    "standard": {
+      "n": 1265,
+      "fraud_rate": 0.0877,
+      "auc": 0.8924,
+      "block_rate": 0.0569,
+      "fpr": 0.0009,
+      "tpr": 0.6396,
+      "tp": 71,
+      "fp": 1,
+      "fn": 40,
+      "tn": 1153
+    },
+    "high_risk": {
+      "n": 73,
+      "fraud_rate": 0.6849,
+      "auc": 0.9248,
+      "block_rate": 0.5205,
+      "fpr": 0.0435,
+      "tpr": 0.74,
+      "tp": 37,
+      "fp": 1,
+      "fn": 13,
+      "tn": 22
+    }
+  },
+  "by_hour_quartile": {
+    "night_00_06": {
+      "n": 98,
+      "fraud_rate": 0.1735,
+      "auc": 0.9844,
+      "block_rate": 0.1327,
+      "fpr": 0.0,
+      "tpr": 0.7647,
+      "tp": 13,
+      "fp": 0,
+      "fn": 4,
+      "tn": 81
+    },
+    "morning_06_12": {
+      "n": 353,
+      "fraud_rate": 0.1105,
+      "auc": 0.8839,
+      "block_rate": 0.0708,
+      "fpr": 0.0032,
+      "tpr": 0.6154,
+      "tp": 24,
+      "fp": 1,
+      "fn": 15,
+      "tn": 313
+    },
+    "afternoon_12_18": {
+      "n": 655,
+      "fraud_rate": 0.0718,
+      "auc": 0.8915,
+      "block_rate": 0.0351,
+      "fpr": 0.0,
+      "tpr": 0.4894,
+      "tp": 23,
+      "fp": 0,
+      "fn": 24,
+      "tn": 608
+    },
+    "evening_18_24": {
+      "n": 232,
+      "fraud_rate": 0.25,
+      "auc": 0.9548,
+      "block_rate": 0.2112,
+      "fpr": 0.0057,
+      "tpr": 0.8276,
+      "tp": 48,
+      "fp": 1,
+      "fn": 10,
+      "tn": 173
+    }
+  },
+  "by_amount_tier": {
+    "micro": {
+      "n": 159,
+      "fraud_rate": 0.2704,
+      "auc": 0.9902,
+      "block_rate": 0.2516,
+      "fpr": 0.0,
+      "tpr": 0.9302,
+      "tp": 40,
+      "fp": 0,
+      "fn": 3,
+      "tn": 116
+    },
+    "small": {
+      "n": 984,
+      "fraud_rate": 0.0762,
+      "auc": 0.8689,
+      "block_rate": 0.0498,
+      "fpr": 0.0022,
+      "tpr": 0.6267,
+      "tp": 47,
+      "fp": 2,
+      "fn": 28,
+      "tn": 907
+    },
+    "medium": {
+      "n": 164,
+      "fraud_rate": 0.2256,
+      "auc": 0.939,
+      "block_rate": 0.128,
+      "fpr": 0.0,
+      "tpr": 0.5676,
+      "tp": 21,
+      "fp": 0,
+      "fn": 16,
+      "tn": 127
+    },
+    "large": {
+      "n": 30,
+      "fraud_rate": 0.1667,
+      "auc": 0.76,
+      "block_rate": 0.0,
+      "fpr": 0.0,
+      "tpr": 0.0,
+      "tp": 0,
+      "fp": 0,
+      "fn": 5,
+      "tn": 25
+    }
+  },
+  "disparate_impact_flags": [
+    {
+      "section": "by_merchant_risk",
+      "stratum": "high_risk",
+      "fpr": 0.0435,
+      "min_fpr_stratum": "standard",
+      "min_fpr": 0.0009,
+      "ratio": 48.33,
+      "severity": "HIGH",
+      "recommendation": "False positive rate for 'high_risk' is 48.3\u00d7 higher than the lowest group. Review threshold or collect more labelled data for this segment."
+    }
+  ]
+}

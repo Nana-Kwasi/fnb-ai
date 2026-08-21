@@ -19,7 +19,9 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-sync_url = settings.database_url.replace("+asyncpg", "")
+# Migrations need DDL rights, which the least-privilege runtime role deliberately
+# lacks. Prefer the owner connection and fall back to the app URL for SQLite/dev.
+sync_url = ((settings.admin_database_url or "").strip() or settings.database_url).replace("+asyncpg", "")
 # Escape % for ConfigParser interpolation in alembic.ini
 config.set_main_option("sqlalchemy.url", sync_url.replace("%", "%%"))
 

@@ -17,6 +17,32 @@ FRAUD_CLUSTER_SIZE_THRESHOLD = 5
 MULE_CHAIN_DEPTH_THRESHOLD = 4
 SHARED_ACCOUNT_SCORE_CAP = 10.0
 
+# Rebuilding the tenant graph is the dominant cost in this module: it loads every
+# device link, IP link and merchant-account edge in the window and assembles a
+# NetworkX graph. Doing that per transaction is tolerable online (one transaction per
+# request) but quadratic when replaying history — it turned a ~90ms feature lookup
+# into ~4s and made a full training run take hours.
+#
+# The graph is therefore cached per (tenant, window, day). Day granularity is safe for
+# the label-derived part because verdicts are recorded days after the event, so no
+# transaction can be influenced by an outcome adjudicated on its own date. Live
+# scoring additionally expires the current day's entry so that a device or IP that
+# starts being shared right now becomes visible within the TTL rather than at midnight.
+_GRAPH_CACHE: Dict[tuple, tuple] = {}
+# Each cached entry is a full-tenant NetworkX graph, so this cap trades memory against
+# rebuild frequency. 24 keeps a couple of weeks of day-keys per tenant resident, which
+# is what training (replaying in timestamp order) needs to avoid rebuilding the graph
+# almost every row. Drop this toward 8 only if running under tight RAM alongside other
+# heavy processes; a too-small cache made a full training pass take ~50min instead of
+# a few, because late-timeline rows rebuilt the accumulated graph repeatedly.
+_GRAPH_CACHE_MAX = 24
+_GRAPH_CACHE_LIVE_TTL_SECONDS = 300
+
+
+def clear_graph_cache() -> None:
+    """Drop memoised graphs. Used by tests and after bulk data changes."""
+    _GRAPH_CACHE.clear()
+
 
 def compute_graph_risk_score(features: Dict[str, float]) -> float:
     """
@@ -77,8 +103,26 @@ async def _get_known_fraud_accounts(
     db: AsyncSession,
     tenant_id: str,
     since_days: int = 90,
+    as_of: datetime | None = None,
 ) -> set:
-    since = datetime.utcnow() - timedelta(days=since_days)
+    """Accounts with a confirmed-fraud verdict that was already on file at ``as_of``.
+
+    This set is built from the labels the model is trained to predict, so its time
+    bound is not an optimisation -- it is what separates a feature from the answer.
+    Anchoring to the wall clock (the previous behaviour) means replaying a June
+    transaction consults verdicts recorded in July, including the verdict on the very
+    transaction being scored: the account lands in its own known-fraud set, the
+    shortest path to fraud collapses to zero, and the feature becomes a near-copy of
+    the label. It dominated feature importance and produced a validation AUC of 0.999
+    that no deployment could reproduce.
+
+    Two bounds are required. The transaction must have occurred before ``as_of``, and
+    the verdict must have been *recorded* before it too: investigators adjudicate days
+    or weeks after the event, so a fraud confirmed later was genuinely unknown at
+    decision time.
+    """
+    ref = as_of or datetime.utcnow()
+    since = ref - timedelta(days=since_days)
     rows = (
         await db.execute(
             select(Transaction.customer_id)
@@ -90,6 +134,8 @@ async def _get_known_fraud_accounts(
                     FraudOutcome.tenant_id == tenant_id,
                     FraudOutcome.classification == "CONFIRMED_FRAUD",
                     Transaction.tx_timestamp >= since,
+                    Transaction.tx_timestamp < ref,
+                    FraudOutcome.created_at < ref,
                 )
             )
         )
@@ -150,11 +196,30 @@ async def get_graph_features_for_scoring(
     Build tenant graph, compute fraud_cluster_size (max component size),
     shortest_path_to_known_fraud, and graph_risk_score. Merge with ring_features.
     """
-    device_accounts, ip_accounts, merchant_accounts, account_connections = await get_tenant_graph_data(
-        db, tenant_id, since_days=since_days
-    )
-    G = _build_nx_graph(device_accounts, ip_accounts, merchant_accounts, account_connections)
-    fraud_accounts = await _get_known_fraud_accounts(db, tenant_id, since_days=min(90, since_days + 60))
+    # tx_timestamp anchors both lookups so that scoring stored history sees only what
+    # was knowable at the time of the transaction.
+    import time as _time
+
+    day_key = (str(tenant_id), int(since_days), tx_timestamp.date().isoformat())
+    now_ts = _time.time()
+    cached = _GRAPH_CACHE.get(day_key)
+    if cached is not None:
+        G, fraud_accounts, built_at = cached
+        # Entries for the current day are refreshed; past days are immutable.
+        is_today = tx_timestamp.date() >= datetime.utcnow().date()
+        if is_today and (now_ts - built_at) > _GRAPH_CACHE_LIVE_TTL_SECONDS:
+            cached = None
+    if cached is None:
+        device_accounts, ip_accounts, merchant_accounts, account_connections = await get_tenant_graph_data(
+            db, tenant_id, since_days=since_days, as_of=tx_timestamp
+        )
+        G = _build_nx_graph(device_accounts, ip_accounts, merchant_accounts, account_connections)
+        fraud_accounts = await _get_known_fraud_accounts(
+            db, tenant_id, since_days=min(90, since_days + 60), as_of=tx_timestamp
+        )
+        if len(_GRAPH_CACHE) >= _GRAPH_CACHE_MAX:
+            _GRAPH_CACHE.clear()
+        _GRAPH_CACHE[day_key] = (G, fraud_accounts, now_ts)
 
     fraud_cluster_size = float(_max_connected_component_size(G))
     start_ids = [f"acc:{customer_id}"]

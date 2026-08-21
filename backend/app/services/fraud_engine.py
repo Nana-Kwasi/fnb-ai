@@ -44,9 +44,17 @@ REASON_MAP = {
     "impossible_travel": {"high": "Transaction location is physically inconsistent with recent activity", "low": "Location consistent with travel history"},
     "travel_speed_kmh": {"high": "Implausibly fast movement between transaction locations", "low": "Normal travel speed"},
     "velocity_ewma_1h": {"high": "Unusual burst of transactions in the last hour", "low": "Normal recent transaction rate"},
+    # biometric_confidence is no longer a model input (the mobile SDK does not send the
+    # signals, so it was constant). The mapping stays because SHAP reason lookup is by name
+    # and this becomes live again the moment the feature is re-added — but it cannot fire
+    # today, so it will never produce a reason the model did not actually use.
     "biometric_confidence": {"high": "Behavior matches account holder profile", "low": "Behavior does not match account holder profile"},
-    "gnn_account_risk_score": {"high": "Account connected to high-risk transaction network", "low": "Account not connected to high-risk nodes"},
-    "device_reuse_ratio": {"high": "Device shared across multiple accounts", "low": "Device used by single account"},
+    "graph_account_risk_score": {"high": "Account connected to high-risk transaction network", "low": "Account not connected to high-risk nodes"},
+    # Re-pointed from device_reuse_ratio when that feature was dropped: SHAP only produces
+    # values for FEATURE_NAMES, so leaving the key here would have silently retired a
+    # customer-facing explanation. accounts_seen_for_device_30d carries the same meaning
+    # with more range (it is the unclipped count the ratio was derived from).
+    "accounts_seen_for_device_30d": {"high": "Device shared across multiple accounts", "low": "Device used by single account"},
     "fraud_cluster_size": {"high": "Account linked to a known fraud cluster", "low": "No cluster association detected"},
 }
 
@@ -55,13 +63,149 @@ _sklearn_model = None
 _iso_model = None
 _platt_calibrator = None
 _isotonic_calibrator = None
+# Maps the blended ensemble score to a probability of fraud. See the calibration block
+# in score_and_explain for why this is fitted on the blend rather than on a component.
+_ensemble_calibrator = None
 _shap_explainer = None
+# Per-segment AUC from the last bias audit, used to refuse auto-blocking where the model
+# does not actually discriminate. See _segment_is_reliable.
+_segment_auc: dict[str, dict[str, float]] = {}
+# Fraud share of the data the live model was fitted on, read from its model card. The score
+# is a probability *conditional on that base rate*, which is why cost cutoffs expressed in
+# real-world probability have to be translated before they can be compared against it.
+_training_prior: float | None = None
 _models_loaded = False
 _model_load_mode: str = "unknown"
 _model_load_errors: list[str] = []
 _ARTIFACT_CACHE: dict[str, dict[str, Any]] = {}
 _DYN_THRESH_CACHE: dict[tuple, tuple[float, float, float]] = {}  # key -> (block_th, otp_th, expires_at)
 _DYN_THRESH_CACHE_TTL_SECONDS = 60
+
+
+# Below this AUC the model is not separating fraud from legitimate traffic in a segment.
+# 0.60 is deliberately lenient — 0.50 is a coin toss and anything approaching it cannot
+# justify an automated decline.
+_SEGMENT_AUC_FLOOR = 0.60
+
+# Discrimination alone is not enough to license an automatic decline, which the audit made
+# plain: after retraining, the large-amount tier's AUC rose from 0.50 to 0.617 and cleared
+# the floor above while it went on blocking 100% of the segment at a 100% false-positive
+# rate. Ranking ability says the score orders transactions; it says nothing about whether the
+# threshold sits in a sane place for that segment.
+#
+# The numbers below are anchored to published industry figures rather than picked by feel:
+#
+#   * Legacy rules-based fraud systems run false-positive rates of 10-20%; modern model-based
+#     systems with review are reported under 2%, and the global average false-decline rate is
+#     about 1.5% of sales. A ceiling of 5% therefore sits well clear of a good system's normal
+#     operating point while still being far below "legacy and bad".
+#   * False declines are not the cheap error. Industry cost studies put false-positive losses
+#     at roughly 19% of the total cost of fraud against about 7% for fraud losses themselves —
+#     wrongly declining good customers costs materially more than the fraud being prevented.
+#
+# A segment may exceed the ceiling only by showing the false positives are buying something:
+# precision at that segment's own prevalence must still clear _SEGMENT_PRECISION_FLOOR. This
+# is what makes a high-prevalence segment workable — high-risk merchants run at a 14.3% FPR
+# here, which sounds alarming until you see the segment is 89% fraud and precision is 98.1%.
+# In a 0.1%-fraud segment the same FPR would be indefensible, and this test says so.
+#
+# The hard cap is the line no justification crosses. The large-amount tier's precision is
+# 91.7% and would pass the floor, yet its FPR is 1.0: it declines every legitimate customer
+# in the segment. No precision figure makes that a defensible automated decision.
+_SEGMENT_FPR_CEILING = 0.05
+_SEGMENT_PRECISION_FLOOR = 0.90
+_SEGMENT_FPR_HARD_CAP = 0.50
+# Audit strata thinner than this decide nothing either way. The large tier carried 48 rows of
+# which roughly 92% were fraud, so its "100% false-positive rate" rests on about four
+# legitimate transactions — too few to license blocking, and equally too few to clear it.
+_SEGMENT_MIN_AUDIT_ROWS = 100
+
+
+def _amount_tier_for_audit(amount: float) -> str:
+    """Mirror app/ml/bias_audit.py::_amount_tier exactly.
+
+    These boundaries have to match the auditor's, or the guard looks up a segment whose
+    measured AUC belongs to a different band of transactions and lets through precisely the
+    ones it exists to catch. Kept as a literal copy rather than an import because the auditor
+    is a training-time module and this runs on the scoring path.
+    """
+    if amount < 10:
+        return "micro"
+    if amount < 100:
+        return "small"
+    if amount < 1000:
+        return "medium"
+    if amount < 10000:
+        return "large"
+    return "very_large"
+
+
+def _segment_reliability(amount: float, merchant_cat_risk: float) -> tuple[bool, dict[str, Any]]:
+    """Whether the last audit found the model able to discriminate for this transaction.
+
+    The audit is the only evidence available at scoring time about where the model works.
+    It found the large-amount tier at AUC 0.50 on 48 rows while the policy was simultaneously
+    lowering the block threshold for exactly those transactions, on the theory that a costly
+    miss deserves a tighter line. Lowering the bar where the score is uninformative does not
+    catch more fraud, it declines everything: that segment blocked 100% of transactions at a
+    100% false-positive rate. A segment the model cannot rank is a segment it must not
+    auto-decline in.
+    """
+    # With no audit on disk there is nothing to reason from, and refusing every block would
+    # disable the product rather than protect it. A gap *inside* an audit that does exist is
+    # a different matter: the auditor ran and produced no measurement for this segment,
+    # usually because the holdout held too few of these transactions to score. That is an
+    # unproven segment, and unproven is not the same as safe.
+    if not _segment_auc:
+        return True, {"checked": [], "floor": _SEGMENT_AUC_FLOOR, "unreliable": [],
+                      "note": "no bias audit available; segment gating inactive"}
+
+    checks: list[dict[str, Any]] = []
+    unmeasured: list[str] = []
+    for dimension, stratum in (
+        ("by_amount_tier", _amount_tier_for_audit(amount)),
+        ("by_merchant_risk", "high_risk" if merchant_cat_risk > 0 else "standard"),
+    ):
+        dim_map = _segment_auc.get(dimension)
+        if not dim_map:
+            continue  # the auditor does not report this dimension at all
+        m = dim_map.get(stratum)
+        if not m:
+            unmeasured.append(f"{dimension}:{stratum}")
+            continue
+        reasons = []
+        if m["n"] < _SEGMENT_MIN_AUDIT_ROWS:
+            reasons.append(f"only {m['n']} audited rows")
+        if m["auc"] < _SEGMENT_AUC_FLOOR:
+            reasons.append(f"auc {m['auc']:.3f} below {_SEGMENT_AUC_FLOOR}")
+        fpr, precision = m["fpr"], m.get("precision")
+        if fpr > _SEGMENT_FPR_HARD_CAP:
+            reasons.append(f"fpr {fpr:.3f} above the hard cap {_SEGMENT_FPR_HARD_CAP}")
+        elif fpr > _SEGMENT_FPR_CEILING:
+            # Over the ceiling but under the cap: allowed only where the false positives are
+            # paid for by precision, which is the case in genuinely fraud-dense segments.
+            if precision is None or precision < _SEGMENT_PRECISION_FLOOR:
+                shown = "undefined" if precision is None else f"{precision:.3f}"
+                reasons.append(
+                    f"fpr {fpr:.3f} above {_SEGMENT_FPR_CEILING} "
+                    f"and precision {shown} below {_SEGMENT_PRECISION_FLOOR}"
+                )
+        checks.append({"dimension": dimension, "stratum": stratum, **m, "failed": reasons})
+
+    failing = [c for c in checks if c["failed"]]
+    unreliable = [f"{c['dimension']}:{c['stratum']}" for c in failing] + unmeasured
+    meta = {
+        "checked": checks,
+        "auc_floor": _SEGMENT_AUC_FLOOR,
+        "fpr_ceiling": _SEGMENT_FPR_CEILING,
+        "fpr_hard_cap": _SEGMENT_FPR_HARD_CAP,
+        "precision_floor": _SEGMENT_PRECISION_FLOOR,
+        "min_audit_rows": _SEGMENT_MIN_AUDIT_ROWS,
+        "unreliable": unreliable,
+        "unmeasured": unmeasured,
+        "reasons": {f"{c['dimension']}:{c['stratum']}": c["failed"] for c in failing},
+    }
+    return (not unreliable), meta
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -76,7 +220,7 @@ def _get_models_path() -> Path:
 
 
 def _ensure_models():
-    global _lgb_model, _sklearn_model, _iso_model, _platt_calibrator, _isotonic_calibrator, _shap_explainer, _models_loaded
+    global _lgb_model, _sklearn_model, _iso_model, _platt_calibrator, _isotonic_calibrator, _ensemble_calibrator, _shap_explainer, _models_loaded
     global _model_load_mode, _model_load_errors
     if _models_loaded:
         return
@@ -94,6 +238,10 @@ def _ensure_models():
         import lightgbm as lgb
         if lgb_path.exists():
             _lgb_model = lgb.Booster(model_file=str(lgb_path))
+            # Loud on a feature-count mismatch: columns bind positionally, so an artifact
+            # trained against a different FEATURE_NAMES would score shifted inputs and still
+            # look healthy. Better to fall back to the rules engine than to be confidently wrong.
+            _assert_booster_feature_count(_lgb_model, str(lgb_path))
             import shap
             _shap_explainer = shap.TreeExplainer(_lgb_model)
     except Exception:
@@ -124,6 +272,49 @@ def _ensure_models():
             _isotonic_calibrator = joblib.load(isotonic_path)
         except Exception:
             _model_load_errors.append(f"Isotonic calibrator load failed: {isotonic_path}")
+    ensemble_cal_path = base / "ensemble_calibrator.joblib"
+    if ensemble_cal_path.exists():
+        try:
+            _ensemble_calibrator = joblib.load(ensemble_cal_path)
+        except Exception:
+            _model_load_errors.append(f"Ensemble calibrator load failed: {ensemble_cal_path}")
+    card_path = base / "model_card.json"
+    if card_path.exists():
+        try:
+            import json as _json
+
+            _card = _json.loads(card_path.read_text(encoding="utf-8"))
+            _rate = ((_card or {}).get("training_data") or {}).get("fraud_rate_train")
+            if _rate is not None and 0.0 < float(_rate) < 1.0:
+                global _training_prior
+                _training_prior = float(_rate)
+        except Exception:
+            _model_load_errors.append(f"Model card load failed: {card_path}")
+    bias_path = base / "bias_audit.json"
+    if bias_path.exists():
+        try:
+            import json as _json
+
+            _audit = _json.loads(bias_path.read_text(encoding="utf-8"))
+            _segment_auc.clear()
+            for dim, strata in (_audit or {}).items():
+                if not isinstance(strata, dict):
+                    continue
+                for stratum, m in strata.items():
+                    if isinstance(m, dict) and m.get("auc") is not None:
+                        tp = int(m.get("tp") or 0)
+                        fp = int(m.get("fp") or 0)
+                        _segment_auc.setdefault(dim, {})[str(stratum)] = {
+                            "auc": float(m["auc"]),
+                            "n": int(m.get("n") or 0),
+                            "fpr": float(m.get("fpr") or 0.0),
+                            # None when the segment blocked nothing: precision is undefined
+                            # rather than zero, and a segment that declines no one needs no
+                            # justification for the declines it did not make.
+                            "precision": (tp / (tp + fp)) if (tp + fp) else None,
+                        }
+        except Exception:
+            _model_load_errors.append(f"Bias audit load failed: {bias_path}")
     if _lgb_model is None and _sklearn_model is None:
         msg = (
             "No primary fraud model loaded. "
@@ -252,6 +443,27 @@ def _feature_vector_to_array(fv: dict) -> np.ndarray:
     return np.array([[fv.get(name, 0.0) for name in FEATURE_NAMES]], dtype=np.float32)
 
 
+def _assert_booster_feature_count(booster, source: str) -> None:
+    """Refuse a model whose feature count disagrees with FEATURE_NAMES.
+
+    Features bind to the model POSITIONALLY (see _feature_vector_to_array), so if
+    FEATURE_NAMES gains or loses an entry while an older artifact is loaded, every column
+    silently shifts and the model keeps returning confident scores computed from the wrong
+    inputs. A rename is harmless; a resize is not, and nothing detected it before. Adding or
+    removing a feature must be paired with a retrain — this makes forgetting loud.
+    """
+    try:
+        expected = int(booster.num_feature())
+    except Exception:  # noqa: BLE001 - backend does not expose it; nothing to check
+        return
+    if expected != len(FEATURE_NAMES):
+        raise ValueError(
+            f"Model at {source} expects {expected} features but FEATURE_NAMES has "
+            f"{len(FEATURE_NAMES)}. Features bind positionally, so scoring would use "
+            f"shifted columns. Retrain against the current feature list."
+        )
+
+
 def _normalize_artifact_uri(artifact_uri: str | None) -> str | None:
     if not artifact_uri:
         return None
@@ -316,6 +528,13 @@ def _load_artifact_bundle(artifact_uri: str) -> dict[str, Any]:
     iso_path = d / "isolation_forest.joblib"
     platt_path = d / "platt_calibrator.joblib"
     isotonic_path = d / "isotonic_calibrator.joblib"
+    ensemble_cal_path = d / "ensemble_calibrator.joblib"
+    try:
+        out["ensemble_calibrator"] = (
+            joblib.load(ensemble_cal_path) if ensemble_cal_path.exists() else None
+        )
+    except Exception:
+        out["ensemble_calibrator"] = None
     try:
         import lightgbm as lgb
 
@@ -424,6 +643,7 @@ async def _stub_score(
     tenant_tone_config: dict | None = None,
     model_artifact_uri: str | None = None,
     strict_artifact: bool = False,
+    apply_calibration: bool = True,
 ) -> tuple[float, float | None, float, float, list[str]]:
     lgbm = _score_lgb(fv, artifact_uri=model_artifact_uri, strict_artifact=strict_artifact)
     iso_anomaly = None
@@ -605,6 +825,7 @@ async def score_and_explain(
     tenant_tone_config: dict | None = None,
     model_artifact_uri: str | None = None,
     strict_artifact: bool = False,
+    apply_calibration: bool = True,
 ) -> tuple[
     float,
     float | None,
@@ -773,13 +994,93 @@ async def score_and_explain(
     # Tighten block_threshold by up to 0.15 for very large amounts.
     amount = float(feature_vector.get("amount", 0.0) or 0.0)
     amount_log = float(feature_vector.get("amount_log_scaled", 0.0) or 0.0)
-    if amount > 0 and amount_log > 0:
+    segment_reliable, segment_meta = _segment_reliability(
+        amount, float(feature_vector.get("merchant_cat_risk", 0.0) or 0.0)
+    )
+    if amount > 0 and amount_log > 0 and segment_reliable:
         # amount_log_scaled: 0=zero, ~0.48 at 1000, ~0.65 at 10000, ~1.0 at 100000
         amount_tightening = amount_log * 0.15  # max -0.15 on block threshold
         block_threshold = max(0.45, block_threshold - amount_tightening)
         otp_threshold = max(0.25, otp_threshold - amount_tightening * 0.5)
+    elif amount > 0 and amount_log > 0:
+        # Segment the audit could not vouch for: leave the block line where it is. Tightening
+        # it here is what turned an unrankable segment into a blanket decline.
+        otp_threshold = max(0.25, otp_threshold - amount_log * 0.075)
 
     # ── Impossible travel override: always REQUEST_OTP at minimum ─────────────
+    # ── Ensemble calibration ──────────────────────────────────────────────────
+    # Turn the blended score into an actual probability of fraud, before any threshold
+    # sees it. The LightGBM component was already calibrated, but the weighted blend that
+    # follows destroys that property: measured on held-out data, a blended 0.475 carried a
+    # 92.9% fraud rate while a 0.118 carried 6.3%. The ranking was sound and the number was
+    # not, which makes every threshold, limit and customer-facing explanation derived from
+    # it wrong. Calibration is fitted on the *blended* score for exactly that reason.
+    #
+    # Deliberately applied here, at the boundary between scoring and decisioning, so it is
+    # unaffected by how the features were produced — the feature-store migration can replace
+    # everything upstream without touching this.
+    if apply_calibration:
+        cal = _ensemble_calibrator
+        if model_artifact_uri:
+            cal = _load_artifact_bundle(model_artifact_uri).get("ensemble_calibrator", cal)
+        if cal is not None:
+            try:
+                ensemble_score = round(
+                    float(np.clip(cal.predict(np.array([ensemble_score], dtype=np.float64))[0], 0.0, 1.0)),
+                    5,
+                )
+            except Exception as exc:  # noqa: BLE001 - never fail a score on calibration
+                from app.observability import record_feature_degraded
+
+                record_feature_degraded(str(tenant_id or ""), "ensemble_calibration", str(exc))
+
+    # ── Cost-based thresholds ─────────────────────────────────────────────────
+    # Only meaningful on a calibrated score, which is why this sits directly after the
+    # calibration block. A fixed cutoff assumes every mistake costs the same; it does not,
+    # so the cutoff is derived from the money at stake on this transaction and falls as the
+    # amount rises. Off unless the tenant opts in, because it needs their real cost figures.
+    cost_meta: dict | None = None
+    if bool(fraud_policy_cfg.get("cost_based_thresholds_enabled", False)) and apply_calibration:
+        try:
+            from app.services.cost_thresholds import cost_based_thresholds
+
+            cost_meta = cost_based_thresholds(
+                float(feature_vector.get("amount", 0.0) or 0.0), fraud_policy_cfg
+            )
+            # cost_based_thresholds returns cutoffs in real-world probability: "block above a
+            # 13% chance of fraud" is a statement about live traffic. The ensemble score is a
+            # probability conditional on the enriched training mix instead, so comparing the
+            # two directly declines far more than the arithmetic intends — the same score
+            # means a much smaller real risk than its face value. Move the cutoffs into the
+            # model's space rather than moving the score, so the stored probability, its SHAP
+            # attribution and the customer-facing explanation all stay as they were.
+            deploy_prior = float(getattr(settings, "fraud_deployment_prior", 0.0) or 0.0)
+            if _training_prior and 0.0 < deploy_prior < 1.0:
+                from app.services.calibration import prior_shift
+
+                cost_meta = {
+                    **cost_meta,
+                    "block_threshold_real_world": cost_meta["block_threshold"],
+                    "otp_threshold_real_world": cost_meta["otp_threshold"],
+                    "deployment_prior": deploy_prior,
+                    "training_prior": _training_prior,
+                    "block_threshold": prior_shift(
+                        cost_meta["block_threshold"],
+                        train_prior=deploy_prior, deploy_prior=_training_prior,
+                    ),
+                    "otp_threshold": prior_shift(
+                        cost_meta["otp_threshold"],
+                        train_prior=deploy_prior, deploy_prior=_training_prior,
+                    ),
+                }
+            block_threshold = cost_meta["block_threshold"]
+            otp_threshold = cost_meta["otp_threshold"]
+        except Exception as exc:  # noqa: BLE001 - fall back to the configured thresholds
+            from app.observability import record_feature_degraded
+
+            record_feature_degraded(str(tenant_id or ""), "cost_based_thresholds", str(exc))
+            cost_meta = None
+
     impossible_travel = float(feature_vector.get("impossible_travel", 0.0) or 0.0)
     if impossible_travel >= 1.0:
         otp_threshold = min(otp_threshold, ensemble_score - 0.001)  # force at least OTP
@@ -791,8 +1092,16 @@ async def score_and_explain(
         block_threshold = max(otp_threshold + 0.1, block_threshold - 0.05)
 
     if ensemble_score >= block_threshold:
-        decision = "BLOCK"
-        confidence = "HIGH"
+        if segment_reliable:
+            decision = "BLOCK"
+            confidence = "HIGH"
+        else:
+            # The score cleared the line, but the last audit says the model cannot rank this
+            # segment, so the line means nothing here. Step down to a challenge rather than
+            # decline on a number that carries no evidence — the customer keeps a route
+            # through, the transaction still gets friction, and the case reaches a human.
+            decision = "REQUEST_OTP"
+            confidence = "LOW"
     elif ensemble_score >= otp_threshold:
         decision = "REQUEST_OTP"
         confidence = "MEDIUM"
@@ -828,6 +1137,14 @@ async def score_and_explain(
         "thresholds": {
             "block_threshold": float(block_threshold),
             "otp_threshold": float(otp_threshold),
+        },
+        # Recorded on every decision, not only the downgraded ones: a reviewer asking why a
+        # transaction was or was not blocked needs to see the evidence the policy had about
+        # the model's competence in that segment.
+        "segment_reliability": {
+            "reliable": bool(segment_reliable),
+            "auto_block_withheld": bool(not segment_reliable and ensemble_score >= block_threshold),
+            **segment_meta,
         },
         "model_mode": _model_load_mode,
     }

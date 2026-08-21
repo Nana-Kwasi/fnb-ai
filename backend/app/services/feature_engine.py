@@ -38,11 +38,14 @@ FEATURE_NAMES = [
     "devices_seen_last_30d_for_customer",
     "customers_seen_last_7d_for_device",
     "ips_seen_last_30d_for_customer",
-    "device_reuse_ratio",
+    # device_reuse_ratio removed: r=0.985 with accounts_seen_for_device_30d and clipped at
+    # 5+ accounts (14% sat at the ceiling), so it was a lossier copy of a signal already present.
     "email_reuse_ratio",
     "device_fraud_ratio_90d",
     "ip_fraud_ratio_90d",
-    "card_fraud_ratio_90d",
+    # card_fraud_ratio_90d removed: a documented placeholder that returned 0.0 for every
+    # transaction because card identifiers are not modelled yet. Re-add with a retrain when
+    # they are.
     # Merchant risk
     "merchant_fraud_rate_90d",
     "merchant_volume_7d",
@@ -75,17 +78,25 @@ FEATURE_NAMES = [
     # ── Recency-weighted velocity (EWMA) ─────────────────────────────────────
     "velocity_ewma_1h",        # exponentially weighted txn count, 30min half-life
     "velocity_ewma_24h",       # exponentially weighted txn count, 6h half-life
-    # ── Amount cost weighting ─────────────────────────────────────────────────
-    "amount_log_scaled",       # log(amount+1) normalised to [0,1] over 0–100k range
-    # ── Behavioral biometrics (from mobile SDK) ───────────────────────────────
-    "biometric_confidence",          # 0.0=suspicious, 1.0=matches baseline
-    "typing_speed_deviation",        # normalised deviation from customer baseline
-    "touch_pressure_deviation",      # normalised deviation from customer baseline
-    "session_age_seconds",           # seconds since app session started (capped 3600)
-    "biometric_signals_present",     # 1.0 if SDK sent biometrics, 0.0 if not
-    # ── GNN graph embedding risk ──────────────────────────────────────────────
-    "gnn_account_risk_score",  # graph-neural-network derived risk (0.0–1.0)
+    # amount_log_scaled removed: a monotone transform of `amount`, and decision trees are
+    # invariant to monotone transforms, so it could never split differently. Measured gain 0.0.
+    #
+    # The five behavioural-biometric features were removed because the mobile SDK does not
+    # send them: all five were CONSTANT across every transaction sampled, so the model had
+    # nothing to learn. They remain computed in the feature dict and on the API contract —
+    # only the model input list drops them. Wire the SDK through, then re-add with a retrain.
+    # ── Graph structure risk ──────────────────────────────────────────────────
+    "graph_account_risk_score",  # composite graph-structure risk (0.0–1.0), see ml/graph_features.py
 ]
+
+# Merchant categories carrying elevated fraud risk, lower-cased for comparison. Kept next
+# to the feature list so the vocabulary and the model stay visibly coupled.
+_ELEVATED_RISK_CATEGORIES = {
+    "gambling",
+    "crypto",
+    "international",
+    "transfer",
+}
 
 CACHE_TTL_SECONDS = 300
 
@@ -213,11 +224,14 @@ NETWORK_FEATURE_KEYS = {
     "devices_seen_last_30d_for_customer",
     "customers_seen_last_7d_for_device",
     "ips_seen_last_30d_for_customer",
-    "device_reuse_ratio",
+    # device_reuse_ratio removed: r=0.985 with accounts_seen_for_device_30d and clipped at
+    # 5+ accounts (14% sat at the ceiling), so it was a lossier copy of a signal already present.
     "email_reuse_ratio",
     "device_fraud_ratio_90d",
     "ip_fraud_ratio_90d",
-    "card_fraud_ratio_90d",
+    # card_fraud_ratio_90d removed: a documented placeholder that returned 0.0 for every
+    # transaction because card identifiers are not modelled yet. Re-add with a retrain when
+    # they are.
     "accounts_seen_for_device_7d",
     "accounts_seen_for_device_30d",
     "device_risk_score",
@@ -315,16 +329,27 @@ async def get_last_txn_and_device(
     tenant_id: str,
     customer_id: str,
     device_id: str | None,
+    before_ts: datetime | None = None,
 ) -> tuple[datetime | None, float, List[datetime]]:
     """
     Returns (last_tx_timestamp, is_new_device, recent_timestamps_1h).
 
     recent_timestamps_1h is used for EWMA velocity computation.
+
+    ``before_ts`` restricts the history to transactions strictly older than the one
+    being scored. At serving time the scored transaction is not persisted yet, so the
+    bound is a no-op. When replaying stored history (FRAUD_TRAIN_MODE=real) it is
+    essential: without it the newest rows for the customer are future relative to the
+    scored transaction, which makes is_new_device collapse toward 0 (a device's first
+    use looks familiar because its later uses are visible), drives days_since_last_txn
+    negative, and feeds EWMA velocity with transactions that had not happened yet.
     """
     base = and_(
         Transaction.tenant_id == tenant_id,
         Transaction.customer_id == customer_id,
     )
+    if before_ts is not None:
+        base = and_(base, Transaction.tx_timestamp < before_ts)
     last = await db.execute(
         select(Transaction.tx_timestamp, Transaction.device_id)
         .where(base)
@@ -345,17 +370,25 @@ async def get_last_location(
     db: AsyncSession,
     tenant_id: str,
     customer_id: str,
+    before_ts: datetime | None = None,
 ) -> tuple[str | None, datetime | None]:
-    """Returns (last_country_code, last_tx_timestamp_with_location)."""
+    """Returns (last_country_code, last_tx_timestamp_with_location).
+
+    ``before_ts`` bounds the lookup to prior transactions. Without it, replaying stored
+    history returns a location recorded *after* the scored transaction; the negative
+    elapsed time in _impossible_travel_features() clamps to one second and reports a
+    near-infinite speed, flagging impossible_travel on ordinary cross-border activity.
+    """
+    where = and_(
+        Transaction.tenant_id == tenant_id,
+        Transaction.customer_id == customer_id,
+        Transaction.location_country.isnot(None),
+    )
+    if before_ts is not None:
+        where = and_(where, Transaction.tx_timestamp < before_ts)
     result = await db.execute(
         select(Transaction.location_country, Transaction.tx_timestamp)
-        .where(
-            and_(
-                Transaction.tenant_id == tenant_id,
-                Transaction.customer_id == customer_id,
-                Transaction.location_country.isnot(None),
-            )
-        )
+        .where(where)
         .order_by(Transaction.tx_timestamp.desc())
         .limit(1)
     )
@@ -493,6 +526,9 @@ async def _network_features(
                     Transaction.tx_timestamp >= ninety_days_ago,
                     Transaction.tx_timestamp < tx_timestamp,
                     FraudOutcome.classification == "CONFIRMED_FRAUD",
+                    # The verdict must also predate the transaction being scored;
+                    # a fraud confirmed days later was unknown at decision time.
+                    FraudOutcome.created_at < tx_timestamp,
                 )
             )
         )
@@ -524,6 +560,7 @@ async def _network_features(
                     Transaction.tx_timestamp >= ninety_days_ago,
                     Transaction.tx_timestamp < tx_timestamp,
                     FraudOutcome.classification == "CONFIRMED_FRAUD",
+                    FraudOutcome.created_at < tx_timestamp,
                 )
             )
         )
@@ -598,7 +635,10 @@ async def _merchant_features(
     total_merchant = float(tot_q.scalar() or 0)
 
     fraud_q = await db.execute(
-        base_q.where(FraudOutcome.classification == "CONFIRMED_FRAUD")
+        base_q.where(
+            FraudOutcome.classification == "CONFIRMED_FRAUD",
+            FraudOutcome.created_at < tx_timestamp,
+        )
     )
     fraud_merchant = float(fraud_q.scalar() or 0)
     merchant_fraud_rate_90d = fraud_merchant / total_merchant if total_merchant > 0 else 0.0
@@ -661,9 +701,11 @@ async def build_feature_vector(
     merchant_entity_id = merchant_id or merchant_category
     velocity = await get_velocity(db, tenant_id, customer_id, tx_timestamp)
     last_ts, is_new_device, recent_timestamps = await get_last_txn_and_device(
-        db, tenant_id, customer_id, device_id
+        db, tenant_id, customer_id, device_id, before_ts=tx_timestamp
     )
-    last_country, last_country_ts = await get_last_location(db, tenant_id, customer_id)
+    last_country, last_country_ts = await get_last_location(
+        db, tenant_id, customer_id, before_ts=tx_timestamp
+    )
 
     avg_24h = velocity["total_amount_24h"] / (velocity["txn_count_24h"] or 1)
     amount_vs_avg_ratio = amount / (avg_24h or 1.0)
@@ -676,7 +718,13 @@ async def build_feature_vector(
 
     hour = tx_timestamp.hour
     is_weekend = 1.0 if tx_timestamp.weekday() >= 5 else 0.0
-    merchant_cat_risk = 0.2 if merchant_category in ("GAMBLING", "CRYPTO", "INTERNATIONAL") else 0.0
+    # Case-insensitive: the comparison was against upper-case literals while categories
+    # arrive lower-case ("crypto", "gambling"), so this returned 0.0 for effectively every
+    # transaction and the feature was dead in every model trained since. Matched against
+    # the vocabulary actually present rather than assumed names.
+    merchant_cat_risk = (
+        0.2 if (merchant_category or "").strip().lower() in _ELEVATED_RISK_CATEGORIES else 0.0
+    )
 
     is_new_location = 0.0
     if location_country and last_country:
@@ -809,8 +857,8 @@ async def build_feature_vector(
         "touch_pressure_deviation": bio_feats["touch_pressure_deviation"],
         "session_age_seconds": bio_feats["session_age_seconds"],
         "biometric_signals_present": bio_feats["biometric_signals_present"],
-        # GNN score: computed async below
-        "gnn_account_risk_score": 0.0,
+        # Graph risk score: computed async below
+        "graph_account_risk_score": 0.0,
     }
     fv.update(net_feats)
     fv.update(merch_feats)
@@ -825,14 +873,34 @@ async def build_feature_vector(
     if "_fingerprint_id" in fp_feats:
         fv["_fingerprint_id"] = fp_feats["_fingerprint_id"]
 
-    # ── GNN account risk score ────────────────────────────────────────────────
+    # ── Graph account risk score ──────────────────────────────────────────────
+    # Degraded features are named here so the caller can put them on the score response:
+    # a consumer must be able to tell a low score from an uncomputed one.
+    degraded: list[str] = []
     try:
         from app.config import settings as _settings
-        if getattr(_settings, "gnn_embeddings_enabled", True):
-            from app.ml.gnn_embeddings import get_gnn_risk_score_from_db
-            gnn_score = await get_gnn_risk_score_from_db(db, tenant_id, customer_id, device_id)
-            fv["gnn_account_risk_score"] = gnn_score
-    except Exception:
-        pass  # GNN failure is non-fatal; defaults to 0.0
+        if getattr(_settings, "graph_features_enabled", True):
+            from app.ml.graph_features import get_graph_risk_score_from_db
+            # as_of anchors the graph to this transaction's moment. Live scoring passes
+            # "now" implicitly; training passes each historical timestamp, so the score
+            # reflects only fraud that was confirmed before the transaction happened.
+            graph_score = await get_graph_risk_score_from_db(
+                db, tenant_id, customer_id, device_id, as_of=tx_timestamp
+            )
+            if graph_score is None:
+                # Already logged and counted at the source; fall back to neutral and mark it.
+                degraded.append("graph_account_risk_score")
+                fv["graph_account_risk_score"] = 0.0
+            else:
+                fv["graph_account_risk_score"] = graph_score
+    except Exception as exc:  # noqa: BLE001 - never break scoring on a feature failure
+        from app.observability import record_feature_degraded
+
+        record_feature_degraded(tenant_id, "graph_account_risk_score", str(exc))
+        degraded.append("graph_account_risk_score")
+        fv["graph_account_risk_score"] = 0.0
+
+    if degraded:
+        fv["_degraded_features"] = degraded
 
     return fv

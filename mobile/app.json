@@ -5,8 +5,24 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
-    "splash": { "backgroundColor": "#0f4c75" },
-    "ios": { "supportsTablet": true, "bundleIdentifier": "com.bankai.tester" },
-    "android": { "adaptiveIcon": { "backgroundColor": "#0f4c75" }, "package": "com.bankai.tester" }
+    "splash": {
+      "backgroundColor": "#0f4c75"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.bankai.tester"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#0f4c75"
+      },
+      "package": "com.bankai.tester"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "fcda37e5-a771-459e-bb63-d7101eee9afb"
+      }
+    },
+    "owner": "francis-work-station"
   }
 }

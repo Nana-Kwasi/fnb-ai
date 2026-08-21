@@ -1,0 +1,12 @@
+{
+  "state": "done",
+  "mode": "real",
+  "started_at": "2026-07-22T19:07:59.606401+00:00",
+  "finished_at": "2026-07-22T19:08:16.679427+00:00",
+  "model_version": "20260722_190816",
+  "auc": 0.9827352500535065,
+  "n_train": 4000,
+  "n_val": 1000,
+  "reject_inference_samples": 0,
+  "training_duration_seconds": 17.1
+}

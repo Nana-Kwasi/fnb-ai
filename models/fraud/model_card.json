@@ -1,0 +1,321 @@
+{
+  "schema_version": "1.0",
+  "model_details": {
+    "name": "FNB-AI Fraud Detection Model",
+    "version": "20260729_171245",
+    "type": "LightGBM binary classifier with Isolation Forest ensemble",
+    "trained_at": "2026-07-29T17:12:45.090100+00:00",
+    "training_mode": "real",
+    "framework": "LightGBM 4.3 + scikit-learn 1.8",
+    "intended_use": "Real-time fraud scoring for banking transactions",
+    "out_of_scope_use": [
+      "Credit scoring or lending decisions",
+      "Customer identification or KYC",
+      "Any use case not involving transaction fraud detection"
+    ]
+  },
+  "training_data": {
+    "n_train_samples": 4000,
+    "n_val_samples": 1000,
+    "fraud_rate_train": 0.212,
+    "fraud_rate_pct": "21.200%",
+    "reject_inference_pseudo_samples": 0,
+    "features": [
+      "amount",
+      "txn_count_1h",
+      "total_amount_1h",
+      "txn_count_24h",
+      "total_amount_24h",
+      "txn_count_7d",
+      "total_amount_7d",
+      "amount_vs_avg_ratio",
+      "is_new_device",
+      "hour_of_day",
+      "is_weekend",
+      "days_since_last_txn",
+      "customer_risk_score",
+      "merchant_cat_risk",
+      "devices_seen_last_30d_for_customer",
+      "customers_seen_last_7d_for_device",
+      "ips_seen_last_30d_for_customer",
+      "email_reuse_ratio",
+      "device_fraud_ratio_90d",
+      "ip_fraud_ratio_90d",
+      "merchant_fraud_rate_90d",
+      "merchant_volume_7d",
+      "merchant_country_mismatch",
+      "accounts_seen_for_device_7d",
+      "accounts_seen_for_device_30d",
+      "device_risk_score",
+      "accounts_seen_for_ip_7d",
+      "accounts_seen_for_ip_30d",
+      "ip_risk_score",
+      "merchant_fraud_rate_30d",
+      "merchant_transaction_volume_7d",
+      "merchant_risk_score",
+      "device_shared_account_count",
+      "ip_shared_account_count",
+      "shared_email_accounts",
+      "shared_phone_accounts",
+      "fraud_cluster_size",
+      "fingerprint_repeat_count",
+      "fingerprint_repeat_count_30d",
+      "fingerprint_fraud_rate",
+      "fingerprint_velocity_1h",
+      "shortest_path_to_known_fraud",
+      "graph_risk_score",
+      "impossible_travel",
+      "travel_speed_kmh",
+      "velocity_ewma_1h",
+      "velocity_ewma_24h",
+      "graph_account_risk_score"
+    ],
+    "n_features": 48,
+    "labeling": "FraudOutcome.classification (CONFIRMED_FRAUD / FALSE_POSITIVE / CONFIRMED_LEGIT)",
+    "data_period": "Last 90 days of transactions with analyst labels"
+  },
+  "performance_metrics": {
+    "auc_roc": 0.98384,
+    "brier_score": 0.07603,
+    "precision_at_80pct_recall": 1.0,
+    "recall_at_1pct_fpr": 0.8598,
+    "calibration_method": "Isotonic regression + Platt scaling",
+    "evaluation_set": "Chronological out-of-time holdout: the model trains on transactions before the boundary and is scored only on transactions after it, so validation never sees a period the model was fitted on.",
+    "validation_boundary": "2025-02-08T11:15:00+00:00"
+  },
+  "feature_importances": [
+    {
+      "feature": "amount",
+      "importance_gain": 35107.7337436676
+    },
+    {
+      "feature": "txn_count_1h",
+      "importance_gain": 0.0
+    },
+    {
+      "feature": "total_amount_1h",
+      "importance_gain": 0.0
+    },
+    {
+      "feature": "txn_count_24h",
+      "importance_gain": 7.653369903564453
+    },
+    {
+      "feature": "total_amount_24h",
+      "importance_gain": 21.222999572753906
+    },
+    {
+      "feature": "txn_count_7d",
+      "importance_gain": 63.47082996368408
+    },
+    {
+      "feature": "total_amount_7d",
+      "importance_gain": 211.02149772644043
+    },
+    {
+      "feature": "amount_vs_avg_ratio",
+      "importance_gain": 299.1538028717041
+    },
+    {
+      "feature": "is_new_device",
+      "importance_gain": 42.4827995300293
+    },
+    {
+      "feature": "hour_of_day",
+      "importance_gain": 36.547430992126465
+    },
+    {
+      "feature": "is_weekend",
+      "importance_gain": 0.0
+    },
+    {
+      "feature": "days_since_last_txn",
+      "importance_gain": 175.0407576560974
+    },
+    {
+      "feature": "customer_risk_score",
+      "importance_gain": 0.0
+    },
+    {
+      "feature": "merchant_cat_risk",
+      "importance_gain": 0.0
+    },
+    {
+      "feature": "devices_seen_last_30d_for_customer",
+      "importance_gain": 0.0
+    },
+    {
+      "feature": "customers_seen_last_7d_for_device",
+      "importance_gain": 0.0
+    },
+    {
+      "feature": "ips_seen_last_30d_for_customer",
+      "importance_gain": 0.0
+    },
+    {
+      "feature": "email_reuse_ratio",
+      "importance_gain": 0.0
+    },
+    {
+      "feature": "device_fraud_ratio_90d",
+      "importance_gain": 0.0
+    },
+    {
+      "feature": "ip_fraud_ratio_90d",
+      "importance_gain": 272.05760192871094
+    }
+  ],
+  "bias_and_fairness": {
+    "overall": {
+      "n": 1000,
+      "fraud_rate": 0.214,
+      "auc": 0.9861,
+      "block_rate": 0.184,
+      "fpr": 0.0,
+      "tpr": 0.8598,
+      "tp": 184,
+      "fp": 0,
+      "fn": 30,
+      "tn": 786
+    },
+    "by_country": {},
+    "by_merchant_risk": {
+      "standard": {
+        "n": 1000,
+        "fraud_rate": 0.214,
+        "auc": 0.9861,
+        "block_rate": 0.184,
+        "fpr": 0.0,
+        "tpr": 0.8598,
+        "tp": 184,
+        "fp": 0,
+        "fn": 30,
+        "tn": 786
+      }
+    },
+    "by_hour_quartile": {
+      "night_00_06": {
+        "n": 280,
+        "fraud_rate": 0.1571,
+        "auc": 0.9775,
+        "block_rate": 0.1357,
+        "fpr": 0.0,
+        "tpr": 0.8636,
+        "tp": 38,
+        "fp": 0,
+        "fn": 6,
+        "tn": 236
+      },
+      "morning_06_12": {
+        "n": 156,
+        "fraud_rate": 0.2692,
+        "auc": 1.0,
+        "block_rate": 0.2692,
+        "fpr": 0.0,
+        "tpr": 1.0,
+        "tp": 42,
+        "fp": 0,
+        "fn": 0,
+        "tn": 114
+      },
+      "afternoon_12_18": {
+        "n": 280,
+        "fraud_rate": 0.3214,
+        "auc": 1.0,
+        "block_rate": 0.3,
+        "fpr": 0.0,
+        "tpr": 0.9333,
+        "tp": 84,
+        "fp": 0,
+        "fn": 6,
+        "tn": 190
+      },
+      "evening_18_24": {
+        "n": 284,
+        "fraud_rate": 0.1338,
+        "auc": 0.9365,
+        "block_rate": 0.0704,
+        "fpr": 0.0,
+        "tpr": 0.5263,
+        "tp": 20,
+        "fp": 0,
+        "fn": 18,
+        "tn": 246
+      }
+    },
+    "by_amount_tier": {
+      "micro": {
+        "n": 18,
+        "fraud_rate": 0.0,
+        "auc": null,
+        "block_rate": 0.0,
+        "fpr": 0.0,
+        "tpr": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "tn": 18
+      },
+      "small": {
+        "n": 72,
+        "fraud_rate": 0.0,
+        "auc": null,
+        "block_rate": 0.0,
+        "fpr": 0.0,
+        "tpr": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "tn": 72
+      },
+      "medium": {
+        "n": 726,
+        "fraud_rate": 0.0413,
+        "auc": 0.8879,
+        "block_rate": 0.0,
+        "fpr": 0.0,
+        "tpr": 0.0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 30,
+        "tn": 696
+      },
+      "large": {
+        "n": 184,
+        "fraud_rate": 1.0,
+        "auc": null,
+        "block_rate": 1.0,
+        "fpr": 0.0,
+        "tpr": 1.0,
+        "tp": 184,
+        "fp": 0,
+        "fn": 0,
+        "tn": 0
+      }
+    },
+    "disparate_impact_flags": []
+  },
+  "known_limitations": [
+    "Model trained primarily on digital channels; ATM / branch transactions underrepresented",
+    "Behavioral biometrics features (biometric_confidence) are 0.5 when mobile SDK is not used",
+    "Reject inference pseudo-labels introduce uncertainty; confirmed labels are authoritative",
+    "Model may underperform on brand-new merchants with no transaction history",
+    "GNN embeddings are graph-cache based (1h TTL); network changes lag slightly"
+  ],
+  "ethical_considerations": [
+    "Decisions triggering BLOCK or REQUEST_OTP must include SHAP reason codes for explainability",
+    "All decisions are logged with full feature vectors for audit purposes",
+    "Customers can dispute decisions via the care channel",
+    "Model performance must be monitored for demographic disparate impact quarterly"
+  ],
+  "regulatory_compliance": [
+    "EU AI Act Article 13: Technical documentation provided in this model card",
+    "POPIA (South Africa): Training data anonymised; no raw PII in features",
+    "PCI-DSS: Card numbers not stored; card_fraud_ratio_90d derived from hashed identifiers",
+    "Basel III: Explainability provided via SHAP values for every scored transaction"
+  ],
+  "training_infrastructure": {
+    "training_duration_seconds": 24.2,
+    "notes": ""
+  }
+}

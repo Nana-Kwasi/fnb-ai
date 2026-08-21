@@ -1,12 +1,8 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass
 from typing import Any, Literal
-
-from app.config import settings
-from app.model_paths import resolve_llama_gguf_path
 
 
 Intent = Literal[
@@ -31,29 +27,14 @@ class Route:
     confidence: float | None = None
 
 
-_llm = None
-
-
 def _model_available() -> bool:
-    p = resolve_llama_gguf_path(os.getenv("MODEL_PATH") or settings.model_path)
-    return bool(p and p.is_file())
+    # Delegates to the shared, provider-agnostic care client so the router uses the same
+    # (GPU-offloaded, already-warm) model as reply generation instead of loading its own
+    # CPU-only copy — a second 4.4GB load would OOM an 8GB box.
+    from app.services.care_llm_client import get_care_llm
 
-
-def _get_llm():
-    global _llm
-    if _llm is not None:
-        return _llm
-    from llama_cpp import Llama
-
-    resolved = resolve_llama_gguf_path(os.getenv("MODEL_PATH") or settings.model_path)
-    model_path = str(resolved) if resolved else os.getenv("MODEL_PATH", settings.model_path)
-    _llm = Llama(
-        model_path=model_path,
-        n_ctx=2048,
-        n_threads=int(os.getenv("LLAMA_THREADS", "4")),
-        verbose=False,
-    )
-    return _llm
+    client = get_care_llm()
+    return bool(client and client.available())
 
 
 _SYSTEM = """You are a routing function for a banking customer-care chat.
@@ -93,23 +74,26 @@ def route_message_llm(message: str, context: dict[str, Any] | None = None) -> Ro
         "pdf_offer_pending": bool(ctx.get("pdf_offer_pending")),
         "has_pdf": bool(ctx.get("pdf_last_token")) or bool(ctx.get("pdf_range")),
     }
-    prompt = (
-        _SYSTEM
-        + "\nContext:\n"
+    from app.services.care_llm_client import get_care_llm
+
+    client = get_care_llm()
+    if client is None:
+        return None
+    user_content = (
+        "Context:\n"
         + json.dumps(ctx_payload, ensure_ascii=False)
         + "\nUser:\n"
         + msg
-        + "\nJSON:\n"
+        + "\nReturn ONLY the JSON object."
     )
-    llm = _get_llm()
-    out = llm(
-        prompt,
+    result = client.generate_chat(
+        [{"role": "system", "content": _SYSTEM}, {"role": "user", "content": user_content}],
         max_tokens=180,
         temperature=0.0,
-        stop=["\n\n", "\nUser:", "\nContext:"],
     )
-    text = (out.get("choices") or [{}])[0].get("text") or ""
-    text = text.strip()
+    if result is None:
+        return None
+    text = result.text.strip()
     if not text:
         return None
     try:

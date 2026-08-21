@@ -5,6 +5,10 @@ const NAV_ITEMS = [
   { id: "observability", label: "Tenant observability" },
   { id: "onboard", label: "Onboard bank", ownerOnly: true },
   { id: "care", label: "Customer care health" },
+  { id: "escalations", label: "Agent inbox" },
+  // Sits under care because that is the engine it feeds: these documents are what the
+  // assistant is allowed to quote back to a customer.
+  { id: "knowledge", label: "Knowledge base" },
   { id: "policy", label: "Fraud policy" },
   
   { id: "fraud-train", label: " Models training" },

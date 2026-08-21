@@ -1,0 +1,146 @@
+# Negative training examples for the OUT_OF_SCOPE intent.
+#
+# One message per line; blank lines and lines starting with "#" are ignored.
+# These teach the intent classifier that a message can belong to none of the banking
+# intents. Without them every class competes for every message and off-topic questions
+# pile onto whichever intent they least dislike.
+#
+# What belongs here: anything a customer might type that the care assistant should not
+# answer as a banking request. What does NOT belong here: banking questions the assistant
+# cannot yet handle — those want their own intent, not a negative label.
+#
+# Keep the sentence openings varied. An earlier version of this file was 38% "what is …"
+# and the classifier duly learned that "what is" means off-topic, then rejected "what is
+# phishing" and "what is social engineering". The class has to be defined by its subject
+# matter, not by its first two words, so phrasings are spread across questions, commands
+# and statements, and near-misses that borrow banking vocabulary are included on purpose.
+
+# --- general knowledge / trivia ---
+which country has the largest population
+who wrote romeo and juliet
+name the tallest mountain in the world
+when did the second world war end
+tell me about the history of rome
+who invented the telephone
+which language do they speak in brazil
+how many continents are there
+the capital of france is which city
+when was the internet invented
+who painted the mona lisa
+give me some facts about elephants
+
+# --- arithmetic and general reasoning ---
+add twelve and thirty
+calculate 15 percent of 300
+how many days are in a leap year
+convert 5 kilometres to miles
+solve this equation for me
+how many hours in a week
+multiply these two numbers
+
+# --- weather and time ---
+will it rain today
+is it going to be sunny this weekend
+the forecast for tomorrow please
+how cold is it outside
+which time zone is accra in
+tell me the time in new york
+
+# --- sport ---
+who won the world cup
+did chelsea win last night
+when is the next premier league game
+name the best footballer in the world
+give me the football scores
+when does the season start
+how long is a marathon
+
+# --- entertainment and media ---
+recommend a good movie
+tell me a joke about cats
+tell me a funny story
+suggest a netflix series
+who sings this song
+recommend a book to read
+which films are out this week
+tell me a riddle
+play some music for me
+
+# --- food and cooking ---
+how do I cook rice
+give me a recipe for jollof
+how long do I boil an egg
+suggest restaurants near me
+teach me to make pancakes
+is coffee bad for you
+
+# --- health and lifestyle ---
+how do I lose weight
+list the symptoms of malaria
+how much sleep do I need
+should I go to the doctor
+my head hurts, any advice
+which exercise is best for the back
+I have a sore throat
+
+# --- travel and geography (non-banking) ---
+find me a cheap flight to london
+do I need a visa for canada
+when is the best time to visit kenya
+how long is the flight to dubai
+help me pack for a trip
+where should I go on holiday
+
+# --- general tech support (not banking) ---
+my phone battery drains quickly
+how do I install whatsapp
+my laptop will not turn on
+teach me to take a screenshot
+why is my wifi so slow
+my phone software needs updating
+my printer is not working
+the screen on my tablet is cracked
+
+# --- chitchat and assistant probing ---
+hello how are you today
+tell me your name
+are you a robot
+what can you do
+tell me something interesting
+do you like music
+who made you
+are you human
+good morning
+thank you very much
+sing me a song
+are you there
+
+# --- near-misses: borrow banking vocabulary, not banking requests ---
+who is on the twenty dollar bill
+is the stock market up today
+explain bitcoin to me
+how does the economy work
+explain inflation in simple terms
+who is the richest person in the world
+define credit in film making
+help me balance a chemical equation
+tell me about the exchange student programme
+I want to transfer to another school
+how do I open a jar
+who owns the world bank
+tell me the history of money
+the interest rate of a physics problem
+describe a savings culture for my essay
+mortgage is a word in this novel, explain it
+
+# --- miscellaneous requests outside scope ---
+write me a poem
+translate this into french
+help me with my homework
+suggest a name for my dog
+give me relationship advice
+explain the meaning of life
+can you write my essay
+suggest an outfit for today
+help me plan a birthday party
+draw me a picture

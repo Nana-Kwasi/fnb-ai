@@ -3,7 +3,7 @@ import uuid
 from fastapi import Security, HTTPException, Depends, Header
 from fastapi.security import APIKeyHeader
 from jose import JWTError, jwt
-from sqlalchemy import select
+from sqlalchemy import select, text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -67,6 +67,14 @@ async def resolve_tenant(
     if not bank:
         raise HTTPException(403, "Invalid or inactive API key")
 
-    tid = str(bank.id)
-    await db.execute(__import__("sqlalchemy").text(f"SET LOCAL app.tenant_id = '{tid}'"))
+    # Bind the connection to this tenant for the remainder of the transaction. The
+    # row-level security policies match on this GUC, so every subsequent query on
+    # customers/transactions/fraud_scores/chat_sessions/knowledge_chunks is filtered
+    # by the database itself rather than relying solely on application-side filters.
+    # set_config() takes a bind parameter; SET LOCAL only accepts a literal, which
+    # previously meant interpolating the id straight into SQL.
+    await db.execute(
+        sa_text("SELECT set_config('app.tenant_id', :tid, true)"),
+        {"tid": str(bank.id)},
+    )
     return bank

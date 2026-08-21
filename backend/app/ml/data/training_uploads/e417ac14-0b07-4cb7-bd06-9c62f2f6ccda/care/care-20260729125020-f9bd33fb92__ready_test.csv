@@ -1,0 +1,5 @@
+session_id,customer_id,message_text,intent
+S-00001,CUST00002,how do I close my account,ACCOUNT_CLOSURE
+S-00002,CUST00003,close my acct please,ACCOUNT_CLOSURE
+S-00003,CUST00004,what is my sort code,SORT_CODE
+S-00005,CUST00006,who won the match,OUT_OF_SCOPE

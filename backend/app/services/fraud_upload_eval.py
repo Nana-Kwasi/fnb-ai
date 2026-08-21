@@ -72,6 +72,108 @@ def _parse_ts(s: str) -> datetime:
         return datetime.utcnow()
 
 
+async def build_upload_records(db: AsyncSession, upload_id: uuid.UUID):
+    """Like build_upload_feature_matrix, but also returns per-row segment attributes
+    (country, channel, merchant category, amount) for the bias/fairness audit.
+    Returns (X, y, segments) where segments[i] = {country, channel, merchant_category, amount}."""
+    up = (await db.execute(select(TrainingUpload).where(TrainingUpload.id == upload_id))).scalar_one_or_none()
+    if not up or up.model_type != "fraud":
+        raise ValueError("Upload not found or not a fraud upload.")
+    upload_tid = up.tenant_id or ((up.meta or {}).get("tenant_id"))
+    rows = (await db.execute(
+        select(TrainingUploadRow).where(TrainingUploadRow.upload_id == upload_id)
+        .order_by(TrainingUploadRow.row_index.asc())
+    )).scalars().all()
+    X: list[list[float]] = []
+    y: list[int] = []
+    segments: list[dict[str, Any]] = []
+    for r in rows:
+        p = r.payload or {}
+        ext = (p.get("external_tx_id") or p.get("transaction_id") or "").strip()
+        tid_s = (p.get("tenant_id") or "").strip() or str(upload_tid or "")
+        label = _label_from_classification(p.get("classification") or "")
+        if not ext or not tid_s or label is None:
+            continue
+        try:
+            tid = uuid.UUID(tid_s)
+        except ValueError:
+            continue
+        got = (await db.execute(
+            select(Transaction, Customer)
+            .join(Customer, Customer.id == Transaction.customer_id)
+            .where(Transaction.tenant_id == tid, Transaction.external_tx_id == ext).limit(1)
+        )).one_or_none()
+        if not got:
+            continue
+        tx, cust = got
+        fv = await build_feature_vector(
+            db, str(tx.tenant_id), str(tx.customer_id), float(tx.amount), tx.currency or "USD",
+            tx.merchant_category, tx.merchant_id, tx.device_id, tx.channel, tx.tx_timestamp,
+            float(cust.risk_score), location_country=tx.location_country, ip_address=tx.ip_address_hash,
+        )
+        X.append([float(fv.get(n, 0.0)) for n in FEATURE_NAMES])
+        y.append(int(label))
+        segments.append({
+            "country": (tx.location_country or "UNKNOWN"),
+            "channel": (tx.channel or "UNKNOWN"),
+            "merchant_category": (tx.merchant_category or "UNKNOWN"),
+            "amount": float(tx.amount or 0.0),
+        })
+    return X, y, segments
+
+
+async def build_upload_feature_matrix(db: AsyncSession, upload_id: uuid.UUID):
+    """Return (X, y, amounts, timestamps) for every labeled row of a fraud upload, scored
+    through the real feature pipeline. Shared by the validation report endpoint and CLI.
+    tenant_id is taken from the upload when a row doesn't carry it.
+
+    Timestamps are returned so validation can split out-of-time. Without them the only
+    available split is random, which lets the holdout contain transactions from the same
+    hours as the training rows and reports a number the model will not reproduce in
+    production."""
+    up = (await db.execute(select(TrainingUpload).where(TrainingUpload.id == upload_id))).scalar_one_or_none()
+    if not up or up.model_type != "fraud":
+        raise ValueError("Upload not found or not a fraud upload.")
+    upload_tid = up.tenant_id or ((up.meta or {}).get("tenant_id"))
+    rows = (await db.execute(
+        select(TrainingUploadRow).where(TrainingUploadRow.upload_id == upload_id)
+        .order_by(TrainingUploadRow.row_index.asc())
+    )).scalars().all()
+    X: list[list[float]] = []
+    y: list[int] = []
+    amounts: list[float] = []
+    timestamps: list[float] = []
+    for r in rows:
+        p = r.payload or {}
+        ext = (p.get("external_tx_id") or p.get("transaction_id") or "").strip()
+        tid_s = (p.get("tenant_id") or "").strip() or str(upload_tid or "")
+        label = _label_from_classification(p.get("classification") or "")
+        if not ext or not tid_s or label is None:
+            continue
+        try:
+            tid = uuid.UUID(tid_s)
+        except ValueError:
+            continue
+        got = (await db.execute(
+            select(Transaction, Customer)
+            .join(Customer, Customer.id == Transaction.customer_id)
+            .where(Transaction.tenant_id == tid, Transaction.external_tx_id == ext).limit(1)
+        )).one_or_none()
+        if not got:
+            continue
+        tx, cust = got
+        fv = await build_feature_vector(
+            db, str(tx.tenant_id), str(tx.customer_id), float(tx.amount), tx.currency or "USD",
+            tx.merchant_category, tx.merchant_id, tx.device_id, tx.channel, tx.tx_timestamp,
+            float(cust.risk_score), location_country=tx.location_country, ip_address=tx.ip_address_hash,
+        )
+        X.append([float(fv.get(n, 0.0)) for n in FEATURE_NAMES])
+        y.append(int(label))
+        amounts.append(float(tx.amount or 0.0))
+        timestamps.append(tx.tx_timestamp.timestamp() if tx.tx_timestamp else float("nan"))
+    return X, y, amounts, timestamps
+
+
 async def evaluate_fraud_upload(
     db: AsyncSession,
     upload_id: uuid.UUID,
@@ -83,6 +185,13 @@ async def evaluate_fraud_upload(
         raise ValueError("Upload not found or not a fraud upload.")
     if upload.status != "TRAINED":
         raise ValueError("Upload must be in TRAINED status (run manual train first).")
+
+    # Stored rows are canonical contract rows (FraudCanonicalV1), which name the id
+    # `transaction_id` and carry no tenant at all — the tenant lives on the upload. Reading
+    # only `external_tx_id`/`tenant_id` therefore skipped every row and reported "Too few rows
+    # scored (0); import/training may not have loaded these txs into DB", which points at the
+    # import when the import was fine. Same fallbacks as build_upload_feature_matrix.
+    upload_tid = upload.tenant_id or ((upload.meta or {}).get("tenant_id"))
 
     rows_q = await db.execute(
         select(TrainingUploadRow).where(TrainingUploadRow.upload_id == upload_id).order_by(TrainingUploadRow.row_index.asc())
@@ -103,8 +212,8 @@ async def evaluate_fraud_upload(
     meta_rows: list[dict[str, Any]] = []
 
     for row_index, p in payloads:
-        ext = (p.get("external_tx_id") or "").strip()
-        tid_s = (p.get("tenant_id") or "").strip()
+        ext = (p.get("external_tx_id") or p.get("transaction_id") or "").strip()
+        tid_s = (p.get("tenant_id") or "").strip() or str(upload_tid or "")
         cls_raw = p.get("classification") or ""
         y = _label_from_classification(cls_raw)
         if not ext or not tid_s or y is None:

@@ -1,0 +1,367 @@
+{
+  "info": {
+    "name": "BankAI \u2014 Fraud & Care API (sandbox)",
+    "description": "Bank-facing API.\n\nSet three collection variables before you start:\n  base_url    \u2014 sandbox URL we provide\n  api_key     \u2014 your bank's API key, issued at onboarding\n  care_token  \u2014 end-user JWT for the signed-in customer (care endpoints only)\n  account_id  \u2014 a customer account reference in your sandbox tenant\n\nStart with GET /api/v1/health (no auth), then POST /api/v1/fraud/score.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://sandbox.api.bankai.example.com"
+    },
+    {
+      "key": "api_key",
+      "value": "REPLACE_WITH_YOUR_KEY"
+    },
+    {
+      "key": "care_token",
+      "value": "REPLACE_WITH_END_USER_JWT"
+    },
+    {
+      "key": "account_id",
+      "value": "REPLACE_WITH_ACCOUNT_ID"
+    }
+  ],
+  "item": [
+    {
+      "name": "POST /api/v1/care/chat",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{api_key}}"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{care_token}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/care/chat",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "care",
+            "chat"
+          ]
+        },
+        "description": "Answer a banking question from an authenticated customer.\n\nSend the message; render `response`. `suggested_actions` are the follow-ups worth showing\nas tappable chips, and `escalate_to_human` is set when the conversation should be handed\nto an agent \u2014 honour it rather than continuing the bot.\n\n`intent` tells you what the message was understood as. Two values deserve handling:\n`OUT_OF_SCOPE` means the question was not about banking and the reply says so politely,\nand `HUMAN_ESCALATION` means the customer asked for a person. `unresolved` is true when\nthe engine could not map the message to a banking intent at all, which is the signal to\nfall back to your own general assistant if you have one.\n\nThe customer is identified by the end-user token, not by the request body. A\n`customer_id` in the payload must match that token; it is a legacy field and is verified,\nnot trusted.\n\nStatements and uploaded files come back as short-lived signed URLs inside the response \u2014\nopen them directly rather than treating them as API endpoints.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"session_id\": \"sess-{{$guid}}\",\n  \"customer_id\": \"{{account_id}}\",\n  \"message\": \"What's my balance?\",\n  \"channel\": \"mobile_app\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "POST /api/v1/care/chat/stream",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{api_key}}"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{care_token}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/care/chat/stream",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "care",
+            "chat",
+            "stream"
+          ]
+        },
+        "description": "The same answer as `POST /care/chat`, delivered as it is produced.\n\nUse this for a chat UI. `/care/chat` returns nothing until the whole reply exists, which\non a conversational turn can be several seconds of blank screen; this emits the reply as\nit is written, so it arrives the way a person types.\n\nThe response is a `text/event-stream`. Four event types:\n\n- `status` \u2014 `{\"text\": \"\u2026\"}`, something truthful to display while work is in progress.\n- `delta` \u2014 `{\"text\": \"\u2026\"}`, more reply text. Append these in order and you have the reply.\n- `reset` \u2014 discard every `delta` received for this message and start the bubble again.\n  Emitted when a partially written reply is withdrawn; the replacement follows as fresh\n  `delta` events. Honour it, or the customer keeps text the bank has retracted.\n- `done` \u2014 the full response object, identical in shape to `/care/chat`, including\n  `intent`, `suggested_actions`, `pdf_url`, `humanized` and `model_used`. Prefer this\n  object over your accumulated text for anything other than display.\n\nAuthentication, customer scoping and validation are identical to `/care/chat`: the\ncustomer comes from the end-user token, and a `customer_id` in the body must match it.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"session_id\": \"sess-{{$guid}}\",\n  \"customer_id\": \"{{account_id}}\",\n  \"message\": \"How much did I spend on fuel this month?\",\n  \"channel\": \"mobile_app\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "GET /api/v1/care/my-transactions",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{api_key}}"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{care_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/care/my-transactions",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "care",
+            "my-transactions"
+          ]
+        },
+        "description": "The customer's own transaction history, for display in your app.\n\nScoped to the customer behind the end-user token \u2014 there is no account parameter, so this\ncannot be pointed at somebody else's history. `range` narrows the window (for example\n`this_week`), `decision` filters to a fraud outcome such as `BLOCK`, and `limit` caps the\nresult at 50 by default.\n\nTimestamps are rendered in the tenant's configured timezone rather than UTC, so they match\nwhat the customer sees elsewhere in your app."
+      }
+    },
+    {
+      "name": "POST /api/v1/care/uploads",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{api_key}}"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{care_token}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/care/uploads",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "care",
+            "uploads"
+          ]
+        },
+        "description": "Let a customer attach evidence to a support conversation.\n\nPass `session_id` \u2014 the same one you use for `/care/chat` \u2014 and the attachment is recorded\nas a turn in that conversation. Without it the file is stored but no conversation knows it\nexists, which is how this endpoint behaved before: the customer sent a receipt and the\nassistant, and any agent reading the transcript afterwards, had no idea.\n\n**The assistant cannot read the file.** The care model is text-only, so an attachment is\nevidence for a human \u2014 the fraud team or an agent \u2014 not something the bot can interpret.\nIt will acknowledge that a file arrived and will not pretend to have seen inside it.\n\nFor the cases where a description is not enough \u2014 a photo of a disputed receipt, a\nscreenshot of a suspicious message, a statement to query. Accepts `.png`, `.jpg`,\n`.jpeg`, `.webp` and `.pdf` within a size cap; anything else is rejected rather than\nstored.\n\nReturns a short-lived signed URL, not a permanent one. Files are stored per tenant and\nper customer, and the upload is attributed to the customer behind the end-user token \u2014\na caller cannot file an attachment against somebody else's account."
+      }
+    },
+    {
+      "name": "POST /api/v1/fraud/device-check",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{api_key}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/fraud/device-check",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "fraud",
+            "device-check"
+          ]
+        },
+        "description": "Ask about a device before there is a payment to score.\n\nIntended for login, enrolment, adding a payee, or a password reset \u2014 the moments where an\naccount takeover is worth catching but `/fraud/score` does not apply because no money is\nmoving yet. `is_known` distinguishes a device seen on this account before from one that\nhas never appeared; `risk` reflects blacklisting and how many accounts share the device.\n\nLighter than `/fraud/score`: it looks only at the device, not the customer's velocity,\nmerchant or network context. Use it as a gate on a session, not as a substitute for\nscoring the transaction that follows.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"account_id\": \"{{account_id}}\",\n  \"device_id\": \"device-abc-123\",\n  \"ip_address\": \"102.176.10.4\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "POST /api/v1/fraud/outcome",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{api_key}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/fraud/outcome",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "fraud",
+            "outcome"
+          ]
+        },
+        "description": "Report the truth about a transaction you previously scored.\n\n**This is half the integration, not an optional extra.** The model learns only from\noutcomes you send back. Without them it is frozen at the day it was trained, drift\nmonitoring has nothing to compare against, and the accuracy figures in your reports\ndescribe a static snapshot rather than live performance.\n\nSend one whenever the answer becomes known: a confirmed fraud, a chargeback, a customer\nreport, or an analyst clearing an alert as legitimate. Both directions matter \u2014 labelling\nonly fraud teaches the model that everything it never hears about was fine.\n\nTimeliness matters more than volume. A label that arrives weeks late still helps\nretraining, but too late to inform the decisions made in between.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"transaction_id\": \"TXN-0000000001\",\n  \"classification\": \"CONFIRMED_FRAUD\",\n  \"source\": \"chargeback\",\n  \"notes\": \"Customer disputed; card-not-present.\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "POST /api/v1/fraud/predict",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{api_key}}"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/fraud/predict",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "fraud",
+            "predict"
+          ]
+        },
+        "description": "**Deprecated \u2014 use `POST /api/v1/fraud/score`.**\n\nAn earlier, narrower form of the same call. It accepts no `transaction_id`, so retries\ncannot be made idempotent and a timeout may score the same payment twice; and no\n`timestamp` or `channel`, so time-of-day and channel signals are unavailable to the model.\nIt also predates `degraded_features`, which means a caller cannot distinguish a clean\nresult from one the engine could not fully compute.\n\nExisting integrations keep working. New ones should use `/fraud/score`, whose request\nbody is a superset of this one."
+      }
+    },
+    {
+      "name": "POST /api/v1/fraud/score",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{api_key}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/fraud/score",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "fraud",
+            "score"
+          ]
+        },
+        "description": "Score a payment and get the decision to act on.\n\nThis is the call to put in the authorisation path. Send the transaction, act on\n`decision`: `APPROVE`, `REQUEST_OTP`, `MANUAL_REVIEW`, `SOFT_DECLINE`,\n`LIMITED_APPROVAL` or `BLOCK`. `recommended_action` restates that as a concrete\ninstruction, and `reasons` carries the human-readable drivers to show an analyst or log.\n\n**Send the same `transaction_id` to retry safely.** A repeated call replays the original\ndecision instead of re-scoring, so a network timeout cannot turn one payment into two\nscored events or two rows in the customer's velocity history.\n\n**Check `degraded_features` before trusting a low score.** When a feature could not be\ncomputed it falls back to a neutral value, and the result looks identical to a genuinely\nclean transaction. A non-empty list means \"we could not fully tell\", not \"this is fine\".\n\n`?include=shap,components` returns the evidence behind the score. Cross-customer graph\nevidence is not available here by design \u2014 it names other people's accounts, and this\nresponse is routinely forwarded to the end-user's app. Use `/fraud/score/detail` for that.\n\nScores are only as good as the outcomes you send back: pair this with\n`POST /fraud/outcome` or the model never learns from what it got wrong.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"transaction_id\": \"TXN-{{$guid}}\",\n  \"account_id\": \"{{account_id}}\",\n  \"amount\": 250.0,\n  \"currency\": \"GHS\",\n  \"timestamp\": \"{{$isoTimestamp}}\",\n  \"mcc\": \"5541\",\n  \"merchant_name\": \"SHELL GHANA\",\n  \"merchant_id\": \"SHELL-ACC-11\",\n  \"channel\": \"POS\",\n  \"location\": \"GH\",\n  \"device_id\": \"device-abc-123\",\n  \"ip_address\": \"102.176.10.4\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "POST /api/v1/fraud/score/detail",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-API-Key",
+            "value": "{{api_key}}"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/fraud/score/detail",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "fraud",
+            "score",
+            "detail"
+          ]
+        },
+        "description": "The same scoring as `/fraud/score`, with the evidence an investigator needs to justify it.\n\nAdds `shap_values` (what pushed this score up or down), the individual component scores,\nand `graph_evidence` \u2014 the shared device, IP or counterparty linking this account to\nothers, how many of those are confirmed fraud, and the hop distance to the nearest one.\n\n**Do not forward this response to an end-user application.** `graph_evidence` describes\n*other customers'* accounts and devices. It exists so a fraud analyst can see why a ring\nwas flagged; surfacing it to the customer whose payment was scored would disclose third\nparties' data. `/fraud/score` is the endpoint intended for the customer-facing path, and\nits `?include=shap,components` returns the same per-transaction evidence without the\ncross-customer part.\n\nSame request body as `/fraud/score`. Note that this endpoint does not carry the retry\nreplay behaviour, so treat it as an analyst tool rather than an authorisation-path call.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"transaction_id\": \"TXN-{{$guid}}\",\n  \"account_id\": \"{{account_id}}\",\n  \"amount\": 4800.0,\n  \"currency\": \"GHS\",\n  \"timestamp\": \"{{$isoTimestamp}}\",\n  \"mcc\": \"6011\",\n  \"merchant_name\": \"ATM WITHDRAWAL\",\n  \"channel\": \"ATM\",\n  \"location\": \"GH\",\n  \"device_id\": \"device-unknown-999\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "GET /api/v1/health",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/v1/health",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "health"
+          ]
+        },
+        "description": "Health"
+      }
+    }
+  ]
+}

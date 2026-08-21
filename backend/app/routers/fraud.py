@@ -1,5 +1,5 @@
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel
-from sqlalchemy import select, func, and_
+from sqlalchemy import select, func, and_, text
 
 from app.database import get_db
 from app.config import settings
@@ -28,6 +28,7 @@ from app.models.calibration import CalibrationArtifact
 from app.models.model_registry import InferenceTrace, TenantMapper
 from app.services.calibration import apply_calibration
 from app.services.feature_engine import build_feature_vector
+from app.services.feature_store import build_feature_vector_online
 from app.services.fraud_engine import (
     score_and_explain,
     recommended_action,
@@ -38,7 +39,9 @@ from app.services.fraud_engine import (
 )
 from app.services.mapper_validation import validate_and_dry_run
 from app.services.model_routing import resolve_model_route, resolve_shadow_candidate
+from app.services.runtime_flags import shadow_scoring_enabled_for
 from app.services.tenant_registry_gate import tenant_has_registered_model
+from app.services.mcc import resolve_category
 from app.services.fraud_ring import (
     update_entity_maps,
     get_tenant_graph_data,
@@ -71,14 +74,154 @@ class TransactionIn(BaseModel):
     amount: float
     currency: str
     merchant_category: str | None = None
+    # Merchant Category Code from the card rails (ISO 18245). A bank sending a raw card feed
+    # supplies this and the platform derives merchant_category from it; a bank that has already
+    # categorised its own feed sends merchant_category and this is ignored. See services/mcc.py.
+    mcc: str | None = None
     merchant_id: str | None = None
+    # Human-readable merchant name, so a customer can ask for "my MTN payments" rather than
+    # only by category. Optional: an account-to-account transfer has no merchant.
+    merchant_name: str | None = None
     location: str | None = None
     device_id: str | None = None
     ip_address: str | None = None
     channel: str | None = None
     timestamp: str
+    # Where the money went. counterparty_account_id is this bank's own account reference
+    # (resolved to a customer); counterparty_ref is an external account/bank reference.
+    # Both optional — a card purchase has neither.
+    counterparty_account_id: str | None = None
+    counterparty_ref: str | None = None
     # Optional behavioral biometrics from mobile SDK
     biometrics: dict | None = None
+
+
+def _feature_store_serving_enabled() -> bool:
+    """Serve features from the online store. On by default now that the shadow run agreed."""
+    import os
+
+    return str(os.getenv("FEATURE_STORE_SERVING", "1")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _shadow_sample_rate() -> float:
+    """Fraction of requests to re-score through the offline path for comparison.
+
+    Sampled rather than universal: the whole point of the cutover is not paying for 17
+    aggregate queries per authorisation, and comparing every request would reintroduce
+    exactly that cost. A small sample is enough to notice the paths diverging.
+    """
+    import os
+
+    try:
+        return max(0.0, min(1.0, float(os.getenv("FEATURE_STORE_SHADOW_SAMPLE", "0.05"))))
+    except ValueError:
+        return 0.05
+
+
+# ── Idempotency ───────────────────────────────────────────────────────────────
+# An authorisation stream retries: gateway timeouts, network blips, PSP replays. Without a
+# guard each retry created a NEW transaction row, which inflated the customer's own velocity
+# features and corrupted the history the model reads — the damage compounds silently and
+# lands in the model's inputs, not just in the ledger.
+#
+# transaction_id is the natural key: it is the bank's own reference for the payment, already
+# required, and already unique per attempt. A replay with the same id and the same payload
+# returns the original decision verbatim; the same id with a DIFFERENT payload is a caller
+# bug and gets a 409 rather than a silently different answer.
+
+def _request_fingerprint(payload: "TransactionIn") -> str:
+    import hashlib
+    import json as _json
+
+    material = _json.dumps({
+        "account_id": payload.account_id, "amount": payload.amount,
+        "currency": payload.currency, "merchant_id": payload.merchant_id,
+        "merchant_category": payload.merchant_category, "device_id": payload.device_id,
+        "ip_address": payload.ip_address, "timestamp": payload.timestamp,
+    }, sort_keys=True)
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
+async def _replay_fraud_score(db, tenant_id, payload: "TransactionIn"):
+    """Return the original decision if this transaction was already scored."""
+    from app.models.idempotency_key import IdempotencyKey
+
+    scope = f"fraud_score:{tenant_id}"
+    row = (await db.execute(
+        select(IdempotencyKey).where(
+            IdempotencyKey.scope == scope,
+            IdempotencyKey.idempotency_key == payload.transaction_id,
+        )
+    )).scalar_one_or_none()
+    if row is None:
+        return None
+    if row.request_fingerprint != _request_fingerprint(payload):
+        raise HTTPException(
+            status_code=409,
+            detail="transaction_id reused with a different payload; use a new transaction_id.",
+        )
+    return row.response_json if isinstance(row.response_json, dict) else None
+
+
+async def _remember_fraud_score(db, tenant_id, payload: "TransactionIn", response: dict) -> None:
+    from app.models.idempotency_key import IdempotencyKey
+
+    db.add(IdempotencyKey(
+        scope=f"fraud_score:{tenant_id}",
+        idempotency_key=payload.transaction_id,
+        request_fingerprint=_request_fingerprint(payload),
+        status_code=200,
+        response_json=response,
+    ))
+
+
+def _snapshot_threshold(snapshot, name: str):
+    """Pull a threshold out of the policy snapshot, which nests them under "thresholds"."""
+    if not isinstance(snapshot, dict):
+        return None
+    value = (snapshot.get("thresholds") or {}).get(name, snapshot.get(name))
+    if value is None:
+        return None
+    try:
+        return Decimal(str(round(float(value), 5)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _packaged_model_version() -> str:
+    """A version string that identifies the shared fallback artifact.
+
+    MODEL_VERSION is a source constant ("1.0.0") that is the same for every build and every
+    retrain, so an audit row carrying it cannot answer "which model scored this?". The
+    packaged model card records when it was trained, which does identify it.
+    """
+    import json
+    from functools import lru_cache
+
+    @lru_cache(maxsize=1)
+    def _v() -> str:
+        try:
+            from app.model_paths import packaged_fraud_models_dir
+
+            card = json.loads((packaged_fraud_models_dir() / "model_card.json").read_text())
+            trained = (card.get("model_details") or {}).get("trained_at") \
+                or (card.get("training_infrastructure") or {}).get("trained_at")
+            auc = (card.get("performance_metrics") or {}).get("auc_roc")
+            if trained:
+                return f"packaged@{str(trained)[:19]}"
+            if auc is not None:
+                return f"packaged-auc{auc}"
+        except Exception:  # noqa: BLE001
+            pass
+        return f"packaged-{MODEL_VERSION}"
+
+    return _v()
+
+
+def _env_bool_shadow() -> bool:
+    import os
+
+    return str(os.getenv("FEATURE_STORE_SHADOW_ENABLED", "")).strip().lower() in {"1", "true", "yes", "on"}
 
 
 class FraudScoreOut(BaseModel):
@@ -89,6 +232,77 @@ class FraudScoreOut(BaseModel):
     reasons: list[str]
     recommended_action: str
     processing_time_ms: int
+    # Features that could not be computed and fell back to a neutral value. Empty on a
+    # healthy score. A consumer must be able to tell "this account looks clean" from
+    # "we could not tell", because the two produce an identical-looking low score.
+    degraded_features: list[str] = []
+
+    # Optional blocks, present only when asked for via ?include=. Both describe *this*
+    # transaction. Cross-customer evidence is deliberately not reachable from here — see
+    # ScoreDetailOut.graph_evidence.
+    shap_values: dict | None = None
+    model_score: float | None = None
+    anomaly_score: float | None = None
+    rule_score: float | None = None
+    network_risk_score: float | None = None
+    graph_risk_score: float | None = None
+
+
+# Values accepted by ?include= on POST /fraud/score.
+_SCORE_INCLUDE_SHAP = "shap"
+_SCORE_INCLUDE_COMPONENTS = "components"
+_SCORE_INCLUDE_ALLOWED = {_SCORE_INCLUDE_SHAP, _SCORE_INCLUDE_COMPONENTS}
+
+
+_SCORE_INCLUDE_FIELDS = {
+    _SCORE_INCLUDE_SHAP: ("shap_values",),
+    _SCORE_INCLUDE_COMPONENTS: (
+        "model_score", "anomaly_score", "rule_score",
+        "network_risk_score", "graph_risk_score",
+    ),
+}
+
+
+def _apply_score_include(data: dict, include_parts: set[str]) -> dict:
+    """Drop the optional blocks the caller did not ask for.
+
+    Applied to freshly scored and replayed responses alike. The stored copy always holds
+    every block, so a retry that asks for different extras than the original call still gets
+    a correct answer instead of whichever shape happened to be persisted first.
+    """
+    out = dict(data)
+    for part, fields in _SCORE_INCLUDE_FIELDS.items():
+        if part not in include_parts:
+            for f in fields:
+                out.pop(f, None)
+    return out
+
+
+def _parse_score_include(include: str | None) -> set[str]:
+    """Parse ?include=shap,components.
+
+    "graph" is intentionally not accepted. Graph evidence names other customers' accounts
+    and devices, and this response is the one gateways forward to the end-user application;
+    it is available on POST /fraud/score/detail, which is investigator-facing. An unknown
+    value is rejected rather than ignored, so a caller who misspells "shap" finds out at
+    integration time instead of silently receiving a response without the field.
+    """
+    if not include:
+        return set()
+    requested = {p.strip().lower() for p in include.split(",") if p.strip()}
+    unknown = requested - _SCORE_INCLUDE_ALLOWED
+    if unknown:
+        detail = f"Unsupported include value(s): {', '.join(sorted(unknown))}."
+        if "graph" in unknown:
+            detail += (
+                " Graph evidence describes other customers' accounts and is not available on"
+                " this endpoint; use POST /api/v1/fraud/score/detail, which is intended for"
+                " investigators rather than for forwarding to an end-user application."
+            )
+        else:
+            detail += f" Supported: {', '.join(sorted(_SCORE_INCLUDE_ALLOWED))}."
+        raise HTTPException(status_code=400, detail=detail)
+    return requested
 
 
 class PredictIn(BaseModel):
@@ -124,6 +338,11 @@ class ScoreDetailOut(BaseModel):
     rule_reasons: list[str]
     shap_values: dict
     processing_time_ms: int
+    # Evidence behind the graph signal: which shared device/IP/phone, how many accounts sit
+    # on it, how many are confirmed fraud, and the hop distance to the nearest confirmed
+    # fraud. Investigator-facing ONLY — it describes other customers' accounts, so it is
+    # deliberately absent from FraudScoreOut, which the gateway forwards to the customer app.
+    graph_evidence: dict = {}
 
 
 class AlertOut(BaseModel):
@@ -139,6 +358,30 @@ class AlertOut(BaseModel):
 class AlertStatusUpdate(BaseModel):
     status: str
     assigned_to: UUID | None = None
+
+
+class AlertDispositionIn(BaseModel):
+    """A reviewer's verdict. This, not the status, is what becomes a training label."""
+    disposition: str          # CONFIRMED_FRAUD | FALSE_POSITIVE | CONFIRMED_LEGIT | SUSPECTED_FRAUD | INCONCLUSIVE
+    disposed_by: str
+    notes: str | None = None
+
+
+class ChargebackRecord(BaseModel):
+    external_tx_id: str
+    ruling: str = "CONFIRMED_FRAUD"
+    received_at: str | None = None   # when the ruling became known; drives label timing
+    reason: str | None = None
+
+
+class ChargebackIngestIn(BaseModel):
+    records: list[ChargebackRecord]
+
+
+class CustomerReportIn(BaseModel):
+    external_tx_id: str
+    reported_by: str | None = None
+    notes: str | None = None
 
 
 class CustomerRiskOut(BaseModel):
@@ -217,12 +460,89 @@ class NetworkGraphOut(BaseModel):
     risk_scores: list[NodeRiskOut] | None = None
 
 
+_RING_MERGE_OVERLAP = 0.6
+
+
+def _merge_overlapping_rings(rings: list[dict]) -> list[dict]:
+    """Collapse rings describing the same group of accounts into one case.
+
+    One mule ring shares several entities at once — two handsets and an egress IP — and the
+    detector emits a separate ring per entity. Presented raw, an analyst sees the same eleven
+    accounts four times and the queue reads as four times more fraud than exists. Rings whose
+    member sets overlap by at least _RING_MERGE_OVERLAP (Jaccard) are merged, keeping every
+    entity as evidence on a single case.
+    """
+    indexed = [r for r in rings if r.get("members")]
+    passthrough = [r for r in rings if not r.get("members")]
+    sets = [set(r["members"]) for r in indexed]
+
+    parent = list(range(len(indexed)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(len(indexed)):
+        for j in range(i + 1, len(indexed)):
+            a, b = sets[i], sets[j]
+            union = len(a | b)
+            if union and len(a & b) / union >= _RING_MERGE_OVERLAP:
+                parent[find(i)] = find(j)
+
+    groups: dict[int, list[int]] = {}
+    for i in range(len(indexed)):
+        groups.setdefault(find(i), []).append(i)
+
+    merged: list[dict] = []
+    for members_idx in groups.values():
+        parts = [indexed[i] for i in members_idx]
+        if len(parts) == 1:
+            r = dict(parts[0])
+            r["entities"] = [{"type": r["type"], "entity_id": r.get("entity_id")}]
+            merged.append(r)
+            continue
+        all_members = sorted(set().union(*(set(p["members"]) for p in parts)))
+        entities = [{"type": p["type"], "entity_id": p.get("entity_id")} for p in parts]
+        # Name the case after the entity binding the most accounts.
+        primary = max(parts, key=lambda p: p.get("account_count") or 0)
+        merged.append({
+            "type": "entity_cluster",
+            "entity_id": primary.get("entity_id"),
+            "account_count": len(all_members),
+            "members": all_members,
+            "entities": entities,
+        })
+    return merged + passthrough
+
+
+class FraudRingMember(BaseModel):
+    customer_id: str
+    external_id: str | None = None
+    confirmed_fraud_transactions: int = 0
+    transactions: int = 0
+    total_amount: float = 0.0
+
+
 class FraudRingOut(BaseModel):
     type: str
     entity_id: str | None
     account_count: int | None
     nodes: list[str] | None
     size: int | None
+    # Every entity binding this cluster (a ring usually shares more than one).
+    entities: list[dict] = []
+    # Case-file fields. Without these a ring is only a signal that something exists; with
+    # them an investigator can open it, see who is in it, how much moved, how much of it is
+    # already proven fraud, and whether it is still active.
+    members: list[FraudRingMember] = []
+    confirmed_fraud_accounts: int = 0
+    confirmed_fraud_transactions: int = 0
+    total_amount: float = 0.0
+    first_seen: str | None = None
+    last_seen: str | None = None
+    priority: str = "LOW"
 
 
 class NetworkAnalyticsOut(BaseModel):
@@ -500,12 +820,29 @@ def _shadow_decision_from_policy(score: float, policy_snapshot: dict | None) -> 
     return "APPROVE"
 
 
-@router.post("/predict", response_model=PredictOut)
+@router.post(
+    "/predict",
+    response_model=PredictOut,
+    deprecated=True,
+    summary="[Deprecated] Score a transaction — use POST /fraud/score",
+)
 async def predict(
     payload: PredictIn,
     bank: TenantBank = Depends(resolve_tenant),
     db=Depends(get_db),
 ):
+    """
+    **Deprecated — use `POST /api/v1/fraud/score`.**
+
+    An earlier, narrower form of the same call. It accepts no `transaction_id`, so retries
+    cannot be made idempotent and a timeout may score the same payment twice; and no
+    `timestamp` or `channel`, so time-of-day and channel signals are unavailable to the model.
+    It also predates `degraded_features`, which means a caller cannot distinguish a clean
+    result from one the engine could not fully compute.
+
+    Existing integrations keep working. New ones should use `/fraud/score`, whose request
+    body is a superset of this one.
+    """
     t0 = time.perf_counter()
     tx_ts = datetime.utcnow()
     customer = await _ensure_customer(db, bank, payload.account_id)
@@ -578,7 +915,7 @@ async def predict(
             params=dict(calibration.params_json or {}),
         )
     shadow_meta = None
-    if settings.shadow_scoring_enabled:
+    if await shadow_scoring_enabled_for(db, bank.id):
         shadow = await resolve_shadow_candidate(db, tenant_id=bank.id, model_type="fraud")
         if shadow:
             _, _, _, _, shadow_raw_ensemble, _, _, _, _, _, _, _ = await score_and_explain(
@@ -686,13 +1023,67 @@ async def predict(
     )
 
 
-@router.post("/score", response_model=FraudScoreOut)
+@router.post(
+    "/score",
+    response_model=FraudScoreOut,
+    response_model_exclude_none=True,
+    summary="Score a transaction for fraud",
+    response_description="The decision, the score behind it, and the reasons for it.",
+)
 async def score_transaction(
     payload: TransactionIn,
+    include: str | None = Query(
+        None,
+        description=(
+            "Comma-separated extras: `shap` for per-feature contributions, `components` for "
+            "the individual model/anomaly/rule/network/graph scores behind the blend. "
+            "Omit for the lean response."
+        ),
+        examples=["shap,components"],
+    ),
     bank: TenantBank = Depends(resolve_tenant),
     db=Depends(get_db),
 ):
+    """
+    Score a payment and get the decision to act on.
+
+    This is the call to put in the authorisation path. Send the transaction, act on
+    `decision`: `APPROVE`, `REQUEST_OTP`, `MANUAL_REVIEW`, `SOFT_DECLINE`,
+    `LIMITED_APPROVAL` or `BLOCK`. `recommended_action` restates that as a concrete
+    instruction, and `reasons` carries the human-readable drivers to show an analyst or log.
+
+    **Send the same `transaction_id` to retry safely.** A repeated call replays the original
+    decision instead of re-scoring, so a network timeout cannot turn one payment into two
+    scored events or two rows in the customer's velocity history.
+
+    **Check `degraded_features` before trusting a low score.** When a feature could not be
+    computed it falls back to a neutral value, and the result looks identical to a genuinely
+    clean transaction. A non-empty list means "we could not fully tell", not "this is fine".
+
+    `?include=shap,components` returns the evidence behind the score. Cross-customer graph
+    evidence is not available here by design — it names other people's accounts, and this
+    response is routinely forwarded to the end-user's app. Use `/fraud/score/detail` for that.
+
+    Scores are only as good as the outcomes you send back: pair this with
+    `POST /fraud/outcome` or the model never learns from what it got wrong.
+    """
     t0 = time.perf_counter()
+    include_parts = _parse_score_include(include)
+
+    # A retry must not become a second transaction. Checked before anything is written.
+    replayed = await _replay_fraud_score(db, bank.id, payload)
+    if replayed is not None:
+        return FraudScoreOut(**_apply_score_include(replayed, include_parts))
+
+    # A fraud score is meaningless for a non-positive amount, and persisting one corrupts the
+    # customer's velocity aggregates. Reversals and refunds are a different flow, not a
+    # negative authorisation.
+    if payload.amount is None or float(payload.amount) <= 0:
+        raise HTTPException(
+            status_code=422,
+            detail="amount must be greater than zero; refunds and reversals are not scored here.",
+        )
+
     try:
         tx_ts = datetime.fromisoformat(payload.timestamp.replace("Z", "+00:00"))
     except Exception:
@@ -732,7 +1123,12 @@ async def score_transaction(
         external_tx_id=payload.transaction_id,
         amount=Decimal(str(payload.amount)),
         currency=payload.currency,
-        merchant_category=payload.merchant_category,
+        # MCC -> category when the bank sends a raw card feed; the bank's own stated
+        # category wins when it supplies one. See services/mcc.resolve_category.
+        merchant_category=resolve_category(
+            mcc=payload.mcc, merchant_category=payload.merchant_category
+        ),
+        merchant_name=payload.merchant_name,
         merchant_id=merchant_entity_id,
         device_id=payload.device_id,
         ip_address_hash=ip_hash,
@@ -744,14 +1140,40 @@ async def score_transaction(
     db.add(txn)
     await db.flush()
 
-    fv = await build_feature_vector(
-        db, str(bank.id), str(customer.id),
-        payload.amount, payload.currency, payload.merchant_category, merchant_entity_id,
-        payload.device_id, payload.channel, tx_ts, float(customer.risk_score),
-        location_country=loc_country,
-        ip_address=ip_hash,
-        biometrics=getattr(payload, "biometrics", None),
-    )
+    # Features come from the online store: one indexed lookup instead of the 17 sequential
+    # aggregates the offline builder runs, which were 98% of authorisation latency. A shadow
+    # run on live traffic agreed with the offline path on 136/136 decisions with a maximum
+    # score difference of 0.0 before this was switched over.
+    #
+    # The offline builder remains the fallback and the training path. If the store is
+    # unavailable or a profile is missing, correctness wins over latency: the request pays
+    # the slow path rather than scoring on an incomplete picture, and the fallback is
+    # counted so a silently degrading store is visible.
+    fv = None
+    if _feature_store_serving_enabled():
+        try:
+            fv = await build_feature_vector_online(
+                db, str(bank.id), str(customer.id),
+                payload.amount, payload.currency, payload.merchant_category, merchant_entity_id,
+                payload.device_id, payload.channel, tx_ts, float(customer.risk_score),
+                location_country=loc_country,
+                ip_address=ip_hash,
+            )
+        except Exception as _fs_exc:  # noqa: BLE001
+            from app.observability import record_feature_degraded
+
+            record_feature_degraded(str(bank.id), "feature_store_serving", str(_fs_exc))
+            fv = None
+
+    if fv is None:
+        fv = await build_feature_vector(
+            db, str(bank.id), str(customer.id),
+            payload.amount, payload.currency, payload.merchant_category, merchant_entity_id,
+            payload.device_id, payload.channel, tx_ts, float(customer.risk_score),
+            location_country=loc_country,
+            ip_address=ip_hash,
+            biometrics=getattr(payload, "biometrics", None),
+        )
 
     lgbm_score, iso_score, rule_score_val, network_risk_score, ensemble_score, decision, confidence, shap_values, reason_codes, rule_reasons, graph_risk_score, policy_snapshot = await score_and_explain(
         db,
@@ -770,7 +1192,7 @@ async def score_transaction(
             params=dict(calibration.params_json or {}),
         )
     shadow_meta = None
-    if settings.shadow_scoring_enabled:
+    if await shadow_scoring_enabled_for(db, bank.id):
         shadow = await resolve_shadow_candidate(db, tenant_id=bank.id, model_type="fraud")
         if shadow:
             _, _, _, _, shadow_raw_ensemble, _, _, _, _, _, _, _ = await score_and_explain(
@@ -828,8 +1250,22 @@ async def score_transaction(
         feature_vector=fv,
         model_version=MODEL_VERSION,
         processing_ms=int((time.perf_counter() - t0) * 1000),
+        # What the score was actually compared against, so the decision can be reconstructed.
+        block_threshold=_snapshot_threshold(policy_snapshot, "block_threshold"),
+        otp_threshold=_snapshot_threshold(policy_snapshot, "otp_threshold"),
+        policy_snapshot=policy_snapshot if isinstance(policy_snapshot, dict) else None,
     )
-    score_row.model_version = route.model_version or MODEL_VERSION
+    # Identify the model that actually scored. route.model_version is set for a registered
+    # per-tenant model; the shared fallback has no registry row, so record which packaged
+    # artifact it was rather than a build constant that identifies nothing.
+    # resolve_model_route returns MODEL_VERSION for the shared-fallback route, so an `or`
+    # here would never fire. Anything that is not a real registry version is the packaged
+    # artifact, and the audit row should say which one.
+    score_row.model_version = (
+        route.model_version
+        if route.model_version and route.model_version != MODEL_VERSION
+        else _packaged_model_version()
+    )
     db.add(score_row)
 
     shadow_mode = bool((bank.tone_config or {}).get("fraud_policy", {}).get("shadow_mode", False))
@@ -907,7 +1343,33 @@ async def score_transaction(
         biometric_confidence=float(fv.get("biometric_confidence", 0.5)),
     )
 
-    return FraudScoreOut(
+    # Shadow the online feature path. Scheduled AFTER the authoritative result is built and
+    # never awaited, so it cannot add latency to the decision or fail the request. Off unless
+    # FEATURE_STORE_SHADOW_ENABLED is set.
+    import random as _random
+
+    if _env_bool_shadow() and _random.random() < _shadow_sample_rate():
+        import asyncio as _asyncio
+
+        from app.services.feature_shadow import run_shadow_comparison
+
+        _asyncio.ensure_future(run_shadow_comparison(
+            str(bank.id),
+            transaction_ref=payload.transaction_id,
+            customer_id=str(customer.id), amount=float(payload.amount),
+            currency=payload.currency, merchant_category=payload.merchant_category,
+            merchant_id=payload.merchant_id, device_id=payload.device_id,
+            channel=payload.channel, tx_timestamp=tx_ts,
+            customer_risk_score=float(customer.risk_score),
+            location_country=_location_country(payload), ip_address=payload.ip_address,
+            authoritative_score=float(ensemble_score),
+            authoritative_decision=effective_decision,
+            offline_features=dict(fv),
+        ))
+
+    # Built in full regardless of ?include= so the remembered copy can serve any later retry;
+    # the caller's selection is applied on the way out.
+    full = FraudScoreOut(
         transaction_id=payload.transaction_id,
         decision=effective_decision,
         fraud_score=float(ensemble_score),
@@ -915,15 +1377,49 @@ async def score_transaction(
         reasons=reason_codes + rule_reasons + control_notes,
         recommended_action=recommended_action(effective_decision),
         processing_time_ms=processing_ms,
-    )
+        degraded_features=list(fv.get("_degraded_features") or []),
+        shap_values=shap_values or {},
+        model_score=float(lgbm_score),
+        anomaly_score=None if iso_score is None else float(iso_score),
+        rule_score=float(rule_score_val),
+        network_risk_score=None if network_risk_score is None else float(network_risk_score),
+        graph_risk_score=None if graph_risk_score is None else float(graph_risk_score),
+    ).model_dump()
+
+    # Remember the decision so a retry replays it rather than re-scoring and re-inserting.
+    await _remember_fraud_score(db, bank.id, payload, full)
+    await db.commit()
+    return FraudScoreOut(**_apply_score_include(full, include_parts))
 
 
-@router.post("/score/detail", response_model=ScoreDetailOut)
+@router.post(
+    "/score/detail",
+    response_model=ScoreDetailOut,
+    summary="Score a transaction with full investigator evidence",
+    response_description="The score, its components, per-feature attribution and network evidence.",
+)
 async def score_transaction_detail(
     payload: TransactionIn,
     bank: TenantBank = Depends(resolve_tenant),
     db=Depends(get_db),
 ):
+    """
+    The same scoring as `/fraud/score`, with the evidence an investigator needs to justify it.
+
+    Adds `shap_values` (what pushed this score up or down), the individual component scores,
+    and `graph_evidence` — the shared device, IP or counterparty linking this account to
+    others, how many of those are confirmed fraud, and the hop distance to the nearest one.
+
+    **Do not forward this response to an end-user application.** `graph_evidence` describes
+    *other customers'* accounts and devices. It exists so a fraud analyst can see why a ring
+    was flagged; surfacing it to the customer whose payment was scored would disclose third
+    parties' data. `/fraud/score` is the endpoint intended for the customer-facing path, and
+    its `?include=shap,components` returns the same per-transaction evidence without the
+    cross-customer part.
+
+    Same request body as `/fraud/score`. Note that this endpoint does not carry the retry
+    replay behaviour, so treat it as an analyst tool rather than an authorisation-path call.
+    """
     t0 = time.perf_counter()
     try:
         tx_ts = datetime.fromisoformat(payload.timestamp.replace("Z", "+00:00"))
@@ -962,7 +1458,12 @@ async def score_transaction_detail(
         external_tx_id=payload.transaction_id,
         amount=Decimal(str(payload.amount)),
         currency=payload.currency,
-        merchant_category=payload.merchant_category,
+        # MCC -> category when the bank sends a raw card feed; the bank's own stated
+        # category wins when it supplies one. See services/mcc.resolve_category.
+        merchant_category=resolve_category(
+            mcc=payload.mcc, merchant_category=payload.merchant_category
+        ),
+        merchant_name=payload.merchant_name,
         merchant_id=merchant_entity_id,
         device_id=payload.device_id,
         ip_address_hash=ip_hash,
@@ -998,7 +1499,7 @@ async def score_transaction_detail(
             params=dict(calibration.params_json or {}),
         )
     shadow_meta = None
-    if settings.shadow_scoring_enabled:
+    if await shadow_scoring_enabled_for(db, bank.id):
         shadow = await resolve_shadow_candidate(db, tenant_id=bank.id, model_type="fraud")
         if shadow:
             _, _, _, _, shadow_raw_ensemble, _, _, _, _, _, _, _ = await score_and_explain(
@@ -1092,6 +1593,16 @@ async def score_transaction_detail(
         )
     )
     await db.flush()
+    # Only gather evidence when the graph actually contributed — it costs a graph walk, and
+    # an entity list for an account with no shared entities is noise in the case file.
+    graph_evidence: dict = {}
+    if float(fv.get("graph_account_risk_score", 0.0)) > 0.0:
+        from app.ml.graph_features import get_graph_evidence_from_db
+
+        graph_evidence = await get_graph_evidence_from_db(
+            db, str(bank.id), str(customer.id), as_of=tx_ts
+        )
+
     return ScoreDetailOut(
         transaction_id=payload.transaction_id,
         risk_score=float(ensemble_score),
@@ -1105,6 +1616,7 @@ async def score_transaction_detail(
         rule_reasons=rule_reasons,
         shap_values=shap_values,
         processing_time_ms=int((time.perf_counter() - t0) * 1000),
+        graph_evidence=graph_evidence,
     )
 
 
@@ -1206,12 +1718,29 @@ async def customer_risk(
     )
 
 
-@router.post("/device-check", response_model=DeviceCheckOut)
+@router.post(
+    "/device-check",
+    response_model=DeviceCheckOut,
+    summary="Check a device's reputation",
+    response_description="Whether the device is known, and how risky it looks.",
+)
 async def device_check(
     payload: PredictIn,
     bank: TenantBank = Depends(resolve_tenant),
     db=Depends(get_db),
 ):
+    """
+    Ask about a device before there is a payment to score.
+
+    Intended for login, enrolment, adding a payee, or a password reset — the moments where an
+    account takeover is worth catching but `/fraud/score` does not apply because no money is
+    moving yet. `is_known` distinguishes a device seen on this account before from one that
+    has never appeared; `risk` reflects blacklisting and how many accounts share the device.
+
+    Lighter than `/fraud/score`: it looks only at the device, not the customer's velocity,
+    merchant or network context. Use it as a gate on a session, not as a substitute for
+    scoring the transaction that follows.
+    """
     device_id = payload.device_id or "unknown"
     black = (await db.execute(
         select(Blacklist).where(
@@ -1238,12 +1767,24 @@ async def list_transactions(
     bank: TenantBank = Depends(resolve_tenant),
     db=Depends(get_db),
     account_id: str | None = Query(None, description="Optional customer external_id to filter by account"),
+    decision: str | None = Query(
+        None,
+        description="Comma-separated decisions to return, e.g. BLOCK or BLOCK,REQUEST_OTP. "
+                    "Filtering happens in the query, so asking for BLOCK returns the most "
+                    "recent blocks rather than whichever blocks fall inside a page of "
+                    "recent activity.",
+    ),
     limit: int = Query(50, le=200),
     offset: int = Query(0, ge=0, le=200000),
 ):
     """
     List recent transactions for this tenant, optionally filtered by customer external_id (account_id).
     Includes latest fraud decision and score if available.
+
+    Without the ``decision`` filter this returns the most recent transactions whatever their
+    outcome — and a caller that then filters the page itself sees nothing whenever the recent
+    window happens to be one-sided. A tenant here held 1,621 blocked payments while its latest
+    200 were all OTP challenges, so a client-side "blocked" view was empty and looked broken.
     """
     # Base query: join Transaction -> Customer (for external_id) and left join FraudScore
     tx = Transaction
@@ -1276,6 +1817,14 @@ async def list_transactions(
     )
     if account_id:
         stmt = stmt.where(cust.external_id == account_id)
+    if decision:
+        wanted = {d.strip().upper() for d in decision.split(",") if d.strip()}
+        if wanted:
+            # Match against the stored value *and* its normalised form, because older rows
+            # were written under earlier decision names and DECISION_NORMALIZATION is what
+            # maps them onto today's vocabulary on the way out.
+            stored = {k for k, v in DECISION_NORMALIZATION.items() if v in wanted}
+            stmt = stmt.where(fs.decision.in_(wanted | stored))
 
     res = await db.execute(stmt)
     rows = res.all()
@@ -1509,19 +2058,99 @@ async def get_fraud_rings(
     db=Depends(get_db),
     since_days: int = Query(30, ge=1, le=90),
 ):
-    """Detected device rings, IP rings, merchant hubs, circular flows."""
+    """Detected device rings, IP rings, merchant hubs and circular flows, as case files.
+
+    Each ring carries its members, how much each moved, how much is already confirmed
+    fraud, the active window, and a priority — enough for an analyst to work it without a
+    second round of queries.
+    """
     dev_acc, ip_acc, mer_acc, conns = await get_tenant_graph_data(db, str(bank.id), since_days=since_days)
     _, rings = build_graph_and_rings(dev_acc, ip_acc, mer_acc, conns)
-    return [
-        FraudRingOut(
+    rings = _merge_overlapping_rings(rings)
+
+    # One pass over the union of members rather than a query per ring.
+    all_members = {m for r in rings for m in (r.get("members") or [])}
+    stats: dict[str, dict] = {}
+    if all_members:
+        rows = (await db.execute(
+            text("""
+                select t.customer_id::text, c.external_id,
+                       count(*) as txns,
+                       coalesce(sum(t.amount), 0) as total_amount,
+                       count(*) filter (where f.classification = 'CONFIRMED_FRAUD') as fraud_txns,
+                       min(t.tx_timestamp) as first_seen,
+                       max(t.tx_timestamp) as last_seen
+                from transactions t
+                join customers c on c.id = t.customer_id
+                left join fraud_outcomes f on f.transaction_id = t.id
+                where t.tenant_id = :tid and t.customer_id::text = any(:members)
+                group by t.customer_id, c.external_id
+            """),
+            {"tid": str(bank.id), "members": list(all_members)},
+        )).all()
+        for cid, ext, txns, amt, fraud_txns, first_seen, last_seen in rows:
+            stats[cid] = {
+                "external_id": ext, "transactions": int(txns), "total_amount": float(amt),
+                "fraud_txns": int(fraud_txns), "first_seen": first_seen, "last_seen": last_seen,
+            }
+
+    out: list[FraudRingOut] = []
+    for r in rings:
+        member_ids = r.get("members") or []
+        members, fraud_accounts, fraud_txns, total_amount = [], 0, 0, 0.0
+        first_seen = last_seen = None
+        for cid in member_ids:
+            st = stats.get(cid, {})
+            ftx = int(st.get("fraud_txns", 0))
+            if ftx:
+                fraud_accounts += 1
+            fraud_txns += ftx
+            total_amount += float(st.get("total_amount", 0.0))
+            fs, ls = st.get("first_seen"), st.get("last_seen")
+            if fs and (first_seen is None or fs < first_seen):
+                first_seen = fs
+            if ls and (last_seen is None or ls > last_seen):
+                last_seen = ls
+            members.append(FraudRingMember(
+                customer_id=cid,
+                external_id=st.get("external_id"),
+                confirmed_fraud_transactions=ftx,
+                transactions=int(st.get("transactions", 0)),
+                total_amount=float(st.get("total_amount", 0.0)),
+            ))
+        # Worst offenders first, so a truncated view still shows the reason to open the case.
+        members.sort(key=lambda m: (-m.confirmed_fraud_transactions, -m.total_amount))
+
+        # Priority is driven by proven fraud in the ring, then by its breadth. A large ring
+        # with no confirmed fraud is worth reviewing; one with several is worth acting on.
+        if fraud_accounts >= 3:
+            priority = "CRITICAL"
+        elif fraud_accounts >= 1:
+            priority = "HIGH"
+        elif len(member_ids) >= 5:
+            priority = "MEDIUM"
+        else:
+            priority = "LOW"
+
+        out.append(FraudRingOut(
             type=r["type"],
             entity_id=r.get("entity_id"),
             account_count=r.get("account_count"),
             nodes=r.get("nodes"),
             size=r.get("size"),
-        )
-        for r in rings
-    ]
+            entities=r.get("entities") or [],
+            members=members,
+            confirmed_fraud_accounts=fraud_accounts,
+            confirmed_fraud_transactions=fraud_txns,
+            total_amount=round(total_amount, 2),
+            first_seen=first_seen.isoformat() if first_seen else None,
+            last_seen=last_seen.isoformat() if last_seen else None,
+            priority=priority,
+        ))
+
+    order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+    out.sort(key=lambda r: (order[r.priority], -(r.confirmed_fraud_transactions), -(r.total_amount)))
+    return out
 
 
 @router.get("/network/analytics", response_model=NetworkAnalyticsOut)
@@ -1540,12 +2169,28 @@ async def get_network_analytics(
     for ip, acc in ip_acc:
         ip_counts[ip] = ip_counts.get(ip, 0) + 1
     shared_ip = [{"ip": k, "account_count": v} for k, v in sorted(ip_counts.items(), key=lambda x: -x[1])[:50]]
+    # Ranked by rate, but only among merchants with enough adjudicated transactions for the
+    # rate to mean anything. Ordering on the raw rate alone put "100% (1 transaction)" at the
+    # top of the list — true, worthless, and the sort guarantees the noisiest merchants
+    # outrank the genuinely risky ones, because a single fraud always beats 41-out-of-80.
+    #
+    # If nothing clears the floor the list falls back to whatever exists, so a tenant early
+    # in its life still sees something rather than an empty panel.
+    MIN_LABELLED_FOR_RATE = 10
+    base = select(
+        MerchantRisk.merchant_id, MerchantRisk.fraud_rate, MerchantRisk.total_transactions
+    ).where(MerchantRisk.tenant_id == bank.id)
+
     mr = (await db.execute(
-        select(MerchantRisk.merchant_id, MerchantRisk.fraud_rate, MerchantRisk.total_transactions)
-        .where(MerchantRisk.tenant_id == bank.id)
-        .order_by(MerchantRisk.fraud_rate.desc())
-        .limit(50)
+        base.where(MerchantRisk.total_transactions >= MIN_LABELLED_FOR_RATE)
+            .order_by(MerchantRisk.fraud_rate.desc())
+            .limit(50)
     )).all()
+    if not mr:
+        mr = (await db.execute(
+            base.order_by(MerchantRisk.fraud_rate.desc(), MerchantRisk.total_transactions.desc())
+                .limit(50)
+        )).all()
     high_risk_merchants = [{"merchant_id": m, "fraud_rate": float(r), "total_transactions": t} for m, r, t in mr]
     G, rings = build_graph_and_rings(dev_acc, ip_acc, [], [])
     fraud_clusters = [{"type": r["type"], "entity_id": r.get("entity_id"), "account_count": r.get("account_count")} for r in rings]
@@ -1557,16 +2202,30 @@ async def get_network_analytics(
     )
 
 
-@router.post("/outcome")
+@router.post(
+    "/outcome",
+    summary="Tell us what a transaction turned out to be",
+    response_description="Confirmation that the label was recorded.",
+)
 async def label_fraud_outcome(
     payload: OutcomeIn,
     bank: TenantBank = Depends(resolve_tenant),
     db=Depends(get_db),
 ):
     """
-    Label a transaction outcome (fraud / legit) and update downstream stats.
+    Report the truth about a transaction you previously scored.
 
-    This populates FraudOutcome and bumps MerchantRisk / FingerprintStats fraud aggregates.
+    **This is half the integration, not an optional extra.** The model learns only from
+    outcomes you send back. Without them it is frozen at the day it was trained, drift
+    monitoring has nothing to compare against, and the accuracy figures in your reports
+    describe a static snapshot rather than live performance.
+
+    Send one whenever the answer becomes known: a confirmed fraud, a chargeback, a customer
+    report, or an analyst clearing an alert as legitimate. Both directions matter — labelling
+    only fraud teaches the model that everything it never hears about was fine.
+
+    Timeliness matters more than volume. A label that arrives weeks late still helps
+    retraining, but too late to inform the decisions made in between.
     """
     # Basic validation: ensure transaction belongs to this tenant.
     tx = (
@@ -1597,35 +2256,46 @@ async def label_fraud_outcome(
 async def fraud_metrics_summary(
     bank: TenantBank = Depends(resolve_tenant),
     db=Depends(get_db),
-    limit: int = Query(500, le=5000),
+    days: int | None = Query(
+        None, ge=1, le=3650,
+        description="Restrict to the last N days. Omit to summarise all scored transactions.",
+    ),
 ):
     """
-    Lightweight metrics endpoint for dashboards:
-      - total scored transactions (sampled)
-      - counts per decision
-      - average ensemble_score
+    Decision totals for dashboards: how many transactions were scored, how they were decided,
+    and the average score.
+
+    Counted in the database over every matching row. It used to pull the most recent 500
+    scores and tally them in Python, which reported the *sample* as the total: a tenant with
+    1,153 blocks showed "total 500, BLOCK 2" because its latest 500 happened to be mostly
+    approvals. The figure sat beside an alert count in the thousands and quietly contradicted
+    it, which is worse than no figure at all — a number on a dashboard is trusted.
     """
     fs = FraudScore
-    res = await db.execute(
-        select(
-            fs.decision,
-            fs.ensemble_score,
-        )
-        .where(fs.tenant_id == bank.id)
-        .order_by(fs.created_at.desc())
-        .limit(limit)
-    )
-    rows = res.all()
-    total = len(rows)
+    where = [fs.tenant_id == bank.id]
+    if days:
+        where.append(fs.created_at >= datetime.utcnow() - timedelta(days=days))
+
+    rows = (await db.execute(
+        select(fs.decision, func.count(), func.avg(fs.ensemble_score))
+        .where(*where)
+        .group_by(fs.decision)
+    )).all()
+
     by_decision: dict[str, int] = {}
-    scores: list[float] = []
-    for decision, ensemble_score in rows:
-        if decision is None:
-            continue
-        by_decision[decision] = by_decision.get(decision, 0) + 1
-        if ensemble_score is not None:
-            scores.append(float(ensemble_score))
-    avg = float(sum(scores) / len(scores)) if scores else None
+    total = 0
+    weighted_sum = 0.0
+    scored = 0
+    for decision, count, avg_score in rows:
+        count = int(count or 0)
+        total += count
+        if decision is not None:
+            by_decision[decision] = by_decision.get(decision, 0) + count
+        if avg_score is not None:
+            weighted_sum += float(avg_score) * count
+            scored += count
+
+    avg = (weighted_sum / scored) if scored else None
     return MetricsSummaryOut(total=total, by_decision=by_decision, avg_ensemble_score=avg)
 
 
@@ -1733,3 +2403,88 @@ async def get_feature_importances(
             reason=meta_base.reason or "no_feature_importances_json_anywhere",
         ),
     )
+
+
+# ── Feedback loop ─────────────────────────────────────────────────────────────
+# Everything below exists so that human and network verdicts reach the model. Until these
+# endpoints, an analyst could work an alert queue all week and the model would learn nothing:
+# closing an alert wrote no outcome, so every label came from a seed script.
+
+@router.post("/alerts/{alert_id}/disposition")
+async def set_alert_disposition(
+    alert_id: UUID,
+    payload: AlertDispositionIn,
+    bank: TenantBank = Depends(resolve_tenant),
+    db=Depends(get_db),
+):
+    """Record a reviewer's verdict on an alert, and derive the training label from it."""
+    from app.services.fraud_feedback import record_alert_disposition
+
+    try:
+        result = await record_alert_disposition(
+            db, tenant_id=bank.id, alert_id=alert_id,
+            disposition=payload.disposition, disposed_by=payload.disposed_by,
+            notes=payload.notes,
+        )
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    await db.commit()
+    return result
+
+
+@router.post("/outcomes/chargebacks")
+async def ingest_chargeback_file(
+    payload: ChargebackIngestIn,
+    bank: TenantBank = Depends(resolve_tenant),
+    db=Depends(get_db),
+):
+    """Ingest dispute/chargeback rulings — the authoritative label source.
+
+    `received_at` matters: it becomes the label's known-at, so a ruling arriving weeks later
+    cannot appear to have been available at authorisation time.
+    """
+    from app.services.fraud_feedback import ingest_chargebacks
+
+    result = await ingest_chargebacks(
+        db, tenant_id=bank.id, records=[r.model_dump() for r in payload.records]
+    )
+    await db.commit()
+    return result
+
+
+@router.post("/outcomes/customer-report")
+async def report_unrecognised_transaction(
+    payload: CustomerReportIn,
+    bank: TenantBank = Depends(resolve_tenant),
+    db=Depends(get_db),
+):
+    """A customer does not recognise a transaction. Opens a case; does not label anything."""
+    from app.services.fraud_feedback import record_customer_report
+
+    tx = (await db.execute(
+        select(Transaction).where(
+            Transaction.tenant_id == bank.id,
+            Transaction.external_tx_id == payload.external_tx_id,
+        )
+    )).scalars().first()
+    if tx is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    result = await record_customer_report(
+        db, tenant_id=bank.id, transaction_id=tx.id,
+        reported_by=payload.reported_by, notes=payload.notes,
+    )
+    await db.commit()
+    return result
+
+
+@router.get("/outcomes/health")
+async def feedback_loop_health(
+    bank: TenantBank = Depends(resolve_tenant),
+    db=Depends(get_db),
+):
+    """Is the loop turning? Label volume, sources, latency, and disposition rate."""
+    from app.services.fraud_feedback import label_health
+
+    return await label_health(db, tenant_id=bank.id)

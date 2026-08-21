@@ -329,14 +329,29 @@ def build_graph_and_rings(
 
     rings: List[Dict[str, Any]] = []
 
-    # Device rings: device with degree (account count) >= threshold
+    # Device rings: device with degree (account count) >= threshold.
+    # The member list is carried through so the caller can turn a ring into a case file;
+    # entity_id + a count alone tells an investigator there is something to look at but not
+    # who to look at, which is the difference between an alert and a piece of work.
     for n in G.nodes():
         if G.nodes[n].get("type") == "device" and G.degree(n) >= DEVICE_RING_ACCOUNT_THRESHOLD:
-            rings.append({"type": "device_ring", "entity_id": n.replace("dev:", ""), "account_count": G.degree(n)})
+            members = [m.replace("acc:", "") for m in G.neighbors(n) if m.startswith("acc:")]
+            rings.append({
+                "type": "device_ring",
+                "entity_id": n.replace("dev:", ""),
+                "account_count": G.degree(n),
+                "members": members,
+            })
     # IP rings
     for n in G.nodes():
         if G.nodes[n].get("type") == "ip" and G.degree(n) >= IP_RING_ACCOUNT_THRESHOLD:
-            rings.append({"type": "ip_ring", "entity_id": n.replace("ip:", ""), "account_count": G.degree(n)})
+            members = [m.replace("acc:", "") for m in G.neighbors(n) if m.startswith("acc:")]
+            rings.append({
+                "type": "ip_ring",
+                "entity_id": n.replace("ip:", ""),
+                "account_count": G.degree(n),
+                "members": members,
+            })
     # Cycles in account graph (simplified: 3+ node cycles)
     try:
         acc_subgraph = G.subgraph([n for n in G.nodes() if G.nodes[n].get("type") == "account"])
@@ -473,18 +488,37 @@ async def get_tenant_graph_data(
     db: AsyncSession,
     tenant_id: str,
     since_days: int = 30,
+    as_of: datetime | None = None,
 ) -> Tuple[List[Tuple[str, str]], List[Tuple[str, str]], List[Tuple[str, str]], List[Tuple[str, str]]]:
-    """Load device–account, ip–account, merchant–account, and account–account links for a tenant."""
-    since = datetime.utcnow() - timedelta(days=since_days)
+    """Load device–account, ip–account, merchant–account, and account–account links for a tenant.
+
+    ``as_of`` anchors the window to the transaction being scored instead of the wall
+    clock. Anchoring to the clock is correct online (the newest row is the present) but
+    wrong when replaying history for training: the graph would then be assembled from
+    links that only came into existence after the transaction, so the model learns from
+    associations it could not have observed at decision time.
+    """
+    ref = as_of or datetime.utcnow()
+    since = ref - timedelta(days=since_days)
+    # Each window is bounded on both sides. The upper bound is what keeps replayed
+    # history honest; online it is the present moment and therefore a no-op.
     dev_rows = (await db.execute(
         select(DeviceAccountMap.device_id, DeviceAccountMap.customer_id).where(
-            and_(DeviceAccountMap.tenant_id == tenant_id, DeviceAccountMap.last_seen >= since)
+            and_(
+                DeviceAccountMap.tenant_id == tenant_id,
+                DeviceAccountMap.last_seen >= since,
+                DeviceAccountMap.last_seen < ref,
+            )
         )
     )).all()
     device_accounts = [(str(d), str(c)) for d, c in dev_rows]
     ip_rows = (await db.execute(
         select(IPAccountMap.ip_address, IPAccountMap.customer_id).where(
-            and_(IPAccountMap.tenant_id == tenant_id, IPAccountMap.last_seen >= since)
+            and_(
+                IPAccountMap.tenant_id == tenant_id,
+                IPAccountMap.last_seen >= since,
+                IPAccountMap.last_seen < ref,
+            )
         )
     )).all()
     ip_accounts = [(str(i), str(c)) for i, c in ip_rows]
@@ -493,6 +527,7 @@ async def get_tenant_graph_data(
             and_(
                 Transaction.tenant_id == tenant_id,
                 Transaction.tx_timestamp >= since,
+                Transaction.tx_timestamp < ref,
                 func.coalesce(Transaction.merchant_id, Transaction.merchant_category).isnot(None),
             )
         )
@@ -500,7 +535,10 @@ async def get_tenant_graph_data(
     merchant_accounts = [(str(m), str(c)) for m, c in mer_rows if m]
     conn_rows = (await db.execute(
         select(AccountConnection.source_customer_id, AccountConnection.destination_customer_id).where(
-            AccountConnection.tenant_id == tenant_id
+            and_(
+                AccountConnection.tenant_id == tenant_id,
+                AccountConnection.last_transaction < ref,
+            )
         )
     )).all()
     account_connections = [(str(s), str(d)) for s, d in conn_rows]

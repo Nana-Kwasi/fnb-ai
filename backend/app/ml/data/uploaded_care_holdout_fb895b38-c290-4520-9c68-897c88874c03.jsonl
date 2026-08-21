@@ -1,0 +1,600 @@
+{"text": "do you know wire GHS 20000 to my brother, thanks", "intent": "WIRE_TRANSFER"}
+{"text": "close my current account pls", "intent": "ACCOUNT_CLOSURE"}
+{"text": "kindly provide wire GHS 10000 to my brother asap", "intent": "WIRE_TRANSFER"}
+{"text": "i want to add a new direct debit instruction today", "intent": "DIRECT_DEBIT"}
+{"text": "wat is wire GHS 25000 to my brother today", "intent": "WIRE_TRANSFER"}
+{"text": "what is your SWFIT code", "intent": "SWIFT_CODE"}
+{"text": "whats the rate for cedi to pound", "intent": "CURRENCY_EXCHANGE"}
+{"text": "what's how airplanes fly", "intent": "OUT_OF_SCOPE"}
+{"text": "wat is the fee for sending GHS 8000", "intent": "TRANSFER_FEES"}
+{"text": "can i get get a loan of GHS 15000 now", "intent": "LOAN_APPLICATION"}
+{"text": "please send the sort code for a UK transfer pls", "intent": "SORT_CODE"}
+{"text": "update my postal address this week", "intent": "ADDRESS_UPDATE"}
+{"text": "can you update my address to Kumasi, thanks", "intent": "ADDRESS_UPDATE"}
+{"text": "send me how to claim on my travel insurance, kindly help", "intent": "TRAVEL_INSURANCE"}
+{"text": "i wish to open a new account, thanks", "intent": "NEW_ACCOUNT"}
+{"text": "i want to send a wire transfer abroad today", "intent": "WIRE_TRANSFER"}
+{"text": "can i get know my available overdraft limit, thanks", "intent": "OVERDRAFT"}
+{"text": "would like to cancel autopay on my account urgently", "intent": "DIRECT_DEBIT"}
+{"text": "wat is the fee for sending GHS 2000 please", "intent": "TRANSFER_FEES"}
+{"text": "need to open a savings account please", "intent": "NEW_ACCOUNT"}
+{"text": "pls can you get a loan of GHS 500 this week", "intent": "LOAN_APPLICATION"}
+{"text": "send me how much NGN is in cedis, thanks", "intent": "CURRENCY_EXCHANGE"}
+{"text": "trying to a mortgage to buy a house in Accra for me", "intent": "MORTGAGE"}
+{"text": "i want to a mortgage to buy a house in Takoradi urgently", "intent": "MORTGAGE"}
+{"text": "want to apply for a personal loan urgently", "intent": "LOAN_APPLICATION"}
+{"text": "could you please the interest on your savings account now", "intent": "SAVINGS_PRODUCTS"}
+{"text": "i'd like to update my number for OTP alerts please", "intent": "PHONE_UPDATE"}
+{"text": "urgently need to correct my phone number, kindly help", "intent": "PHONE_UPDATE"}
+{"text": "trying to get a loan of GHS 3500 please", "intent": "LOAN_APPLICATION"}
+{"text": "kindly your mutual funds, thanks", "intent": "INVESTMENTS"}
+{"text": "what's how fixed deposits work", "intent": "INVESTMENTS"}
+{"text": "please send the SWIFT code for an international transfer, thanks", "intent": "SWIFT_CODE"}
+{"text": "want to know the cost of a same day transfer please", "intent": "TRANSFER_FEES"}
+{"text": "pls cover for a business trip to the UK, kindly help", "intent": "TRAVEL_INSURANCE"}
+{"text": "kindly open a savings account this week", "intent": "NEW_ACCOUNT"}
+{"text": "am trying to remove my standing debit instruction this week", "intent": "DIRECT_DEBIT"}
+{"text": "can you help with the best schools in Accra", "intent": "OUT_OF_SCOPE"}
+{"text": "trying to update my address to Accra for me", "intent": "ADDRESS_UPDATE"}
+{"text": "send me my full IBAN", "intent": "IBAN"}
+{"text": "can u open a joint account, kindly help", "intent": "NEW_ACCOUNT"}
+{"text": "requesting to get a loan of GHS 25000", "intent": "LOAN_APPLICATION"}
+{"text": "pls can you order a corporate cheque book please", "intent": "CHEQUE_BOOK"}
+{"text": "do you know a mortgage to buy a house in Accra, kindly help", "intent": "MORTGAGE"}
+{"text": "kindly get the acount opening form, thanks", "intent": "NEW_ACCOUNT"}
+{"text": "whats a mortgage to buy a house in Accra this week", "intent": "MORTGAGE"}
+{"text": "i wish to cancel my direct debit, thanks", "intent": "DIRECT_DEBIT"}
+{"text": "trying to raise my card limit to GHS 1000 for me", "intent": "CREDIT_LIMIT"}
+{"text": "could you please wire GHS 5000 to my brother urgently", "intent": "WIRE_TRANSFER"}
+{"text": "am trying to update my address to Kasoa asap", "intent": "ADDRESS_UPDATE"}
+{"text": "pls can you open a domiciliary account today", "intent": "NEW_ACCOUNT"}
+{"text": "confirm my IBAN number now", "intent": "IBAN"}
+{"text": "want to know apply for a mortgage asap", "intent": "MORTGAGE"}
+{"text": "checking the buying rate for dollars now", "intent": "CURRENCY_EXCHANGE"}
+{"text": "send me the sort code for the Sunyani branch", "intent": "SORT_CODE"}
+{"text": "wat is how to fix a cracked phone screen", "intent": "OUT_OF_SCOPE"}
+{"text": "requesting my IBAN today", "intent": "IBAN"}
+{"text": "need wire GHS 8000 to my brother, thanks", "intent": "WIRE_TRANSFER"}
+{"text": "confirm the sort code for this branch please", "intent": "SORT_CODE"}
+{"text": "want to your investment options today", "intent": "INVESTMENTS"}
+{"text": "any idea about how far Accra is from Kumasi", "intent": "OUT_OF_SCOPE"}
+{"text": "checking a mortgage to buy a house in Takoradi now", "intent": "MORTGAGE"}
+{"text": "i wish to open a student acount", "intent": "NEW_ACCOUNT"}
+{"text": "share a mortgage to buy a house in Takoradi, kindly help", "intent": "MORTGAGE"}
+{"text": "help me wire GHS 500 to my brother today", "intent": "WIRE_TRANSFER"}
+{"text": "trying to update my residential address pls", "intent": "ADDRESS_UPDATE"}
+{"text": "could you please open an account with no maintenance fee this week", "intent": "NEW_ACCOUNT"}
+{"text": "tell me about a good podcast to listen to", "intent": "OUT_OF_SCOPE"}
+{"text": "share travel insurance for a schengen visa plz", "intent": "TRAVEL_INSURANCE"}
+{"text": "pls can you add a second phone number to my account pls", "intent": "PHONE_UPDATE"}
+{"text": "requesting to travel insurance for two weeks now", "intent": "TRAVEL_INSURANCE"}
+{"text": "what is an overdraft of GHS 25000, kindly help", "intent": "OVERDRAFT"}
+{"text": "share SWIFT and account details for a payment now", "intent": "SWIFT_CODE"}
+{"text": "requesting travel insurance coveirng the US, thank you", "intent": "TRAVEL_INSURANCE"}
+{"text": "want to know my IBAN details now", "intent": "IBAN"}
+{"text": "plz correct my address please", "intent": "ADDRESS_UPDATE"}
+{"text": "wats the capital of France", "intent": "OUT_OF_SCOPE"}
+{"text": "kindly help me delete my account today", "intent": "ACCOUNT_CLOSURE"}
+{"text": "can you update my address to Sunyani now", "intent": "ADDRESS_UPDATE"}
+{"text": "confirm the sort code for the Sunyani branch now", "intent": "SORT_CODE"}
+{"text": "checking get a loan of GHS 20000 todya", "intent": "LOAN_APPLICATION"}
+{"text": "send me a savings plan to buy a car, thanks", "intent": "SAVINGS_PRODUCTS"}
+{"text": "checking the correct SWIFT code", "intent": "SWIFT_CODE"}
+{"text": "send me the sort code for this branch", "intent": "SORT_CODE"}
+{"text": "urgently need to open an account with no maintenance fee asap", "intent": "NEW_ACCOUNT"}
+{"text": "can i get send a wire transfer abroad asap", "intent": "WIRE_TRANSFER"}
+{"text": "what's the fee for sedning GHS 20000 now", "intent": "TRANSFER_FEES"}
+{"text": "whats your SWIFT BIC code, thanks", "intent": "SWIFT_CODE"}
+{"text": "do you know the trfafic situation in Accra", "intent": "OUT_OF_SCOPE"}
+{"text": "urgently need to a mortgage to buy a house in Tema", "intent": "MORTGAGE"}
+{"text": "what's the rate to exchange cash", "intent": "CURRENCY_EXCHANGE"}
+{"text": "want to know the minimum investment amount now", "intent": "INVESTMENTS"}
+{"text": "send me your SWIFT BIC code today", "intent": "SWIFT_CODE"}
+{"text": "requesting what your travel cover plan includes, kindly help", "intent": "TRAVEL_INSURANCE"}
+{"text": "could you please open an account for my child, thanks", "intent": "NEW_ACCOUNT"}
+{"text": "requesting wire GHS 500 to my brother", "intent": "WIRE_TRANSFER"}
+{"text": "hoping to register a new account, kindly help", "intent": "NEW_ACCOUNT"}
+{"text": "i want to activate direct debit for school fees for me", "intent": "DIRECT_DEBIT"}
+{"text": "wnat to know your high interest savings account please", "intent": "SAVINGS_PRODUCTS"}
+{"text": "confirm apply for an overdraft facility, kindly help", "intent": "OVERDRAFT"}
+{"text": "i need to reorder my chequebook now", "intent": "CHEQUE_BOOK"}
+{"text": "do you know the best investment for returns asap", "intent": "INVESTMENTS"}
+{"text": "send me how much ZAR is in cedis pls", "intent": "CURRENCY_EXCHANGE"}
+{"text": "whats how to grow my savings through investment", "intent": "INVESTMENTS"}
+{"text": "could you please wire GHS 3500 to my brother for me", "intent": "WIRE_TRANSFER"}
+{"text": "send me the exchange rate for cedi to naira now", "intent": "CURRENCY_EXCHANGE"}
+{"text": "can you help with how to speak Twi", "intent": "OUT_OF_SCOPE"}
+{"text": "help me with how volcanoes form", "intent": "OUT_OF_SCOPE"}
+{"text": "can u appyl for a loan for me", "intent": "LOAN_APPLICATION"}
+{"text": "share the exchange rate for NGN asap", "intent": "CURRENCY_EXCHANGE"}
+{"text": "what's my IBAN number please please", "intent": "IBAN"}
+{"text": "can you tell me send a wire transfer abroad now", "intent": "WIRE_TRANSFER"}
+{"text": "i'd like to a savings account with no fees pls", "intent": "SAVINGS_PRODUCTS"}
+{"text": "requesting to open an account for my child asap", "intent": "NEW_ACCOUNT"}
+{"text": "please update my address to Kumasi asap", "intent": "ADDRESS_UPDATE"}
+{"text": "would like to change my mobile number now", "intent": "PHONE_UPDATE"}
+{"text": "what's send a wire transfer abroad this week", "intent": "WIRE_TRANSFER"}
+{"text": "can you tell me what your travel cover plan includes this week", "intent": "TRAVEL_INSURANCE"}
+{"text": "confirm my sort code and account number today", "intent": "SORT_CODE"}
+{"text": "can you the best savings account for interest, thanks", "intent": "SAVINGS_PRODUCTS"}
+{"text": "please stop my account", "intent": "ACCOUNT_CLOSURE"}
+{"text": "could you please raise my card limit to GHS 5000", "intent": "CREDIT_LIMIT"}
+{"text": "send me the fee for sending GHS 15000 today", "intent": "TRANSFER_FEES"}
+{"text": "want to know how much CFA is in cedis now", "intent": "CURRENCY_EXCHANGE"}
+{"text": "wat is a mortgage to buy a house in Tema today", "intent": "MORTGAGE"}
+{"text": "kindly open a business current account please", "intent": "NEW_ACCOUNT"}
+{"text": "want to your target savings plan pls", "intent": "SAVINGS_PRODUCTS"}
+{"text": "confirm how the susu savings scheme works now", "intent": "SAVINGS_PRODUCTS"}
+{"text": "want to know confirmation of my IBAN asap", "intent": "IBAN"}
+{"text": "trying to get a loan of GHS 25000 now", "intent": "LOAN_APPLICATION"}
+{"text": "give me the SWIFT code for receiving USD please", "intent": "SWIFT_CODE"}
+{"text": "give me the fee for sending GHS 25000 asap", "intent": "TRANSFER_FEES"}
+{"text": "can i get the SWIFT code for this branch pls", "intent": "SWIFT_CODE"}
+{"text": "give me get a loan of GHS 2000 for me", "intent": "LOAN_APPLICATION"}
+{"text": "please send wire GHS 2000 to my brother, thanks", "intent": "WIRE_TRANSFER"}
+{"text": "can you tell me the SWIFT code for wire instructions, thanks", "intent": "SWIFT_CODE"}
+{"text": "i want to travel insurance for a family trip, kindly help", "intent": "TRAVEL_INSURANCE"}
+{"text": "can u wire GHS 8000 to my brother please", "intent": "WIRE_TRANSFER"}
+{"text": "could you please set up a direct debit this week", "intent": "DIRECT_DEBIT"}
+{"text": "what's get a loan of GHS 500 now", "intent": "LOAN_APPLICATION"}
+{"text": "plz a savings plan for my kids education now", "intent": "SAVINGS_PRODUCTS"}
+{"text": "what is an IBAN for my savings account today", "intent": "IBAN"}
+{"text": "pls can you cover for a business trip to the UK, thank you", "intent": "TRAVEL_INSURANCE"}
+{"text": "send me a mortgage to buy a house in Tema please", "intent": "MORTGAGE"}
+{"text": "trying to change my address now", "intent": "ADDRESS_UPDATE"}
+{"text": "hoping to add a second phone number to my account asap", "intent": "PHONE_UPDATE"}
+{"text": "kindly provide how much USD is in cedis today", "intent": "CURRENCY_EXCHANGE"}
+{"text": "kindly increase my credit limit to 25000 ecdis now", "intent": "CREDIT_LIMIT"}
+{"text": "let me know the sort code on my account asap", "intent": "SORT_CODE"}
+{"text": "hoping to correct my address, thank you", "intent": "ADDRESS_UPDATE"}
+{"text": "confirm know my available overdraft limit now", "intent": "OVERDRAFT"}
+{"text": "confirm activate overdraft protection now", "intent": "OVERDRAFT"}
+{"text": "am trying to a fixde savings plan, thanks", "intent": "SAVINGS_PRODUCTS"}
+{"text": "would like to know my available overdraft limit", "intent": "OVERDRAFT"}
+{"text": "share the exchange rate for NGN today", "intent": "CURRENCY_EXCHANGE"}
+{"text": "can u open an account with no maintenance fee for me", "intent": "NEW_ACCOUNT"}
+{"text": "let me know wire GHS 8000 to my brother, thank you", "intent": "WIRE_TRANSFER"}
+{"text": "wat should I wear to a wedding", "intent": "OUT_OF_SCOPE"}
+{"text": "kindly help me order chequebook now", "intent": "CHEQUE_BOOK"}
+{"text": "help me close my account for good pls", "intent": "ACCOUNT_CLOSURE"}
+{"text": "can u a savings plan to buy a car please", "intent": "SAVINGS_PRODUCTS"}
+{"text": "can i get confirmation of my IBAN today", "intent": "IBAN"}
+{"text": "whats the cost of a same day transfer, thanks", "intent": "TRANSFER_FEES"}
+{"text": "plz order a 50 leaf cheque book please", "intent": "CHEQUE_BOOK"}
+{"text": "let me know the sort code for a UK transfer please", "intent": "SORT_CODE"}
+{"text": "what is the rate for cedi to pound please", "intent": "CURRENCY_EXCHANGE"}
+{"text": "update my address to Tamale please", "intent": "ADDRESS_UPDATE"}
+{"text": "trying to process my cheque book request, thank you", "intent": "CHEQUE_BOOK"}
+{"text": "kindly help me change my address on your system pls", "intent": "ADDRESS_UPDATE"}
+{"text": "send me the exchange rate for ZAR, thanks", "intent": "CURRENCY_EXCHANGE"}
+{"text": "can you tell me your mutual funds now", "intent": "INVESTMENTS"}
+{"text": "i want to register a new account now", "intent": "NEW_ACCOUNT"}
+{"text": "could you plz set up auto deduction for church tithe, thanks", "intent": "DIRECT_DEBIT"}
+{"text": "want to raise my card limit to GHS 25000", "intent": "CREDIT_LIMIT"}
+{"text": "what is the exchange rate for cedi to naira today", "intent": "CURRENCY_EXCHANGE"}
+{"text": "want to know the sort code for this branch, thanks", "intent": "SORT_CODE"}
+{"text": "could you please increase my credit limit to 3500 cedis this week", "intent": "CREDIT_LIMIT"}
+{"text": "requesting your investment packages, thanks", "intent": "INVESTMENTS"}
+{"text": "please send an overdraft of GHS 5000, thanks", "intent": "OVERDRAFT"}
+{"text": "can you help with how to fix my wifi router", "intent": "OUT_OF_SCOPE"}
+{"text": "i wish to update my contact details uregntly", "intent": "PHONE_UPDATE"}
+{"text": "could you please change the phone number linked to my account this week", "intent": "PHONE_UPDATE"}
+{"text": "i'd like to get a loan of GHS 3500 pls", "intent": "LOAN_APPLICATION"}
+{"text": "pls can you order chequebook pls", "intent": "CHEQUE_BOOK"}
+{"text": "hoping to travel insurance covering the US, thanks", "intent": "TRAVEL_INSURANCE"}
+{"text": "can u an overdrfat of GHS 15000 for me", "intent": "OVERDRAFT"}
+{"text": "i'd like to travel insurance for a family trip this week", "intent": "TRAVEL_INSURANCE"}
+{"text": "whats the cost of an international wire transfer please", "intent": "TRANSFER_FEES"}
+{"text": "trying to your target savings plan asap", "intent": "SAVINGS_PRODUCTS"}
+{"text": "what's an IBAN for my savings account asap", "intent": "IBAN"}
+{"text": "checking the sort code for the Tema branch now", "intent": "SORT_CODE"}
+{"text": "help me update my registered contact number now", "intent": "PHONE_UPDATE"}
+{"text": "need the fee for sending to a MTN number asap", "intent": "TRANSFER_FEES"}
+{"text": "do you know SWIFT and account details for a payment pls", "intent": "SWIFT_CODE"}
+{"text": "wat is my IBAN for an international transfer please", "intent": "IBAN"}
+{"text": "need your SWIFT BIC code asap", "intent": "SWIFT_CODE"}
+{"text": "how to grow my savings through investment", "intent": "INVESTMENTS"}
+{"text": "requesting to wire GHS 25000 to my rbother for me", "intent": "WIRE_TRANSFER"}
+{"text": "let me know a mortgage to buy a house in Accra now", "intent": "MORTGAGE"}
+{"text": "can you order a new cheque book asap", "intent": "CHEQUE_BOOK"}
+{"text": "am triyng to update my address to Kumasi urgently", "intent": "ADDRESS_UPDATE"}
+{"text": "requesting how to claim on my travel insurance pls", "intent": "TRAVEL_INSURANCE"}
+{"text": "update my residential address now", "intent": "ADDRESS_UPDATE"}
+{"text": "pls can you process my cheque book request urgently", "intent": "CHEQUE_BOOK"}
+{"text": "could you plz send a wire transfer abroad, thanks", "intent": "WIRE_TRANSFER"}
+{"text": "i wish to deactivate my direct debit mandate urgently", "intent": "DIRECT_DEBIT"}
+{"text": "confirm the fee for sending to a MTN number asap", "intent": "TRANSFER_FEES"}
+{"text": "can you how fixed deposits work now", "intent": "INVESTMENTS"}
+{"text": "could you please set up auto deduction for church tithe for me", "intent": "DIRECT_DEBIT"}
+{"text": "help me your inevstment packages pls", "intent": "INVESTMENTS"}
+{"text": "pls can you change my registered phone number this week", "intent": "PHONE_UPDATE"}
+{"text": "checking a mortgage to buy a house in Accra now", "intent": "MORTGAGE"}
+{"text": "kindly provide my sort code asap", "intent": "SORT_CODE"}
+{"text": "requesting your mutual funds now", "intent": "INVESTMENTS"}
+{"text": "can you tell me the sort code for the Cape Coast branch now", "intent": "SORT_CODE"}
+{"text": "help me cover for a business trip to the UK pls", "intent": "TRAVEL_INSURANCE"}
+{"text": "please activate overdraft protection asap", "intent": "OVERDRAFT"}
+{"text": "want to know the exchange rate for cedi to CFA today", "intent": "CURRENCY_EXCHANGE"}
+{"text": "wnat to collect my new cheque book please", "intent": "CHEQUE_BOOK"}
+{"text": "send me a childrens savings account asap", "intent": "SAVINGS_PRODUCTS"}
+{"text": "whats the meaning of life", "intent": "OUT_OF_SCOPE"}
+{"text": "i want to a mortgage to buy a house in Accra this week", "intent": "MORTGAGE"}
+{"text": "checking travel insurance for two weeks, kindly help", "intent": "TRAVEL_INSURANCE"}
+{"text": "give me the sort code for the Cape Coast branch today", "intent": "SORT_CODE"}
+{"text": "i need to apply for a personal loan for me", "intent": "LOAN_APPLICATION"}
+{"text": "get a replacemetn cheque book, thanks", "intent": "CHEQUE_BOOK"}
+{"text": "please open an account online this week", "intent": "NEW_ACCOUNT"}
+{"text": "please send the bank SWIFT code", "intent": "SWIFT_CODE"}
+{"text": "checking a retirement investment plan please", "intent": "INVESTMENTS"}
+{"text": "i need to process my cheque book request today", "intent": "CHEQUE_BOOK"}
+{"text": "can i get how much ZAR is in cedis pls", "intent": "CURRENCY_EXCHANGE"}
+{"text": "can you tell me your transfer fees now", "intent": "TRANSFER_FEES"}
+{"text": "need wire GHS 500 to my brother", "intent": "WIRE_TRANSFER"}
+{"text": "hoping to a mortgage to buy a house in Tema urgently", "intent": "MORTGAGE"}
+{"text": "kindly provide wire GHS 1000 to my brtoher urgently", "intent": "WIRE_TRANSFER"}
+{"text": "pls can you update address on file this week", "intent": "ADDRESS_UPDATE"}
+{"text": "i want to a mortgage to buy a house in Sunyani today", "intent": "MORTGAGE"}
+{"text": "share how fixed deposits work pls", "intent": "INVESTMENTS"}
+{"text": "would like to get a loan of GHS 500 please", "intent": "LOAN_APPLICATION"}
+{"text": "requesting to cancel autopay on my account urgently", "intent": "DIRECT_DEBIT"}
+{"text": "i need to update my home address urgently", "intent": "ADDRESS_UPDATE"}
+{"text": "what's the fee for sending GHS 20000, thanks", "intent": "TRANSFER_FEES"}
+{"text": "kindly provide the correct SWIFT code today", "intent": "SWIFT_CODE"}
+{"text": "need to update address on file today", "intent": "ADDRESS_UPDATE"}
+{"text": "can you tell me wire GHS 20000 to my brother urgently", "intent": "WIRE_TRANSFER"}
+{"text": "can you a mortggae to buy a house in Cape Coast pls", "intent": "MORTGAGE"}
+{"text": "give me an overdraft of GHS 1000", "intent": "OVERDRAFT"}
+{"text": "urgently need to get a loan of GHS 2000 please", "intent": "LOAN_APPLICATION"}
+{"text": "pls can you get a loan of GHS 15000 today", "intent": "LOAN_APPLICATION"}
+{"text": "i need to raise my card limit to GHS 8000, kindly help", "intent": "CREDIT_LIMIT"}
+{"text": "i want to raise my card limit to GHS 25000 today", "intent": "CREDIT_LIMIT"}
+{"text": "can u get a loan of GHS 20000, thank you", "intent": "LOAN_APPLICATION"}
+{"text": "explain how to lose weight fast to me", "intent": "OUT_OF_SCOPE"}
+{"text": "please send the branch sort code now", "intent": "SORT_CODE"}
+{"text": "am trying to add a second phone number to my account, thanks", "intent": "PHONE_UPDATE"}
+{"text": "please send the fee for sending GHS 25000 now", "intent": "TRANSFER_FEES"}
+{"text": "help me open a joint account", "intent": "NEW_ACCOUNT"}
+{"text": "kindly help me reorder my chequebook this week", "intent": "CHEQUE_BOOK"}
+{"text": "what's the sort code for this branch asap", "intent": "SORT_CODE"}
+{"text": "requesting to close my current account, thank you", "intent": "ACCOUNT_CLOSURE"}
+{"text": "can you become a customer here", "intent": "NEW_ACCOUNT"}
+{"text": "requesting my IBAN details now", "intent": "IBAN"}
+{"text": "pls can you add a new direct debit instruction please", "intent": "DIRECT_DEBIT"}
+{"text": "urgently need to open a savings account asap", "intent": "NEW_ACCOUNT"}
+{"text": "pls get a loan of GHS 20000 urgently", "intent": "LOAN_APPLICATION"}
+{"text": "help me update the mobile linked to mobile banking urgently", "intent": "PHONE_UPDATE"}
+{"text": "what is the SWIFT code for an internatioanl transfer", "intent": "SWIFT_CODE"}
+{"text": "urgently need to the best investment for returns, thanks", "intent": "INVESTMENTS"}
+{"text": "need to raise my card limit to GHS 25000 asap", "intent": "CREDIT_LIMIT"}
+{"text": "i'd like to change my house address, thanks", "intent": "ADDRESS_UPDATE"}
+{"text": "pls update my address to Cape Coast today", "intent": "ADDRESS_UPDATE"}
+{"text": "pls share the exchange rate for NGN, thanks", "intent": "CURRENCY_EXCHANGE"}
+{"text": "need the sort code attached to my account", "intent": "SORT_CODE"}
+{"text": "i want to update the number on my account", "intent": "PHONE_UPDATE"}
+{"text": "i want to remove my standing debit instruction, kindly help", "intent": "DIRECT_DEBIT"}
+{"text": "please cancel autopay on my account asap", "intent": "DIRECT_DEBIT"}
+{"text": "can i get wire GHS 2000 to my brother for me", "intent": "WIRE_TRANSFER"}
+{"text": "i'd like to your savings products asap", "intent": "SAVINGS_PRODUCTS"}
+{"text": "send me the SWIFT code for receiving USD pls", "intent": "SWIFT_CODE"}
+{"text": "would like to apply for a personal loan for me", "intent": "LOAN_APPLICATION"}
+{"text": "do you know the SWIFT code for wire instructions, thakns", "intent": "SWIFT_CODE"}
+{"text": "what's the fee for sending GHS 20000 asap", "intent": "TRANSFER_FEES"}
+{"text": "can i get the bank SWIFT code pls", "intent": "SWIFT_CODE"}
+{"text": "whats travel insurance for a trip abroad", "intent": "TRAVEL_INSURANCE"}
+{"text": "checking a fixed savings plan today", "intent": "SAVINGS_PRODUCTS"}
+{"text": "am trying to change my address on your system asap", "intent": "ADDRESS_UPDATE"}
+{"text": "what is the rate to buy euros, thansk", "intent": "CURRENCY_EXCHANGE"}
+{"text": "what's the cost of an international wire transfer asap", "intent": "TRANSFER_FEES"}
+{"text": "want to know the dollar rate today", "intent": "CURRENCY_EXCHANGE"}
+{"text": "am curious about the latest phone release", "intent": "OUT_OF_SCOPE"}
+{"text": "am trying to update my address to Kasoa", "intent": "ADDRESS_UPDATE"}
+{"text": "pls can you get another cheque book for me", "intent": "CHEQUE_BOOK"}
+{"text": "i wish to get a loan of GHS 25000 please", "intent": "LOAN_APPLICATION"}
+{"text": "order a 50 leaf cehque book now", "intent": "CHEQUE_BOOK"}
+{"text": "i need to remove my standing debit instruction", "intent": "DIRECT_DEBIT"}
+{"text": "help me with what to wear to a wedding", "intent": "OUT_OF_SCOPE"}
+{"text": "am curious about the best schools in Accra", "intent": "OUT_OF_SCOPE"}
+{"text": "change my registered phone number this week", "intent": "PHONE_UPDATE"}
+{"text": "i wish to set up a direct debit this week", "intent": "DIRECT_DEBIT"}
+{"text": "what is the SWIFT code for wire instructions asap", "intent": "SWIFT_CODE"}
+{"text": "requesting the sort code for a UK transfer pls", "intent": "SORT_CODE"}
+{"text": "could you please collect my new cheque book asap", "intent": "CHEQUE_BOOK"}
+{"text": "kindly update my address to Cape Coast, kindly help", "intent": "ADDRESS_UPDATE"}
+{"text": "urgently need to an overdraft of GHS 25000, thanks", "intent": "OVERDRAFT"}
+{"text": "want to apply for a personal loan, thanks", "intent": "LOAN_APPLICATION"}
+{"text": "can you send a wire transfer aborad", "intent": "WIRE_TRANSFER"}
+{"text": "kindly help me get an overdraft on my account please", "intent": "OVERDRAFT"}
+{"text": "let me know my IBAN number pls", "intent": "IBAN"}
+{"text": "i want to increase my credit card limit now", "intent": "CREDIT_LIMIT"}
+{"text": "give me confirmation of my IBAN asap", "intent": "IBAN"}
+{"text": "requesting the sort code attached to my account today", "intent": "SORT_CODE"}
+{"text": "help me update my contact details, thanks", "intent": "PHONE_UPDATE"}
+{"text": "can you tell me the sort code for the Sunyani branch plz", "intent": "SORT_CODE"}
+{"text": "requesting a retirement investment plan today", "intent": "INVESTMENTS"}
+{"text": "share wire GHS 25000 to my brother please", "intent": "WIRE_TRANSFER"}
+{"text": "pls share the sort code for the Tamale branch now", "intent": "SORT_CODE"}
+{"text": "do you know the fee schedule for wire transfers", "intent": "TRANSFER_FEES"}
+{"text": "can i get the exchange rate for NGN asap", "intent": "CURRENCY_EXCHANGE"}
+{"text": "requesting to set up a direct debit please", "intent": "DIRECT_DEBIT"}
+{"text": "i'd like to change the phone number linked to my account now", "intent": "PHONE_UPDATE"}
+{"text": "give me travel insurance for a trip abroad this week", "intent": "TRAVEL_INSURANCE"}
+{"text": "wat is a good series to binge", "intent": "OUT_OF_SCOPE"}
+{"text": "confirm wire GHS 500 to my brother asap", "intent": "WIRE_TRANSFER"}
+{"text": "please an overdraft of GHS 20000 for me", "intent": "OVERDRAFT"}
+{"text": "do you know remove the overdraft facility urgently", "intent": "OVERDRAFT"}
+{"text": "can i get cover for a business trip to the UK pls", "intent": "TRAVEL_INSURANCE"}
+{"text": "i want to how to grow my savings through investment now", "intent": "INVESTMENTS"}
+{"text": "can you help with how to learn swimming", "intent": "OUT_OF_SCOPE"}
+{"text": "kindly help me get a loan of GHS 500 pls", "intent": "LOAN_APPLICATION"}
+{"text": "pls raise my card limit to GHS 3500, kindly help", "intent": "CREDIT_LIMIT"}
+{"text": "need the sort code for the Tema branch please", "intent": "SORT_CODE"}
+{"text": "share the fee for esnding to a MTN number pls", "intent": "TRANSFER_FEES"}
+{"text": "hoping to increase my credit limit to 25000 cedis urgently", "intent": "CREDIT_LIMIT"}
+{"text": "requesting a savings account with no fees, thanks", "intent": "SAVINGS_PRODUCTS"}
+{"text": "can you your mortgage rates, thanks", "intent": "MORTGAGE"}
+{"text": "am trying to collect my new cheque book for me", "intent": "CHEQUE_BOOK"}
+{"text": "hoping to issue me a new chequebook pls", "intent": "CHEQUE_BOOK"}
+{"text": "requesting my IBAN number please pls", "intent": "IBAN"}
+{"text": "hoping to update my number for OTP alerts asap", "intent": "PHONE_UPDATE"}
+{"text": "need to how the susu savings scheme works", "intent": "SAVINGS_PRODUCTS"}
+{"text": "what is my IBAN number pls", "intent": "IBAN"}
+{"text": "do you know a goal based savings plan, htanks", "intent": "SAVINGS_PRODUCTS"}
+{"text": "wat is good investment plans for beginners asap", "intent": "INVESTMENTS"}
+{"text": "trying to increase my credit limit to 5000 cedis asap", "intent": "CREDIT_LIMIT"}
+{"text": "trying to get a loan of GHS 20000 pls", "intent": "LOAN_APPLICATION"}
+{"text": "kindly help me travel insurance covering the US this week", "intent": "TRAVEL_INSURANCE"}
+{"text": "could you please a mortgage to buy a house in Accra this week", "intent": "MORTGAGE"}
+{"text": "i need to get an overdraft on my account, thank you", "intent": "OVERDRAFT"}
+{"text": "what's how volcanoes form", "intent": "OUT_OF_SCOPE"}
+{"text": "pls register a new account now", "intent": "NEW_ACCOUNT"}
+{"text": "let me know the rate for cedi to pound, thanks", "intent": "CURRENCY_EXCHANGE"}
+{"text": "kindly order a 50 leaf cheque book pls", "intent": "CHEQUE_BOOK"}
+{"text": "want to your unit trust products today", "intent": "INVESTMENTS"}
+{"text": "share how to learn swimming with me", "intent": "OUT_OF_SCOPE"}
+{"text": "pls get a replacement cheque book pls", "intent": "CHEQUE_BOOK"}
+{"text": "let me know how to start investing, thanks", "intent": "INVESTMENTS"}
+{"text": "share confirmation of my IBAN", "intent": "IBAN"}
+{"text": "urgently need to how to claim on my travel insurance, thanks", "intent": "TRAVEL_INSURANCE"}
+{"text": "let me know good investment plans for beginners, thanks", "intent": "INVESTMENTS"}
+{"text": "wat is why I was charged extra on my transfer, thanks", "intent": "TRANSFER_FEES"}
+{"text": "i need to close my current account please", "intent": "ACCOUNT_CLOSURE"}
+{"text": "pls can you update my address to Tamale this week", "intent": "ADDRESS_UPDATE"}
+{"text": "tell me about a recipe for okro soup", "intent": "OUT_OF_SCOPE"}
+{"text": "want to get a loan of GHS 8000, thanks", "intent": "LOAN_APPLICATION"}
+{"text": "kindly get the acount opening form", "intent": "NEW_ACCOUNT"}
+{"text": "help me an overdraft facility today", "intent": "OVERDRAFT"}
+{"text": "can you help with a good book to read", "intent": "OUT_OF_SCOPE"}
+{"text": "would like to a goal based savings plan, thanks", "intent": "SAVINGS_PRODUCTS"}
+{"text": "give me apply for a loan today", "intent": "LOAN_APPLICATION"}
+{"text": "tell me about how to cook banku", "intent": "OUT_OF_SCOPE"}
+{"text": "need to update my residential address this week", "intent": "ADDRESS_UPDATE"}
+{"text": "send me an overdraft of GHS 2000", "intent": "OVERDRAFT"}
+{"text": "pls can you process my cheque book request toady", "intent": "CHEQUE_BOOK"}
+{"text": "need to your unit trust products today", "intent": "INVESTMENTS"}
+{"text": "help me close my account permanently now", "intent": "ACCOUNT_CLOSURE"}
+{"text": "checking how much GBP is in cedis now", "intent": "CURRENCY_EXCHANGE"}
+{"text": "do you know the exchange rate for CFA todya", "intent": "CURRENCY_EXCHANGE"}
+{"text": "please send an overdraft of GHS 25000 urgently", "intent": "OVERDRAFT"}
+{"text": "pls raise my card limit to GHS 10000 today", "intent": "CREDIT_LIMIT"}
+{"text": "pls can you update my address to Kasoa today", "intent": "ADDRESS_UPDATE"}
+{"text": "please apply for an overdraft facility asap", "intent": "OVERDRAFT"}
+{"text": "i'd like to get a cheque book issued asap", "intent": "CHEQUE_BOOK"}
+{"text": "need get a loan of GHS 20000 now", "intent": "LOAN_APPLICATION"}
+{"text": "kindly provide the buying rate for dollars pls", "intent": "CURRENCY_EXCHANGE"}
+{"text": "can i get the sort code attached to my account asap", "intent": "SORT_CODE"}
+{"text": "send me get an overdraft on my acount, thanks", "intent": "OVERDRAFT"}
+{"text": "please send a retirement investment plan now", "intent": "INVESTMENTS"}
+{"text": "i'd like to get another cheque book for me", "intent": "CHEQUE_BOOK"}
+{"text": "requesting to change my rgeistered phone number, thanks", "intent": "PHONE_UPDATE"}
+{"text": "kindly provide a childrens savings acount, thanks", "intent": "SAVINGS_PRODUCTS"}
+{"text": "kindly a mortgage to buy a house in Takroadi asap", "intent": "MORTGAGE"}
+{"text": "can you know my available overdraft limit asap", "intent": "OVERDRAFT"}
+{"text": "requesting to your investment packages pls", "intent": "INVESTMENTS"}
+{"text": "please send the charges for sending to Nigeria", "intent": "TRANSFER_FEES"}
+{"text": "kindly help me increase my credit limit to 8000 cedis, kindly help", "intent": "CREDIT_LIMIT"}
+{"text": "help me your mortgage rates for me", "intent": "MORTGAGE"}
+{"text": "pls can you raise my card limit to GHS 15000, thank you", "intent": "CREDIT_LIMIT"}
+{"text": "i want to activate direct debit for school fees now", "intent": "DIRECT_DEBIT"}
+{"text": "get a loan of GHS 25000 urgently", "intent": "LOAN_APPLICATION"}
+{"text": "what's how to cook banku", "intent": "OUT_OF_SCOPE"}
+{"text": "kindly provide apply for a personal loan plz", "intent": "LOAN_APPLICATION"}
+{"text": "wat is an IBAN for my savings account please", "intent": "IBAN"}
+{"text": "can you close down my acct, kindly help", "intent": "ACCOUNT_CLOSURE"}
+{"text": "checking my IBAN number today", "intent": "IBAN"}
+{"text": "would like to end my account pls", "intent": "ACCOUNT_CLOSURE"}
+{"text": "please close my account this week", "intent": "ACCOUNT_CLOSURE"}
+{"text": "kindly provide SWIFT and account details for a payment, thanks", "intent": "SWIFT_CODE"}
+{"text": "pls share the fee for sending GHS 3500 now", "intent": "TRANSFER_FEES"}
+{"text": "wat is an overdraft of GHS 10000, thanks", "intent": "OVERDRAFT"}
+{"text": "requesting to change the amount on my direct debit, thanks", "intent": "DIRECT_DEBIT"}
+{"text": "can u order a 50 leaf cheque book, thanks", "intent": "CHEQUE_BOOK"}
+{"text": "can u your unit trust products", "intent": "INVESTMENTS"}
+{"text": "kindly travel insurance for two weeks, thank you", "intent": "TRAVEL_INSURANCE"}
+{"text": "wat is your SWIFT code today", "intent": "SWIFT_CODE"}
+{"text": "would like to increase my credit limit to 5000 cedis, thanks", "intent": "CREDIT_LIMIT"}
+{"text": "can i get the SWIFT code for international wire pls", "intent": "SWIFT_CODE"}
+{"text": "i'd like to activate direct debit for school fees asap", "intent": "DIRECT_DEBIT"}
+{"text": "requesting to a savings plan to buy a car please", "intent": "SAVINGS_PRODUCTS"}
+{"text": "hoping to get a loan of GHS 20000 now", "intent": "LOAN_APPLICATION"}
+{"text": "can you tell me get a loan of GHS 2000", "intent": "LOAN_APPLICATION"}
+{"text": "let me know the fee for sending GHS 8000, thanks", "intent": "TRANSFER_FEES"}
+{"text": "could you please update my address to Cape Coast, thank you", "intent": "ADDRESS_UPDATE"}
+{"text": "i'd like to change the amount on my idrect debit today", "intent": "DIRECT_DEBIT"}
+{"text": "can you reorder my chequebook asap", "intent": "CHEQUE_BOOK"}
+{"text": "give me the SWIFT code for this branch pls", "intent": "SWIFT_CODE"}
+{"text": "kindly activate direct debit for school fees, kindly help", "intent": "DIRECT_DEBIT"}
+{"text": "kindly help me update the number on my account", "intent": "PHONE_UPDATE"}
+{"text": "hoping to a mortgage to buy a house in Kasoa urgently", "intent": "MORTGAGE"}
+{"text": "urgently need to terminate my account this week", "intent": "ACCOUNT_CLOSURE"}
+{"text": "i'd like to increase my credit limit to 25000 cedis for me", "intent": "CREDIT_LIMIT"}
+{"text": "can u a mortgage to buy a house in Tema for me", "intent": "MORTGAGE"}
+{"text": "increase my credit limit to 2000 cedis pls", "intent": "CREDIT_LIMIT"}
+{"text": "urgently need to wire GHS 5000 to my brother for me", "intent": "WIRE_TRANSFER"}
+{"text": "what's apply for a mortgage pls", "intent": "MORTGAGE"}
+{"text": "do you know a good podcast to listen to", "intent": "OUT_OF_SCOPE"}
+{"text": "hoping to activate direct debit for school fees for me", "intent": "DIRECT_DEBIT"}
+{"text": "kindly help me update my residential address asap", "intent": "ADDRESS_UPDATE"}
+{"text": "hoping to a childrens savings account now", "intent": "SAVINGS_PRODUCTS"}
+{"text": "i'd like to amend my address today", "intent": "ADDRESS_UPDATE"}
+{"text": "need the exchange rate for EUR asap", "intent": "CURRENCY_EXCHANGE"}
+{"text": "want to your high interest savings account asap", "intent": "SAVINGS_PRODUCTS"}
+{"text": "kindly provide a mortgage to buy a house in Cape Coast, thanks", "intent": "MORTGAGE"}
+{"text": "requesting the exchnage rate for USD now", "intent": "CURRENCY_EXCHANGE"}
+{"text": "i want to what your travel cover plan includes urgently", "intent": "TRAVEL_INSURANCE"}
+{"text": "kindly help me update the mobile linked to mobile banking, kindly help", "intent": "PHONE_UPDATE"}
+{"text": "wat is the exchange rate for NGN now", "intent": "CURRENCY_EXCHANGE"}
+{"text": "i wish to change my mobile number today", "intent": "PHONE_UPDATE"}
+{"text": "can you order chequebook this week", "intent": "CHEQUE_BOOK"}
+{"text": "wnat to know the SWIFT code for receiving USD pls", "intent": "SWIFT_CODE"}
+{"text": "pls get a cheque book delivered please", "intent": "CHEQUE_BOOK"}
+{"text": "what's your mutual funds pls", "intent": "INVESTMENTS"}
+{"text": "wat is the fee schedule for wire transfers asap", "intent": "TRANSFER_FEES"}
+{"text": "please set up automatic bill payment today", "intent": "DIRECT_DEBIT"}
+{"text": "i'd like to wire GHS 1000 to my brother for me", "intent": "WIRE_TRANSFER"}
+{"text": "can u shut down my account, kindly help", "intent": "ACCOUNT_CLOSURE"}
+{"text": "update the number on my account, kindly help", "intent": "PHONE_UPDATE"}
+{"text": "pls can you get a loan of GHS 500 urgently", "intent": "LOAN_APPLICATION"}
+{"text": "confirm the cost of a same day transfer pls", "intent": "TRANSFER_FEES"}
+{"text": "kindly close my acct now", "intent": "ACCOUNT_CLOSURE"}
+{"text": "pls swap my old number for a new one, kindly help", "intent": "PHONE_UPDATE"}
+{"text": "checking the cost of an international wire transfer today", "intent": "TRANSFER_FEES"}
+{"text": "want to change my registered phone number now", "intent": "PHONE_UPDATE"}
+{"text": "pls update my address to Tema this week", "intent": "ADDRESS_UPDATE"}
+{"text": "do you know a savings account with no fees", "intent": "SAVINGS_PRODUCTS"}
+{"text": "want to know confirmation of my IBAN", "intent": "IBAN"}
+{"text": "share my IBAN asap", "intent": "IBAN"}
+{"text": "what's the cost to transfer money now", "intent": "TRANSFER_FEES"}
+{"text": "need my IBAN for an international transfer today", "intent": "IBAN"}
+{"text": "help me increase my credit limit to 15000 cedis please", "intent": "CREDIT_LIMIT"}
+{"text": "send me travel insurance for two weeks now", "intent": "TRAVEL_INSURANCE"}
+{"text": "can you tell me the forex rate today, thanks", "intent": "CURRENCY_EXCHANGE"}
+{"text": "help me update my address to Cape Coast urgently", "intent": "ADDRESS_UPDATE"}
+{"text": "want to know a fixed savings plan now", "intent": "SAVINGS_PRODUCTS"}
+{"text": "kindly help me increase my overdraft limit, thank you", "intent": "OVERDRAFT"}
+{"text": "pls update my address to Tamale please", "intent": "ADDRESS_UPDATE"}
+{"text": "i want to raise my card limit to GHS 1000, thanks", "intent": "CREDIT_LIMIT"}
+{"text": "correct my phone number urgently", "intent": "PHONE_UPDATE"}
+{"text": "hoping to increase my credit limit to 15000 cedis pls", "intent": "CREDIT_LIMIT"}
+{"text": "i want to update my residence details, thank you", "intent": "ADDRESS_UPDATE"}
+{"text": "am trying to change the phone number linked to my account, kindly help", "intent": "PHONE_UPDATE"}
+{"text": "would like to your unit trust products now", "intent": "INVESTMENTS"}
+{"text": "want to a mortgage to buy a house in Cape Coast this week", "intent": "MORTGAGE"}
+{"text": "can you activate direct debit for school fees this week", "intent": "DIRECT_DEBIT"}
+{"text": "wat is the forex rate today now", "intent": "CURRENCY_EXCHANGE"}
+{"text": "what is a travel insurance quote this week", "intent": "TRAVEL_INSURANCE"}
+{"text": "kindly help me a travel insurance quote urgently", "intent": "TRAVEL_INSURANCE"}
+{"text": "what's travel insurance covering the US please", "intent": "TRAVEL_INSURANCE"}
+{"text": "help me apply for a personal loan, thank you", "intent": "LOAN_APPLICATION"}
+{"text": "please send why I was charged extra on my transfer asap", "intent": "TRANSFER_FEES"}
+{"text": "can i get wire GHS 2000 to my brother urgently", "intent": "WIRE_TRANSFER"}
+{"text": "share the SWIFT code for receiving USD today", "intent": "SWIFT_CODE"}
+{"text": "pls increase my credit limit to 25000 cedis urgently", "intent": "CREDIT_LIMIT"}
+{"text": "need to update my address to Sunyani, thanks", "intent": "ADDRESS_UPDATE"}
+{"text": "checking get a loan of GHS 20000 urgently", "intent": "LOAN_APPLICATION"}
+{"text": "share a travel insurance quote this week", "intent": "TRAVEL_INSURANCE"}
+{"text": "pls can you increase my credit limit to 10000 cedis urgently", "intent": "CREDIT_LIMIT"}
+{"text": "can i get get a loan of GHS 500 please", "intent": "LOAN_APPLICATION"}
+{"text": "need to process my cheque book request please", "intent": "CHEQUE_BOOK"}
+{"text": "checking wire GHS 10000 to my brother please", "intent": "WIRE_TRANSFER"}
+{"text": "want to know the charges for sending to Nigeria now", "intent": "TRANSFER_FEES"}
+{"text": "let me know confirmation of my IBAN now", "intent": "IBAN"}
+{"text": "please close my acct for me", "intent": "ACCOUNT_CLOSURE"}
+{"text": "let me know the SWIFT code for receiving USD asap", "intent": "SWIFT_CODE"}
+{"text": "what's my sort code today", "intent": "SORT_CODE"}
+{"text": "would like to close my savings account now", "intent": "ACCOUNT_CLOSURE"}
+{"text": "what is the sort code for the Accra branch, thanks", "intent": "SORT_CODE"}
+{"text": "pls can you a mortgage to buy a house in Kasoa, kindly help", "intent": "MORTGAGE"}
+{"text": "kindly provide the IBAN on my account today", "intent": "IBAN"}
+{"text": "give me your SWIFT BIC code", "intent": "SWIFT_CODE"}
+{"text": "could you please a mortgage to buy a house in Tema", "intent": "MORTGAGE"}
+{"text": "can i get the sort code for wire instructions now", "intent": "SORT_CODE"}
+{"text": "let me know the rate for cedi to pound pls", "intent": "CURRENCY_EXCHANGE"}
+{"text": "i'd like to open a new acount urgently", "intent": "NEW_ACCOUNT"}
+{"text": "can you udpate my address to Sunyani today", "intent": "ADDRESS_UPDATE"}
+{"text": "i wish to open a savings account please", "intent": "NEW_ACCOUNT"}
+{"text": "kindly update my residence details", "intent": "ADDRESS_UPDATE"}
+{"text": "kindly cover for a business trip to the UK asap", "intent": "TRAVEL_INSURANCE"}
+{"text": "urgently need to open a new account now", "intent": "NEW_ACCOUNT"}
+{"text": "requesting the current forex rate asap", "intent": "CURRENCY_EXCHANGE"}
+{"text": "want to know how the susu savings scheme works today", "intent": "SAVINGS_PRODUCTS"}
+{"text": "what's your SWIFT BIC code today", "intent": "SWIFT_CODE"}
+{"text": "kindly wire GHS 15000 to my brother, kindly help", "intent": "WIRE_TRANSFER"}
+{"text": "wat is how to learn to code", "intent": "OUT_OF_SCOPE"}
+{"text": "please send the fee for sending GHS 8000", "intent": "TRANSFER_FEES"}
+{"text": "can u increase my credit limit to 25000 cedis, thanks", "intent": "CREDIT_LIMIT"}
+{"text": "i want to change the amount on my direct debit asap", "intent": "DIRECT_DEBIT"}
+{"text": "kindly provide the sort code for the Snuyani branch today", "intent": "SORT_CODE"}
+{"text": "confirm the SWIFT code for wire instructions please", "intent": "SWIFT_CODE"}
+{"text": "what is the fee for sending GHS 25000 please", "intent": "TRANSFER_FEES"}
+{"text": "i need to update the mobile linked to mobile banking urgently", "intent": "PHONE_UPDATE"}
+{"text": "give me an overdraft facility today", "intent": "OVERDRAFT"}
+{"text": "do you know the exchange rate for USD, thanks", "intent": "CURRENCY_EXCHANGE"}
+{"text": "what's why I was charged extra on my transfer, thanks", "intent": "TRANSFER_FEES"}
+{"text": "hoping to process my cheque book request", "intent": "CHEQUE_BOOK"}
+{"text": "can you tell me my IBAN code asap", "intent": "IBAN"}
+{"text": "please order a corporate cheque book urgently", "intent": "CHEQUE_BOOK"}
+{"text": "do you know how to bake a cake", "intent": "OUT_OF_SCOPE"}
+{"text": "what's the minimum balance for your savings products, thanks", "intent": "SAVINGS_PRODUCTS"}
+{"text": "kindly help me get a direct debit mandaet form, thank you", "intent": "DIRECT_DEBIT"}
+{"text": "wat is an overdraft of GHS 1000 this week", "intent": "OVERDRAFT"}
+{"text": "share the SWIFT code for international wire today", "intent": "SWIFT_CODE"}
+{"text": "i want to get a loan of GHS 5000 for me", "intent": "LOAN_APPLICATION"}
+{"text": "i wish to a retirement investment plan asap", "intent": "INVESTMENTS"}
+{"text": "would like to a temporary overdraft asap", "intent": "OVERDRAFT"}
+{"text": "i'd like to set up a diretc debit", "intent": "DIRECT_DEBIT"}
+{"text": "what's the fee for sending GHS 3500 today", "intent": "TRANSFER_FEES"}
+{"text": "share the rate to buy euros", "intent": "CURRENCY_EXCHANGE"}
+{"text": "send me the SWIFT code for international wire pls", "intent": "SWIFT_CODE"}
+{"text": "urgently need to a mortgage to buy a house in Kumasi asap", "intent": "MORTGAGE"}
+{"text": "requesting to get a new hcequebook today", "intent": "CHEQUE_BOOK"}
+{"text": "hoping to a travel insurance quote", "intent": "TRAVEL_INSURANCE"}
+{"text": "what's the interest on your savings account today", "intent": "SAVINGS_PRODUCTS"}
+{"text": "could you please get a loan of GHS 10000 asap", "intent": "LOAN_APPLICATION"}
+{"text": "can you help with how to change a car tyre", "intent": "OUT_OF_SCOPE"}
+{"text": "need the fee for sending GHS 2000 plz", "intent": "TRANSFER_FEES"}
+{"text": "requesting to travel insurance for a schengen visa urgently", "intent": "TRAVEL_INSURANCE"}
+{"text": "plz shut down my account this week", "intent": "ACCOUNT_CLOSURE"}
+{"text": "pls can you increase my credit limit to 25000 cedis now", "intent": "CREDIT_LIMIT"}
+{"text": "i wish to remove the overdraft facility pls", "intent": "OVERDRAFT"}
+{"text": "need a savings account with no fees asap", "intent": "SAVINGS_PRODUCTS"}
+{"text": "i wish to close my current account urgently", "intent": "ACCOUNT_CLOSURE"}
+{"text": "i wish to order a corporate cheque book this week", "intent": "CHEQUE_BOOK"}
+{"text": "any idea about a recipe for okro soup", "intent": "OUT_OF_SCOPE"}
+{"text": "hoping to order a new cheque book now", "intent": "CHEQUE_BOOK"}
+{"text": "send me activate overdraft protection this week", "intent": "OVERDRAFT"}
+{"text": "want to know the fee for sending GHS 15000", "intent": "TRANSFER_FEES"}
+{"text": "please open a savings account urgently", "intent": "NEW_ACCOUNT"}
+{"text": "i'd like to raise my card limit to GHS 8000, thanks", "intent": "CREDIT_LIMIT"}
+{"text": "checking the sort code for the Tamale bracnh now", "intent": "SORT_CODE"}
+{"text": "what's the SWIFT code for an international transfer", "intent": "SWIFT_CODE"}
+{"text": "what is a mortgage to buy a house in Tema now", "intent": "MORTGAGE"}
+{"text": "could you please open a joint account asap", "intent": "NEW_ACCOUNT"}
+{"text": "requesting your SWIFT code now", "intent": "SWIFT_CODE"}
+{"text": "can i get how the susu savings scheme works today", "intent": "SAVINGS_PRODUCTS"}
+{"text": "i need to close my account for me", "intent": "ACCOUNT_CLOSURE"}
+{"text": "let me know investment advice today", "intent": "INVESTMENTS"}
+{"text": "confirm the exchange rate for EUR, thanks", "intent": "CURRENCY_EXCHANGE"}
+{"text": "can you tell me your mortgage rates for me", "intent": "MORTGAGE"}
+{"text": "i need to raise my card limit to GHS 1000 pls", "intent": "CREDIT_LIMIT"}
+{"text": "can i get the standard fee for outward transfers now", "intent": "TRANSFER_FEES"}
+{"text": "requesting an IBAN confirmation letter asap", "intent": "IBAN"}
+{"text": "need to cancel my direct debit, thanks", "intent": "DIRECT_DEBIT"}
+{"text": "please open a business current account now", "intent": "NEW_ACCOUNT"}
+{"text": "kindly help me open an account for my child, thank you", "intent": "NEW_ACCOUNT"}
+{"text": "can you tell me wire GHS 2000 to my brother pls", "intent": "WIRE_TRANSFER"}
+{"text": "i want to shut down my account", "intent": "ACCOUNT_CLOSURE"}
+{"text": "what's your mutual fnuds today", "intent": "INVESTMENTS"}
+{"text": "want to know the charges for mobile money transfers asap", "intent": "TRANSFER_FEES"}
+{"text": "can u deactivate my direct debit mandate, kindly help", "intent": "DIRECT_DEBIT"}
+{"text": "help me wire GHS 8000 to my brother urgently", "intent": "WIRE_TRANSFER"}
+{"text": "i need to a mortgage to buy a house in Kasoa urgently", "intent": "MORTGAGE"}
+{"text": "urgently need to increase my overdraft limit today", "intent": "OVERDRAFT"}
+{"text": "trying to how fixed deposits work pls", "intent": "INVESTMENTS"}
+{"text": "urgently need to get a cheque book issued for me", "intent": "CHEQUE_BOOK"}
+{"text": "whats the fee for sending GHS 10000, thanks", "intent": "TRANSFER_FEES"}
+{"text": "can you tell me how much EUR is in ceids now", "intent": "CURRENCY_EXCHANGE"}
+{"text": "can i get my sort code and account number asap", "intent": "SORT_CODE"}
+{"text": "please raise my card limit to GHS 8000 pls", "intent": "CREDIT_LIMIT"}
+{"text": "trying to end my account urgently", "intent": "ACCOUNT_CLOSURE"}
+{"text": "do you know travel insurance for a schengen visa asap", "intent": "TRAVEL_INSURANCE"}
+{"text": "what is the fee for senidng GHS 2000 now", "intent": "TRANSFER_FEES"}
