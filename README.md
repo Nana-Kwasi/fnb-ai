@@ -1,6 +1,14 @@
 # BankAI Platform
 
-White-label Fraud Detection + Customer Care API. Multi-tenant, API-first.
+Fraud detection and customer care for **First National Bank Ghana**. Single-bank, API-first.
+
+> **Single-bank build (branch `single-bank`).** This platform serves one bank. There is no
+> bank onboarding, no bank picker and no per-bank staff assignment. Every staff account works
+> for the bank, and every API key belongs to it. On startup the server checks that the database
+> holds exactly one bank: it creates one on an empty database (`BANK_NAME`, `BANK_COUNTRY_CODE`,
+> optional `BANK_TENANT_ID`) and refuses to start if there are more. The `tenant_id` columns
+> remain in the schema, all holding this bank's id. See `backend/app/bank.py`.
+> The multi-bank version lives on branch `mobile/expo-54`.
 
 ## Quick start
 

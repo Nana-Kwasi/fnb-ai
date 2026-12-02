@@ -6,12 +6,8 @@ import ModelRegistryGateNotice from "../components/ModelRegistryGateNotice";
 function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegistered, careModelRegistered, tenantRegLoading, onOpenModelRegistry }) {
   const [fraudKpi, setFraudKpi] = useState(null);
   const [careKpi, setCareKpi] = useState(null);
-  const [isoFraud, setIsoFraud] = useState(null);
-  const [isoCare, setIsoCare] = useState(null);
   const [ccFraud, setCcFraud] = useState(null);
   const [ccCare, setCcCare] = useState(null);
-  const [gateFraud, setGateFraud] = useState(null);
-  const [gateCare, setGateCare] = useState(null);
   const [guardrails, setGuardrails] = useState(null);
   const [shadowBusy, setShadowBusy] = useState(false);
   const [enforceBusy, setEnforceBusy] = useState(false);
@@ -28,28 +24,20 @@ function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegi
       if (fraudModelRegistered) {
         urls.push(
           ["fk", `${API_BASE}/api/v1/admin/monitoring/model-kpis?tenant_id=${tid}&model_type=fraud&days=30`],
-          ["if", `${API_BASE}/api/v1/admin/monitoring/isolation-readiness?tenant_id=${tid}&model_type=fraud`],
           ["cf", `${API_BASE}/api/v1/admin/monitoring/champion-challenger?tenant_id=${tid}&model_type=fraud&window_hours=24`],
-          ["gf", `${API_BASE}/api/v1/admin/monitoring/cutover-gate?tenant_id=${tid}&model_type=fraud`],
         );
       } else {
         setFraudKpi(null);
-        setIsoFraud(null);
         setCcFraud(null);
-        setGateFraud(null);
       }
       if (careModelRegistered) {
         urls.push(
           ["ck", `${API_BASE}/api/v1/admin/monitoring/model-kpis?tenant_id=${tid}&model_type=care&days=30`],
-          ["ic", `${API_BASE}/api/v1/admin/monitoring/isolation-readiness?tenant_id=${tid}&model_type=care`],
           ["cc", `${API_BASE}/api/v1/admin/monitoring/champion-challenger?tenant_id=${tid}&model_type=care&window_hours=24`],
-          ["gc", `${API_BASE}/api/v1/admin/monitoring/cutover-gate?tenant_id=${tid}&model_type=care`],
         );
       } else {
         setCareKpi(null);
-        setIsoCare(null);
         setCcCare(null);
-        setGateCare(null);
       }
       if (urls.length === 0) {
         setLoading(false);
@@ -60,15 +48,11 @@ function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegi
       const byKey = Object.fromEntries(urls.map(([k], i) => [k, responses[i]?.ok ? bodies[i] : null]));
       if (fraudModelRegistered) {
         setFraudKpi(byKey.fk ?? null);
-        setIsoFraud(byKey.if ?? null);
         setCcFraud(byKey.cf ?? null);
-        setGateFraud(byKey.gf ?? null);
       }
       if (careModelRegistered) {
         setCareKpi(byKey.ck ?? null);
-        setIsoCare(byKey.ic ?? null);
         setCcCare(byKey.cc ?? null);
-        setGateCare(byKey.gc ?? null);
       }
       const bad = responses.find((r) => !r.ok);
       if (bad) {
@@ -154,21 +138,6 @@ function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegi
           <div><span className="text-slate-500">p90 lat ms</span> <span className="text-slate-200">{k.p90_latency_ms != null ? k.p90_latency_ms.toFixed(0) : "—"}</span></div>
           <div><span className="text-slate-500">Shadow Δ</span> <span className="text-slate-200">{k.shadow_disagree_rate != null ? `${(k.shadow_disagree_rate * 100).toFixed(1)}%` : "—"}</span></div>
           <div><span className="text-slate-500">Avg conf</span> <span className="text-slate-200">{k.avg_confidence != null ? k.avg_confidence.toFixed(3) : "—"}</span></div>
-        </div>
-      </div>
-    );
-  }
-
-  function isoRow(label, row) {
-    if (!row) return null;
-    return (
-      <div className="rounded border border-slate-800 bg-slate-950/40 p-3 text-sm">
-        <p className="text-2xs text-slate-500 uppercase mb-2">{label} isolation</p>
-        <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-300">
-          <span>registry: {row.has_active_model ? <b className="text-emerald-600">yes</b> : <b className="text-red-600">no</b>}</span>
-          <span>mapper: {row.has_active_mapper ? <b className="text-emerald-600">yes</b> : <b className="text-red-600">no</b>}</span>
-          <span>strict cutover ready: {row.ready_for_strict_cutover ? <b className="text-emerald-600">yes</b> : <b className="text-amber-600">no</b>}</span>
-          <span className="text-slate-500 font-mono">{row.active_model_version || "—"}</span>
         </div>
       </div>
     );
@@ -358,7 +327,7 @@ function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegi
             {chip(g.allow_model_fallback)}
           </div>
           <div className="flex items-center justify-between gap-3">
-            <span className="text-slate-300">Challenger (comparison) scoring <span className="text-slate-500">(per-bank · runtime)</span></span>
+            <span className="text-slate-300">Challenger (comparison) scoring <span className="text-slate-500">(runtime)</span></span>
             <button
               type="button"
               onClick={() => toggleShadow(!shadowOn)}
@@ -376,19 +345,6 @@ function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegi
     );
   }
 
-  function gateRow(label, g) {
-    if (!g) return null;
-    return (
-      <div className="rounded border border-slate-800 bg-slate-950/40 p-3 text-sm">
-        <p className="text-2xs text-slate-500 uppercase mb-1">{label} cutover gate</p>
-        <span className={g.pass_gate ? "text-emerald-600" : "text-red-600"}>{g.pass_gate ? "PASS" : "BLOCKED"}</span>
-        {(g.blockers || []).length > 0 && (
-          <p className="text-amber-700/90 mt-1">{(g.blockers || []).join("; ")}</p>
-        )}
-      </div>
-    );
-  }
-
   if (!platformTenantId) {
     return (
       <div className="p-8 text-sm text-slate-500">Select a bank to view per-tenant observability.</div>
@@ -398,7 +354,7 @@ function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegi
   if (tenantRegLoading) {
     return (
       <div className="p-8 max-w-5xl space-y-4">
-        <p className="text-slate-500 text-2xs tracking-wider uppercase">Tenant observability</p>
+        <p className="text-slate-500 text-2xs tracking-wider uppercase">Model observability</p>
         <p className="text-sm text-slate-400">Checking model registration…</p>
       </div>
     );
@@ -407,10 +363,10 @@ function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegi
   if (!fraudModelRegistered && !careModelRegistered) {
     return (
       <div className="p-8 max-w-5xl space-y-4">
-        <p className="text-slate-500 text-2xs tracking-wider uppercase">Tenant observability</p>
+        <p className="text-slate-500 text-2xs tracking-wider uppercase">Model observability</p>
         <ModelRegistryGateNotice
           title="No models registered for this bank"
-          body="Observability KPIs and gates are tied to registered fraud and care models. Register the models you need in Model registry first; then refresh this page."
+          body="Observability KPIs are tied to registered fraud and care models. Register the models you need in Model registry first; then refresh this page."
           onOpenRegistry={onOpenModelRegistry}
         />
       </div>
@@ -421,9 +377,9 @@ function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegi
     <div className="p-8 max-w-5xl space-y-4">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <p className="text-slate-500 text-2xs tracking-wider uppercase">Tenant observability</p>
+          <p className="text-slate-500 text-2xs tracking-wider uppercase">Model observability</p>
           <p className="text-slate-400 text-sm">
-            KPIs, isolation readiness, champion/challenger, cutover gate — only for model types registered for this bank.
+            KPIs, champion/challenger and guardrails for the bank's registered models.
           </p>
         </div>
         <button
@@ -441,10 +397,6 @@ function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegi
         {careModelRegistered && kpiGrid("Care model KPIs", careKpi, "border-cyan-500/40")}
       </div>
       <div className="grid md:grid-cols-2 gap-3">
-        {fraudModelRegistered && isoRow("Fraud", isoFraud)}
-        {careModelRegistered && isoRow("Care", isoCare)}
-      </div>
-      <div className="grid md:grid-cols-2 gap-3">
         {fraudModelRegistered && ccRow("Fraud", ccFraud)}
         {careModelRegistered && ccRow("Care", ccCare)}
       </div>
@@ -453,10 +405,6 @@ function TenantObservabilityPanel({ adminFetch, platformTenantId, fraudModelRegi
         {careModelRegistered && vsPanel("Care", ccCare)}
       </div>
       {guardrailsPanel()}
-      <div className="grid md:grid-cols-2 gap-3">
-        {fraudModelRegistered && gateRow("Fraud", gateFraud)}
-        {careModelRegistered && gateRow("Care", gateCare)}
-      </div>
     </div>
   );
 }

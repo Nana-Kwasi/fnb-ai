@@ -13,8 +13,7 @@ import { useEffect, useRef, useState } from "react";
 // item is a courtesy, not a control.
 const NAV_ITEMS = [
   { id: "home", label: "Home" },
-  { id: "observability", label: "Tenant observability", cap: "models.view" },
-  { id: "onboard", label: "Onboard bank", cap: "admin.banks" },
+  { id: "observability", label: "Model observability", cap: "models.view" },
   { id: "care", label: "Customer care health", cap: "care.view" },
   { id: "escalations", label: "Agent inbox", cap: "care.work" },
   // A separate desk, not a filter on the one above: fraud analysts can freeze accounts and reverse
@@ -38,7 +37,7 @@ const NAV_ITEMS = [
 
   { id: "fraud-train", label: " Models training", cap: "models.manage" },
   { id: "model-registry", label: "Model registry", cap: "models.view" },
-  { id: "ops-cutover", label: "Ops / cutover", cap: "admin.ops" },
+  { id: "ops-cutover", label: "Operations", cap: "admin.ops" },
   { id: "fraud-ops", label: "Fraud ops", cap: "fraud.manage" },
   { id: "team", label: "Team / users", cap: "admin.users" },
   { id: "reports", label: "Reports", cap: "reports.view" },

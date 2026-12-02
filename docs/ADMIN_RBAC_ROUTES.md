@@ -20,6 +20,6 @@ Prefix: `/api/v1/admin`. Prefer **`Authorization: Bearer <JWT>`** from `POST /ap
 | **owner** | POST | `/rbac/tokens/rotate` |
 | **owner** | POST | `/rbac/tokens/revoke` |
 
-**Not in this table:** other `/api/v1/admin/*` routes (onboard, uploads, training trigger, fraud-train-status, etc.) may use different role guards — check `admin.py` for current handler-level enforcement.
+**Not in this table:** other `/api/v1/admin/*` routes (uploads, training trigger, fraud-train-status, etc.) may use different role guards — check `admin.py` for current handler-level enforcement.
 
 **Bootstrap:** `ADMIN_WRITE_TOKEN` in env behaves like an **owner** token (`token_id=bootstrap`) until revoked.

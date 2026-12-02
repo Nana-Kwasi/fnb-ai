@@ -5,7 +5,7 @@
  * and the brand teal and orange doing all the colour work.
  *
  * ── The brand hexes are an assumption, and this is the one place to correct them ──
- * Nothing in the platform stores a tenant's brand colours — `tenant_banks` carries a logo path
+ * Nothing in the platform stores the bank's brand colours — `tenant_banks` carries a logo path
  * and nothing else — so these are FNB's publicly used teal and orange. If the bank supplies an
  * exact brand sheet, change the four constants below and the whole app follows; no screen
  * hardcodes a colour.

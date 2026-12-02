@@ -20,7 +20,7 @@ When a customer tries to make a transaction, your system sends that transaction 
 Yes. The main fraud model (LightGBM) is trained on **past transactions that were labelled** as fraud or not fraud. Those labels come from your analysts or chargebacks (e.g. “this transaction was CONFIRMED_FRAUD” or “FALSE_POSITIVE”), stored in our system. When a retrain runs, we use that history to update the model so it gets better over time. So: more past data + clear labels → better future decisions.
 
 **Is training automatic or manual?**
-Both. Scheduled jobs exist, and you can run training on demand via upload-based admin workflows (`/api/v1/admin/training/upload`, `/api/v1/admin/training/fraud/global-pooled/trigger`).
+Both. Scheduled jobs exist, and you can run training on demand via upload-based admin workflows (`/api/v1/admin/training/upload`, then `/api/v1/admin/training/fraud/trigger`).
 
 ---
 
@@ -165,12 +165,12 @@ Base path: **/api/v1/admin**. Requires platform admin auth (JWT; legacy token op
 
 | Method | Path | Purpose |
 |--------|------|--------|
-| POST | /api/v1/admin/onboard | Create a new bank tenant. Body: `name`, `country_code`. Returns `bank_id` (UUID), `api_key` (show once). |
-| GET | /api/v1/admin/tenants | List all tenants. Returns `[{ id, name, country_code }]`. |
+| GET | /api/v1/admin/tenants | Returns First National Bank (the only bank): `[{ id, name, country_code }]`. There is no onboarding in this single-bank build. |
+| POST | /api/v1/admin/tenants/{tenant_id}/api-key | Issue (rotate) the bank's API key; shown once. |
 | GET | /api/v1/admin/tenants/{tenant_id}/fraud-policy | Get fraud policy for tenant: model_weight, iso_weight, rule_weight, network_weight, fraud_block_threshold, fraud_otp_threshold, shadow_mode. |
 | PATCH | /api/v1/admin/tenants/{tenant_id}/fraud-policy | Update fraud policy (any subset of the above). Body: same keys, optional. |
 | POST | /api/v1/admin/training/upload | Upload labelled training data. |
-| POST | /api/v1/admin/training/fraud/global-pooled/trigger | Trigger pooled fraud training from uploaded data. |
+| POST | /api/v1/admin/training/fraud/trigger | Train the bank's fraud model from an uploaded dataset. |
 | POST | /api/v1/admin/trigger-fraud-train | Legacy trigger endpoint (compatibility path). |
 | GET | /api/v1/admin/care/metrics | Customer care metrics (window_hours, total_replies, rule_hit_rate, suggestion_rate, escalation_rate, intent_counts, alerts). Query: `window_hours` (default 24). |
 
@@ -190,10 +190,9 @@ Base path: **/api/v1/admin**. Requires platform admin auth (JWT; legacy token op
 
 ### B.3 Admin UI usage (dashboard → Admin tab)
 
-- **Onboard**  
-  1. Fill Bank name and Country code.  
-  2. Click “Onboard bank”.  
-  3. Copy and store the returned API key (used as X-API-Key for that bank).  
+- **API key** (single bank — no onboarding)  
+  1. Rotate First National Bank's API key from the console (owner).  
+  2. Copy and store the key it shows once; the bank's systems send it as `X-API-Key`.  
 
 - **Care metrics**  
   1. Click “Load metrics”.  
@@ -209,7 +208,7 @@ Base path: **/api/v1/admin**. Requires platform admin auth (JWT; legacy token op
 
 ### B.4 Who uses what
 
-- **Onboarding**: ops when adding a new bank; API key is given to the bank for fraud (and care) APIs.  
+- **API key**: issued to First National Bank's systems for the fraud (and care) APIs.  
 - **Fraud policy**: ops or bank’s integration owner; controls how strict the model is (weights and thresholds) and whether to run in shadow_mode (no real alerts).  
 - **Training triggers**: prefer upload-based trigger endpoints; keep legacy trigger only for backward compatibility.
 - **Care metrics**: ops to monitor customer care health.  
@@ -220,4 +219,4 @@ Base path: **/api/v1/admin**. Requires platform admin auth (JWT; legacy token op
 
 **Fraud flow**: Request → tenant + customer + transaction → build_feature_vector (velocity, device, location, network, ring, fingerprint) → four scores (LGB, ISO, rule, network) → ensemble (weighted) → segment-adjusted thresholds → decision → persist scores/alerts/maps/fingerprint/audit → response.  
 
-**Admin**: Onboard (new bank + API key); list tenants; get/patch fraud policy per tenant; trigger fraud train; view care metrics. All of this is used from the Admin tab in the dashboard as described in B.2.
+**Admin**: issue the bank's API key; get/patch the bank's fraud policy; trigger fraud train; view care metrics. All of this is used from the Admin tab in the dashboard as described in B.2.

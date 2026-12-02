@@ -27,7 +27,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.legacy_admin import ADMIN_RBAC_JSON, admin_token_hash, load_admin_rbac, save_admin_rbac
 from app.auth.permissions import (
-    ADMIN_BANKS,
     CARE_MANAGE,
     CARE_VIEW,
     FRAUD_MANAGE,
@@ -97,13 +96,11 @@ from app.services.runtime_flags import get_tenant_flag, set_tenant_flag
 from app.services.mapper_validation import get_contract_schema, validate_and_dry_run, validate_mapper_shape
 from app.services.artifact_store import fetch_artifact_uri_to_local_path
 from app.tasks.model_challenger_evaluator import run_challenger_evaluator
-from app.tasks.model_cutover_executor import run_model_cutover_executor
 from app.tasks.model_guardrails import run_model_guardrails
 from app.tasks.model_kpi_snapshots import run_model_kpi_snapshot
-from app.tasks.warehouse_isolation_verify import run_warehouse_isolation_verification
 from app.services.model_kpis import compute_care_kpis, compute_fraud_kpis
 from app.services.production_hardening import collect_production_violations
-from app.services.training_governance import assert_global_pooled_uploads, assert_training_upload_allowed
+from app.services.training_governance import assert_training_upload_allowed
 from app.model_paths import packaged_fraud_models_dir
 from app.services.job_runs import run_tracked_job
 from app.services.report_jobs import run_tenant_export_job
@@ -233,16 +230,6 @@ def generate_api_key(env: str = "live") -> tuple[str, str, str]:
     key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
     key_prefix = raw_key[:8]
     return raw_key, key_hash, key_prefix
-
-
-class OnboardIn(BaseModel):
-    name: str
-    country_code: str
-
-
-class OnboardOut(BaseModel):
-    bank_id: str
-    api_key: str
 
 
 class ApiKeyRotateOut(BaseModel):
@@ -445,34 +432,9 @@ class TrainingTriggerOut(BaseModel):
     upload_id: str
 
 
-class GlobalPooledTrainingTriggerOut(BaseModel):
-    status: str
-    message: str
-    upload_ids: list[str]
-
-
-@router.post("/onboard", response_model=OnboardOut)
-async def onboard_bank(
-    payload: OnboardIn,
-    admin_ctx: AdminContext = Depends(require_capability(ADMIN_BANKS)),
-    db: AsyncSession = Depends(get_db),
-):
-    raw_key, key_hash, key_prefix = generate_api_key()
-    bank = TenantBank(
-        name=payload.name,
-        country_code=payload.country_code,
-        api_key_hash=key_hash,
-        api_key_prefix=key_prefix,
-    )
-    db.add(bank)
-    await db.flush()
-    await _audit_admin_change(
-        db,
-        "TENANT_ONBOARDED",
-        {"tenant_id": str(bank.id), "name": payload.name, "country_code": payload.country_code},
-        actor=admin_ctx.actor_id,
-    )
-    return OnboardOut(bank_id=str(bank.id), api_key=raw_key)
+# Single-bank build: there is no onboarding. The platform serves one bank, created at startup
+# on an empty database (see app/bank.py). Its API key is issued with
+# POST /admin/tenants/{tenant_id}/api-key.
 
 
 @router.get("/care/metrics", response_model=CareMetricsOut)
@@ -563,9 +525,12 @@ async def upload_training_file(
         raise HTTPException(status_code=400, detail="File must be UTF-8 text.") from exc
 
     content_sha256 = hashlib.sha256(raw).hexdigest()
-    tenant_uuid = uuid.UUID(tenant_id) if tenant_id else None
+    # Single-bank build: every training upload belongs to the bank. There is no "global" scope;
+    # a tenant_id sent by an older client is ignored.
+    from app.bank import bank_id as _bank_id
+
+    tenant_uuid = await _bank_id(db)
     if tenant_uuid:
-        await ensure_tenant_access(db, admin_ctx, tenant_uuid)
         if not await tenant_has_registered_model(db, tenant_id=tenant_uuid, model_type=model_type):
             raise HTTPException(
                 status_code=403,
@@ -629,14 +594,14 @@ async def upload_training_file(
         )
 
     dataset_version = f"{model_type}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{content_sha256[:10]}"
-    tenant_scope = str(tenant_uuid) if tenant_uuid else "global"
-    target_dir = TRAINING_UPLOADS_DIR / tenant_scope / model_type
+    target_dir = TRAINING_UPLOADS_DIR / str(tenant_uuid) / model_type
     target_dir.mkdir(parents=True, exist_ok=True)
     safe_name = (file.filename or "upload.csv").replace("/", "_")
     stored_path = target_dir / f"{dataset_version}__{safe_name}"
     stored_path.write_bytes(raw)
 
     upload = TrainingUpload(
+        tenant_id=tenant_uuid,
         model_type=model_type,
         filename=file.filename or "upload",
         content_type=file.content_type,
@@ -646,7 +611,7 @@ async def upload_training_file(
             "upload_sha256": content_sha256,
             "contract_version": contract_version,
             "tenant_id": str(tenant_uuid) if tenant_uuid else None,
-            "training_scope": "tenant" if tenant_uuid else "global",
+            "training_scope": "bank",
             "dataset_version": dataset_version,
             "storage_path": str(stored_path),
             "mapper_version": None,
@@ -1745,66 +1710,6 @@ async def trigger_training_from_upload(
     )
 
 
-@router.post("/training/{model_type}/global-pooled/trigger", response_model=GlobalPooledTrainingTriggerOut)
-async def trigger_global_pooled_training(
-    model_type: str,
-    upload_ids: str = Form(..., description="Comma-separated upload UUIDs (all global scope)"),
-    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
-    db: AsyncSession = Depends(get_db),
-):
-    if model_type not in {"fraud", "care"}:
-        raise HTTPException(status_code=400, detail="Invalid model_type.")
-    raw_ids = [x.strip() for x in str(upload_ids).split(",") if x.strip()]
-    if len(raw_ids) < 2:
-        raise HTTPException(status_code=400, detail="global_pooled requires at least two upload UUIDs.")
-    uuids: list[uuid.UUID] = []
-    for s in raw_ids:
-        try:
-            uuids.append(uuid.UUID(s))
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=f"Invalid UUID: {s}") from e
-    uploads: list[TrainingUpload] = []
-    for u in uuids:
-        row = (await db.execute(select(TrainingUpload).where(TrainingUpload.id == u))).scalar_one_or_none()
-        if not row:
-            raise HTTPException(status_code=404, detail=f"Upload not found: {u}")
-        uploads.append(row)
-    await assert_global_pooled_uploads(db, uploads=uploads, model_type=model_type)
-    for row in uploads:
-        if row.status == "TRAINING":
-            raise HTTPException(status_code=400, detail=f"Training already in progress for upload {row.id}.")
-    for row in uploads:
-        row.status = "TRAINING"
-    await db.flush()
-    merge_arg = ",".join(str(x) for x in uuids)
-    await _audit_admin_change(
-        db,
-        "TRAINING_TRIGGERED",
-        {"model_type": model_type, "upload_ids": [str(x) for x in uuids], "mode": "global_pooled"},
-        actor=admin_ctx.actor_id,
-    )
-    env = os.environ.copy()
-    subprocess.Popen(
-        [
-            sys.executable,
-            "scripts/train_from_uploaded_data.py",
-            "--model",
-            model_type,
-            "--merge-upload-ids",
-            merge_arg,
-        ],
-        env=env,
-        cwd=str(BACKEND_ROOT),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    return GlobalPooledTrainingTriggerOut(
-        status="started",
-        message=f"{model_type} global pooled training started ({len(uuids)} uploads).",
-        upload_ids=[str(x) for x in uuids],
-    )
-
-
 class TenantSummary(BaseModel):
     id: str
     name: str
@@ -2211,70 +2116,12 @@ class ChampionChallengerKpiOut(BaseModel):
     challenger_model_version: str | None = None
 
 
-class IsolationReadinessOut(BaseModel):
-    tenant_id: str
-    model_type: str
-    strict_mapper_enforcement: bool
-    allow_model_fallback: bool
-    has_active_model: bool
-    has_active_mapper: bool
-    active_model_version: str | None = None
-    active_mapper_version: str | None = None
-    active_artifact_uri: str | None = None
-    artifact_exists: bool | None = None
-    artifact_check: str = "unknown"
-    ready_for_strict_cutover: bool
-
-
 class PolicyProfileOut(BaseModel):
     profile: str
     environment: str
     enforce_production_hardening: bool
     violations: list[str] = Field(default_factory=list)
     ok: bool
-
-
-class CutoverGateOut(BaseModel):
-    tenant_id: str
-    model_type: str
-    pass_gate: bool
-    checked_at: str
-    blockers: list[str] = Field(default_factory=list)
-    warnings: list[str] = Field(default_factory=list)
-    fallback_trace_count_24h: int = 0
-    latest_labeled_count_30d: int = 0
-    latest_precision_30d: float | None = None
-    latest_snapshot_at: str | None = None
-    last_executed_at: str | None = None
-    last_executed_by: str | None = None
-
-
-class CutoverExecuteOut(BaseModel):
-    executed: bool
-    tenant_id: str
-    model_type: str
-    checked_at: str
-    message: str
-    blockers: list[str] = Field(default_factory=list)
-
-
-class CutoverAutoRunOut(BaseModel):
-    triggered: bool
-    enabled: bool
-    dry_run: bool
-    scanned: int
-    eligible: int
-    executed: int
-    model_types: list[str] = Field(default_factory=list)
-    require_no_prior_execution: bool = True
-
-
-class WarehouseIsolationVerifyOut(BaseModel):
-    triggered: bool
-    enabled: bool
-    passed: bool
-    errors: list[str] = Field(default_factory=list)
-    checked_tables: list[str] = Field(default_factory=list)
 
 
 class JobRunOut(BaseModel):
@@ -2330,27 +2177,6 @@ class TenantExportJobOut(BaseModel):
     error: str | None = None
 
 
-class BatchCutoverGateItemOut(BaseModel):
-    tenant_id: str
-    tenant_name: str
-    model_type: str
-    pass_gate: bool
-    blockers: list[str] = Field(default_factory=list)
-    warnings: list[str] = Field(default_factory=list)
-    fallback_trace_count_24h: int = 0
-    latest_labeled_count_30d: int = 0
-    latest_precision_30d: float | None = None
-    checked_at: str
-
-
-class BatchCutoverGateOut(BaseModel):
-    checked_at: str
-    scanned: int
-    pass_count: int
-    fail_count: int
-    items: list[BatchCutoverGateItemOut] = Field(default_factory=list)
-
-
 def _sign_payload(payload: str) -> str:
     key = (settings.secret_key or "dev-secret").encode("utf-8")
     return hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -2400,14 +2226,10 @@ class DeploymentReadinessOut(BaseModel):
     allow_model_fallback: bool
     alert_webhook_configured: bool
     paging_webhook_configured: bool
-    warehouse_verification_enabled: bool
-    warehouse_require_local_training_layout: bool
     read_replica_configured: bool
     analytics_warehouse_configured: bool
     s3_data_plane_configured: bool
     calibration_activation_requires_validation: bool
-    auto_cutover_enabled: bool
-    auto_cutover_dry_run: bool
 
 
 class CalibrationHoldoutOut(BaseModel):
@@ -2420,25 +2242,6 @@ class CalibrationHoldoutOut(BaseModel):
 
 class TraceHumanFeedbackIn(BaseModel):
     true_intent: str = Field(min_length=1, max_length=80)
-
-
-class FineTuneEligibilityOut(BaseModel):
-    tenant_id: str
-    model_type: str
-    min_rows_required: int
-    rows_available: int
-    quality_score: float | None = None
-    eligible: bool
-    reasons: list[str] = Field(default_factory=list)
-
-
-class FineTuneStartOut(BaseModel):
-    status: str
-    message: str
-    upload_id: str
-    tenant_id: str
-    model_type: str
-    model_registry_id: str
 
 
 def _model_registry_out(row: ModelRegistry) -> ModelRegistryOut:
@@ -2659,9 +2462,10 @@ async def create_model_registry_entry(
     admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
-    tenant_uuid = uuid.UUID(payload.tenant_id) if payload.tenant_id else None
-    if tenant_uuid:
-        await ensure_tenant_access(db, admin_ctx, tenant_uuid)
+    # Single-bank build: every model belongs to the bank; there are no shared "global" models.
+    from app.bank import bank_id as _bank_id
+
+    tenant_uuid = await _bank_id(db)
     artifact_uri = _validate_artifact_uri_or_raise(payload.artifact_uri)
     artifact_sha = _artifact_sha256(artifact_uri)
     lineage = {
@@ -3442,14 +3246,10 @@ async def deployment_readiness(
         allow_model_fallback=bool(settings.allow_model_fallback),
         alert_webhook_configured=bool(str(settings.alert_webhook_url or "").strip()),
         paging_webhook_configured=bool(str(settings.paging_webhook_url or "").strip()),
-        warehouse_verification_enabled=bool(settings.warehouse_isolation_verification_enabled),
-        warehouse_require_local_training_layout=bool(settings.warehouse_isolation_require_local_training_layout),
         read_replica_configured=bool(str(settings.read_replica_database_url or "").strip()),
         analytics_warehouse_configured=bool(str(settings.analytics_warehouse_url or "").strip()),
         s3_data_plane_configured=bool(str(settings.data_plane_s3_bucket or "").strip()),
         calibration_activation_requires_validation=bool(settings.calibration_activation_requires_validation),
-        auto_cutover_enabled=bool(settings.auto_cutover_enabled),
-        auto_cutover_dry_run=bool(settings.auto_cutover_dry_run),
     )
 
 
@@ -3684,48 +3484,6 @@ async def run_challenger_evaluator_now(
         promoted_count=int(result.get("promoted_count", 0)),
         window_hours=int(result.get("window_hours", 0)),
         min_compared=int(result.get("min_compared", 0)),
-    )
-
-
-@router.post("/monitoring/cutover-auto/run", response_model=CutoverAutoRunOut)
-async def run_cutover_auto_now(
-    force_execute: bool = Query(False),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"owner"})),
-):
-    result = await run_tracked_job(
-        job_name="cutover_auto_manual",
-        trigger_source="api_manual",
-        actor_id=admin_ctx.actor_id,
-        runner=lambda: run_model_cutover_executor(force_execute=bool(force_execute)),
-    )
-    return CutoverAutoRunOut(
-        triggered=True,
-        enabled=bool(result.get("enabled", False)),
-        dry_run=bool(result.get("dry_run", True)),
-        scanned=int(result.get("scanned", 0)),
-        eligible=int(result.get("eligible", 0)),
-        executed=int(result.get("executed", 0)),
-        model_types=[str(x) for x in (result.get("model_types") or [])],
-        require_no_prior_execution=bool(result.get("require_no_prior_execution", True)),
-    )
-
-
-@router.post("/monitoring/warehouse-isolation/verify", response_model=WarehouseIsolationVerifyOut)
-async def run_warehouse_isolation_verify_now(
-    admin_ctx: AdminContext = Depends(require_platform_roles({"owner"})),
-):
-    result = await run_tracked_job(
-        job_name="warehouse_isolation_verify_manual",
-        trigger_source="api_manual",
-        actor_id=admin_ctx.actor_id,
-        runner=run_warehouse_isolation_verification,
-    )
-    return WarehouseIsolationVerifyOut(
-        triggered=True,
-        enabled=bool(result.get("enabled", False)),
-        passed=bool(result.get("passed", True)),
-        errors=[str(x) for x in (result.get("errors") or [])],
-        checked_tables=[str(x) for x in (result.get("checked_tables") or [])],
     )
 
 
@@ -4263,64 +4021,6 @@ async def champion_challenger_kpis(
     )
 
 
-@router.get("/monitoring/isolation-readiness", response_model=IsolationReadinessOut)
-async def isolation_readiness(
-    tenant_id: uuid.UUID = Query(...),
-    model_type: str = Query("fraud", pattern="^(fraud|care)$"),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
-    db: AsyncSession = Depends(get_db),
-):
-    await ensure_tenant_access(db, _admin, tenant_id)
-    await _ensure_tenant_model_registered_or_403(db, tenant_id=tenant_id, model_type=model_type)
-    mapper = (
-        await db.execute(
-            select(TenantMapper).where(
-                TenantMapper.tenant_id == tenant_id,
-                TenantMapper.model_type == model_type,
-                TenantMapper.is_active.is_(True),
-            )
-        )
-    ).scalar_one_or_none()
-    model = (
-        await db.execute(
-            select(ModelRegistry).where(
-                ModelRegistry.model_type == model_type,
-                ModelRegistry.tenant_id == tenant_id,
-                ModelRegistry.status == "active",
-            )
-        )
-    ).scalar_one_or_none()
-    artifact_exists: bool | None = None
-    artifact_check = "unknown"
-    artifact_uri = (model.artifact_uri if model else None)
-    if artifact_uri:
-        uri = str(artifact_uri).strip()
-        if uri.startswith("s3://") or uri.startswith("gs://") or uri.startswith("http://") or uri.startswith("https://"):
-            artifact_check = "remote_uri_not_checked"
-        else:
-            p_raw = uri[7:] if uri.startswith("file://") else uri
-            p = Path(p_raw)
-            if not p.is_absolute():
-                p = (BACKEND_ROOT / p).resolve()
-            artifact_exists = p.exists()
-            artifact_check = "local_path_checked"
-    ready = bool(model and mapper and (artifact_exists is not False) and settings.strict_mapper_enforcement and (not settings.allow_model_fallback))
-    return IsolationReadinessOut(
-        tenant_id=str(tenant_id),
-        model_type=model_type,
-        strict_mapper_enforcement=bool(settings.strict_mapper_enforcement),
-        allow_model_fallback=bool(settings.allow_model_fallback),
-        has_active_model=bool(model),
-        has_active_mapper=bool(mapper),
-        active_model_version=(str(model.version) if model else None),
-        active_mapper_version=(str(mapper.mapper_version) if mapper else None),
-        active_artifact_uri=(str(artifact_uri) if artifact_uri else None),
-        artifact_exists=artifact_exists,
-        artifact_check=artifact_check,
-        ready_for_strict_cutover=ready,
-    )
-
-
 @router.get("/monitoring/policy-profile", response_model=PolicyProfileOut)
 async def monitoring_policy_profile(
     _admin: AdminContext = Depends(require_capability(FRAUD_VIEW)),
@@ -4332,251 +4032,6 @@ async def monitoring_policy_profile(
         enforce_production_hardening=bool(settings.enforce_production_hardening),
         violations=violations,
         ok=(len(violations) == 0),
-    )
-
-
-@router.get("/monitoring/cutover-gate", response_model=CutoverGateOut)
-async def cutover_gate(
-    tenant_id: uuid.UUID = Query(...),
-    model_type: str = Query("fraud", pattern="^(fraud|care)$"),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
-    db: AsyncSession = Depends(get_db),
-):
-    await ensure_tenant_access(db, _admin, tenant_id)
-    await _ensure_tenant_model_registered_or_403(db, tenant_id=tenant_id, model_type=model_type)
-    blockers: list[str] = []
-    warnings: list[str] = []
-
-    mapper = (
-        await db.execute(
-            select(TenantMapper).where(
-                TenantMapper.tenant_id == tenant_id,
-                TenantMapper.model_type == model_type,
-                TenantMapper.is_active.is_(True),
-            )
-        )
-    ).scalar_one_or_none()
-    model = (
-        await db.execute(
-            select(ModelRegistry).where(
-                ModelRegistry.model_type == model_type,
-                ModelRegistry.tenant_id == tenant_id,
-                ModelRegistry.status == "active",
-            )
-        )
-    ).scalar_one_or_none()
-    if not settings.strict_mapper_enforcement:
-        blockers.append("STRICT_MAPPER_ENFORCEMENT is disabled.")
-    if settings.allow_model_fallback:
-        blockers.append("ALLOW_MODEL_FALLBACK must be false for strict cutover.")
-    if not model:
-        blockers.append("No active tenant model in registry.")
-    if not mapper:
-        blockers.append("No active tenant mapper.")
-
-    if model:
-        lineage = {}
-        if isinstance(model.metadata_json, dict):
-            raw = model.metadata_json.get("lineage")
-            if isinstance(raw, dict):
-                lineage = raw
-        required = ("dataset_version", "contract_version", "mapper_version", "artifact_uri")
-        missing = [k for k in required if not lineage.get(k)]
-        if missing:
-            blockers.append(f"Model lineage missing required fields: {', '.join(missing)}")
-        if not lineage.get("artifact_sha256"):
-            warnings.append("artifact_sha256 missing (remote artifact or unstamped local artifact).")
-
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
-    trace_rows = (
-        await db.execute(
-            select(InferenceTrace.trace_json).where(
-                InferenceTrace.tenant_id == tenant_id,
-                InferenceTrace.model_type == model_type,
-                InferenceTrace.created_at >= cutoff,
-            )
-        )
-    ).all()
-    fallback_24h = 0
-    for (tjson,) in trace_rows:
-        src = ""
-        if isinstance(tjson, dict):
-            src = str(tjson.get("route_source") or "").lower()
-        if src == "fallback":
-            fallback_24h += 1
-    if fallback_24h > 0:
-        blockers.append(f"{fallback_24h} fallback-routed traces in last 24h.")
-
-    latest_snapshot = (
-        await db.execute(
-            select(ModelKpiSnapshot)
-            .where(
-                ModelKpiSnapshot.tenant_id == tenant_id,
-                ModelKpiSnapshot.model_type == model_type,
-                ModelKpiSnapshot.window_days == 30,
-            )
-            .order_by(ModelKpiSnapshot.created_at.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    labeled_count = int(latest_snapshot.labeled_count) if latest_snapshot else 0
-    latest_precision = (float(latest_snapshot.precision) if (latest_snapshot and latest_snapshot.precision is not None) else None)
-    latest_snapshot_at = latest_snapshot.created_at.isoformat() if (latest_snapshot and latest_snapshot.created_at) else None
-    if latest_snapshot is None:
-        blockers.append("No KPI snapshot found (run model KPI snapshot job).")
-    if labeled_count < int(settings.auto_promotion_min_labeled):
-        warnings.append(
-            f"Labeled sample count below recommended minimum ({labeled_count}/{int(settings.auto_promotion_min_labeled)})."
-        )
-
-    bank = (await db.execute(select(TenantBank).where(TenantBank.id == tenant_id))).scalar_one_or_none()
-    cutover_status = {}
-    if bank and isinstance(bank.tone_config, dict):
-        raw_status = bank.tone_config.get("cutover_status")
-        if isinstance(raw_status, dict):
-            cutover_status = raw_status
-    this_model_status = cutover_status.get(model_type) if isinstance(cutover_status.get(model_type), dict) else {}
-    last_executed_at = this_model_status.get("executed_at")
-    last_executed_by = this_model_status.get("executed_by")
-
-    return CutoverGateOut(
-        tenant_id=str(tenant_id),
-        model_type=model_type,
-        pass_gate=(len(blockers) == 0),
-        checked_at=datetime.now(timezone.utc).isoformat(),
-        blockers=blockers,
-        warnings=warnings,
-        fallback_trace_count_24h=fallback_24h,
-        latest_labeled_count_30d=labeled_count,
-        latest_precision_30d=latest_precision,
-        latest_snapshot_at=latest_snapshot_at,
-        last_executed_at=(str(last_executed_at) if last_executed_at else None),
-        last_executed_by=(str(last_executed_by) if last_executed_by else None),
-    )
-
-
-@router.get("/monitoring/cutover-gate/batch", response_model=BatchCutoverGateOut)
-async def cutover_gate_batch(
-    model_types: str = Query("fraud,care"),
-    include_passed: bool = Query(True),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
-    db: AsyncSession = Depends(get_db),
-):
-    mt = [m.strip().lower() for m in str(model_types or "").split(",") if m.strip()]
-    mt = [m for m in mt if m in {"fraud", "care"}] or ["fraud", "care"]
-    visible = await visible_tenant_ids_for_list(db, _admin)
-    _tenant_stmt = select(TenantBank).where(TenantBank.is_active.is_(True))
-    if visible is not None:
-        if not visible:
-            return []
-        _tenant_stmt = _tenant_stmt.where(TenantBank.id.in_(visible))
-    tenants = (await db.execute(_tenant_stmt)).scalars().all()
-    items: list[BatchCutoverGateItemOut] = []
-    pass_count = 0
-    fail_count = 0
-    for t in tenants:
-        for m in mt:
-            try:
-                g = await cutover_gate(tenant_id=t.id, model_type=m, _admin=_admin, db=db)
-            except HTTPException as exc:
-                # A bank without a registered model for this type shouldn't fail the whole
-                # batch — report it as its own not-ready row instead of erroring the screen.
-                fail_count += 1
-                detail = exc.detail if isinstance(exc.detail, str) else "No model registered for this tenant."
-                items.append(
-                    BatchCutoverGateItemOut(
-                        tenant_id=str(t.id),
-                        tenant_name=str(t.name or ""),
-                        model_type=m,
-                        pass_gate=False,
-                        blockers=[detail],
-                        warnings=[],
-                        fallback_trace_count_24h=0,
-                        latest_labeled_count_30d=0,
-                        latest_precision_30d=None,
-                        checked_at=datetime.now(timezone.utc).isoformat(),
-                    )
-                )
-                continue
-            if g.pass_gate:
-                pass_count += 1
-                if not include_passed:
-                    continue
-            else:
-                fail_count += 1
-            items.append(
-                BatchCutoverGateItemOut(
-                    tenant_id=str(t.id),
-                    tenant_name=str(t.name or ""),
-                    model_type=m,
-                    pass_gate=bool(g.pass_gate),
-                    blockers=list(g.blockers or []),
-                    warnings=list(g.warnings or []),
-                    fallback_trace_count_24h=int(g.fallback_trace_count_24h or 0),
-                    latest_labeled_count_30d=int(g.latest_labeled_count_30d or 0),
-                    latest_precision_30d=(float(g.latest_precision_30d) if g.latest_precision_30d is not None else None),
-                    checked_at=str(g.checked_at),
-                )
-            )
-    return BatchCutoverGateOut(
-        checked_at=datetime.now(timezone.utc).isoformat(),
-        scanned=len(tenants) * len(mt),
-        pass_count=pass_count,
-        fail_count=fail_count,
-        items=items,
-    )
-
-
-@router.post("/monitoring/cutover-execute", response_model=CutoverExecuteOut)
-async def cutover_execute(
-    tenant_id: uuid.UUID = Query(...),
-    model_type: str = Query("fraud", pattern="^(fraud|care)$"),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"owner"})),
-    db: AsyncSession = Depends(get_db),
-):
-    gate = await cutover_gate(tenant_id=tenant_id, model_type=model_type, _admin=admin_ctx, db=db)
-    if not gate.pass_gate:
-        return CutoverExecuteOut(
-            executed=False,
-            tenant_id=str(tenant_id),
-            model_type=model_type,
-            checked_at=datetime.now(timezone.utc).isoformat(),
-            message="Cutover blocked by gate.",
-            blockers=list(gate.blockers or []),
-        )
-    bank = (await db.execute(select(TenantBank).where(TenantBank.id == tenant_id))).scalar_one_or_none()
-    if not bank:
-        raise HTTPException(status_code=404, detail="Tenant not found")
-    cfg = dict(bank.tone_config or {})
-    cut = dict(cfg.get("cutover_status") or {})
-    cut[model_type] = {
-        "executed_at": datetime.now(timezone.utc).isoformat(),
-        "executed_by": admin_ctx.actor_id,
-        "strict_mapper_enforcement": bool(settings.strict_mapper_enforcement),
-        "allow_model_fallback": bool(settings.allow_model_fallback),
-    }
-    cfg["cutover_status"] = cut
-    bank.tone_config = cfg
-    await db.flush()
-    await _audit_admin_change(
-        db,
-        "TENANT_CUTOVER_EXECUTED",
-        {
-            "tenant_id": str(tenant_id),
-            "model_type": model_type,
-            "executed_by": admin_ctx.actor_id,
-            "strict_mapper_enforcement": bool(settings.strict_mapper_enforcement),
-            "allow_model_fallback": bool(settings.allow_model_fallback),
-        },
-        actor=admin_ctx.actor_id,
-    )
-    return CutoverExecuteOut(
-        executed=True,
-        tenant_id=str(tenant_id),
-        model_type=model_type,
-        checked_at=datetime.now(timezone.utc).isoformat(),
-        message="Cutover executed and recorded.",
-        blockers=[],
     )
 
 
@@ -4610,199 +4065,6 @@ async def list_admin_audit_events(
         if len(out) >= limit:
             break
     return out
-
-
-@router.get("/training/{model_type}/tenant-eligibility", response_model=FineTuneEligibilityOut)
-async def tenant_finetune_eligibility(
-    model_type: str,
-    tenant_id: uuid.UUID = Query(...),
-    min_rows_required: int = Query(500, ge=100, le=100000),
-    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
-    db: AsyncSession = Depends(get_db),
-):
-    if model_type not in {"fraud", "care"}:
-        raise HTTPException(status_code=400, detail="Invalid model_type.")
-    await ensure_tenant_access(db, _admin, tenant_id)
-
-    uploads = (
-        await db.execute(
-            select(TrainingUpload)
-            .where(TrainingUpload.model_type == model_type)
-            .order_by(TrainingUpload.created_at.desc())
-            .limit(200)
-        )
-    ).scalars().all()
-    rows_available = 0
-    quality_score = None
-    for u in uploads:
-        meta = u.meta if isinstance(u.meta, dict) else {}
-        if str(meta.get("tenant_id")) == str(tenant_id):
-            rows_available += int(u.row_count or 0)
-            sm = meta.get("eval_summary") if isinstance(meta.get("eval_summary"), dict) else None
-            if sm and quality_score is None:
-                try:
-                    quality_score = float(sm.get("accuracy")) if sm.get("accuracy") is not None else None
-                except Exception:
-                    quality_score = None
-
-    reasons: list[str] = []
-    if rows_available < min_rows_required:
-        reasons.append("insufficient_labeled_volume")
-    if quality_score is not None and quality_score < 0.65:
-        reasons.append("quality_below_threshold")
-    eligible = len(reasons) == 0
-    return FineTuneEligibilityOut(
-        tenant_id=str(tenant_id),
-        model_type=model_type,
-        min_rows_required=min_rows_required,
-        rows_available=rows_available,
-        quality_score=quality_score,
-        eligible=eligible,
-        reasons=reasons,
-    )
-
-
-@router.post("/training/{model_type}/tenant-finetune/start", response_model=FineTuneStartOut)
-async def start_tenant_finetune(
-    model_type: str,
-    tenant_id: uuid.UUID = Form(...),
-    upload_id: str = Form(...),
-    candidate_version: str = Form(...),
-    artifact_uri: str = Form(...),
-    auto_activate: bool = Form(False),
-    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
-    db: AsyncSession = Depends(get_db),
-):
-    if model_type not in {"fraud", "care"}:
-        raise HTTPException(status_code=400, detail="Invalid model_type.")
-    await ensure_tenant_access(db, admin_ctx, tenant_id)
-    if not await tenant_has_registered_model(db, tenant_id=tenant_id, model_type=model_type):
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                f"Register a {model_type} model for this tenant in Model registry "
-                "before starting tenant fine-tune."
-            ),
-        )
-    uid = uuid.UUID(upload_id)
-    upload = (await db.execute(select(TrainingUpload).where(TrainingUpload.id == uid))).scalar_one_or_none()
-    if not upload:
-        raise HTTPException(status_code=404, detail="Upload not found.")
-    if upload.model_type != model_type:
-        raise HTTPException(status_code=400, detail="Upload model_type mismatch.")
-    meta = upload.meta if isinstance(upload.meta, dict) else {}
-    if str(meta.get("tenant_id")) != str(tenant_id):
-        raise HTTPException(status_code=400, detail="Upload tenant mismatch.")
-    dataset_version = meta.get("dataset_version")
-    contract_version = meta.get("contract_version")
-    if not dataset_version or not contract_version:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "code": "lineage_missing",
-                "errors": ["Upload meta must include dataset_version and contract_version before model publish."],
-            },
-        )
-
-    elig = await tenant_finetune_eligibility(
-        model_type=model_type,
-        tenant_id=tenant_id,
-        min_rows_required=500,
-        _admin=admin_ctx,
-        db=db,
-    )
-    if not elig.eligible:
-        raise HTTPException(status_code=400, detail={"code": "tenant_not_eligible", "reasons": elig.reasons})
-
-    await assert_training_upload_allowed(db, upload=upload, model_type=model_type)
-
-    if upload.status == "TRAINING":
-        raise HTTPException(status_code=400, detail="Training already in progress for this upload.")
-    upload.status = "TRAINING"
-    await db.flush()
-
-    env = os.environ.copy()
-    subprocess.Popen(
-        [
-            sys.executable,
-            "scripts/train_from_uploaded_data.py",
-            "--model",
-            model_type,
-            "--upload-id",
-            str(uid),
-        ],
-        env=env,
-        cwd=str(BACKEND_ROOT),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-    if auto_activate:
-        prior = (
-            await db.execute(
-                select(ModelRegistry).where(
-                    ModelRegistry.model_type == model_type,
-                    ModelRegistry.tenant_id == tenant_id,
-                    ModelRegistry.status == "active",
-                )
-            )
-        ).scalars().all()
-        for p in prior:
-            p.status = "shadow"
-
-    artifact_uri_clean = _validate_artifact_uri_or_raise(artifact_uri)
-    artifact_sha = _artifact_sha256(artifact_uri_clean)
-    row = ModelRegistry(
-        model_type=model_type,
-        tenant_id=tenant_id,
-        version=candidate_version.strip(),
-        artifact_uri=artifact_uri_clean,
-        feature_contract_version=str(contract_version or "v1"),
-        mapper_version="mapper-v0",
-        status="active" if auto_activate else "shadow",
-        metadata_json={
-            "source": "tenant_finetune",
-            "upload_id": str(uid),
-            "dataset_version": dataset_version,
-            "tenant_id": str(tenant_id),
-            "eligibility": elig.model_dump(),
-            "lineage": {
-                "upload_id": str(uid),
-                "dataset_version": dataset_version,
-                "contract_version": str(contract_version),
-                "mapper_version": "mapper-v0",
-                "artifact_sha256": artifact_sha,
-                "artifact_uri": artifact_uri_clean,
-                "training_storage_path": meta.get("storage_path"),
-                "training_data_sha256": meta.get("content_sha256"),
-            },
-        },
-        activated_at=(datetime.now(timezone.utc) if auto_activate else None),
-    )
-    db.add(row)
-    await db.flush()
-    await _audit_admin_change(
-        db,
-        "TENANT_FINETUNE_STARTED",
-        {
-            "tenant_id": str(tenant_id),
-            "model_type": model_type,
-            "upload_id": str(uid),
-            "candidate_version": candidate_version.strip(),
-            "artifact_uri": artifact_uri.strip(),
-            "auto_activate": bool(auto_activate),
-            "model_registry_id": str(row.id),
-        },
-        actor=admin_ctx.actor_id,
-    )
-    return FineTuneStartOut(
-        status="started",
-        message=f"Tenant {model_type} fine-tune started from uploaded dataset.",
-        upload_id=str(uid),
-        tenant_id=str(tenant_id),
-        model_type=model_type,
-        model_registry_id=str(row.id),
-    )
 
 
 @router.get("/training/fraud/model-lifecycle", response_model=FraudModelLifecycleOut)

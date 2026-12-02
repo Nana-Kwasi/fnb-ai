@@ -92,13 +92,16 @@ async def resolve_tenant(
         # allowlist. Checked only on the API-key path: console users sign in separately.
         if bank is not None and not _ip_allowed(bank, client_ip(request)):
             raise HTTPException(403, "API key used from a network not on this bank's allowlist")
-    elif authorization and authorization.lower().startswith("bearer ") and x_tenant_id:
+    elif authorization and authorization.lower().startswith("bearer "):
+        # Console staff. Single-bank build: the bank is implied; X-Tenant-ID is optional and,
+        # when sent, must be this bank.
+        from app.bank import bank_id as _bank_id
+
         try:
             claims = jwt.decode(authorization.split(" ", 1)[1].strip(), settings.secret_key, algorithms=["HS256"])
             if claims.get("typ") != "platform":
                 raise HTTPException(401, "Invalid token type")
             uid = uuid.UUID(str(claims.get("sub")))
-            tenant_id = uuid.UUID(str(x_tenant_id))
         except (JWTError, ValueError, TypeError) as exc:
             raise HTTPException(401, "Invalid auth context") from exc
         user = (
@@ -106,22 +109,26 @@ async def resolve_tenant(
         ).scalar_one_or_none()
         if not user:
             raise HTTPException(401, "User inactive or missing")
+        cutoff = getattr(user, "sessions_valid_after", None)
+        iat = claims.get("iat")
+        if cutoff is not None:
+            from datetime import timezone as _tz
+
+            cutoff_ts = (cutoff if cutoff.tzinfo else cutoff.replace(tzinfo=_tz.utc)).timestamp()
+            if not isinstance(iat, (int, float)) or iat < int(cutoff_ts):
+                raise HTTPException(401, "Session has been revoked; sign in again.")
+        the_id = await _bank_id(db)
+        if x_tenant_id:
+            try:
+                if uuid.UUID(str(x_tenant_id)) != the_id:
+                    raise HTTPException(403, "Unknown bank")
+            except ValueError as exc:
+                raise HTTPException(403, "Unknown bank") from exc
         bank = (
-            await db.execute(select(TenantBank).where(TenantBank.id == tenant_id, TenantBank.is_active == True))
+            await db.execute(select(TenantBank).where(TenantBank.id == the_id, TenantBank.is_active == True))
         ).scalar_one_or_none()
         if not bank:
-            raise HTTPException(403, "Invalid or inactive tenant")
-        if str(user.role).lower() != "owner":
-            allowed = (
-                await db.execute(
-                    select(PlatformUserTenant).where(
-                        PlatformUserTenant.user_id == uid,
-                        PlatformUserTenant.tenant_id == tenant_id,
-                    )
-                )
-            ).scalar_one_or_none()
-            if not allowed:
-                raise HTTPException(403, "No access to this tenant")
+            raise HTTPException(403, "The bank is inactive")
     else:
         raise HTTPException(401, "Missing X-API-Key header")
 

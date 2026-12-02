@@ -38,6 +38,11 @@ if _ENV_FILE.exists():
 
 class Settings(BaseSettings):
     app_name: str = "BankAI Platform"
+    # Single-bank build: the one bank this platform serves (see app/bank.py). The name and country
+    # are used only to create it on an empty database; BANK_TENANT_ID optionally pins its id.
+    bank_name: str = "First National Bank Ghana"
+    bank_country_code: str = "GH"
+    bank_tenant_id: str = ""
     release_version: str = "1.0.5"
     debug: bool = False
     # Set to "production" in deployed environments; used with enforce_production_hardening.
@@ -235,20 +240,11 @@ class Settings(BaseSettings):
     auto_promotion_candidate_min_age_hours: int = 6
     auto_promotion_min_labeled: int = 100
     auto_promotion_min_precision_delta: float = -0.01
-    auto_cutover_enabled: bool = False
-    # Production: run dry_run=true until batch gate burn-down is green, then false.
-    auto_cutover_dry_run: bool = True
-    auto_cutover_require_no_prior_execution: bool = True
-    auto_cutover_model_types: str = "fraud,care"
     # Optional. Expo accepts unauthenticated pushes for most projects; a token is only
     # needed once a project enables enhanced security. Absent means "send without one".
     expo_access_token: str = ""
     alert_webhook_url: str = ""
     alert_webhook_timeout_seconds: int = 5
-    warehouse_isolation_verification_enabled: bool = False
-    # When True, missing/bad local training_uploads layout fails the isolation check (stricter data-plane).
-    warehouse_isolation_require_local_training_layout: bool = False
-    warehouse_isolation_required_tables: str = "fraud_scores,fraud_alerts,fraud_outcomes,inference_trace,model_registry,tenant_mappers,model_kpi_snapshots,training_uploads"
     read_replica_database_url: str = ""
     read_replica_table_schema: str = "public"
     artifact_allowed_schemes: str = "file,s3"
@@ -277,9 +273,6 @@ class Settings(BaseSettings):
     calibration_activation_min_auc: float | None = None
     model_kpi_snapshot_max_stale_hours: int = 12
     paging_webhook_url: str = ""
-    # Phase 3: periodic job logs eligible tenants (audit + optional alert); does not train automatically.
-    auto_tenant_finetune_scout_enabled: bool = False
-    auto_tenant_finetune_scout_min_rows: int = 800
     # Web service startup controls (Render port-scan safety).
     # Set RUN_SCHEDULER_JOBS=false on web instances if scheduler startup delays port binding.
     run_scheduler_jobs: bool = True

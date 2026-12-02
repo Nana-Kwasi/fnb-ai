@@ -27,13 +27,10 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
   const [finetuneRuns, setFinetuneRuns] = useState([]);
   const [championChallengerKpi, setChampionChallengerKpi] = useState(null);
   const [championChallengerKpi72h, setChampionChallengerKpi72h] = useState(null);
-  const [isolationReadiness, setIsolationReadiness] = useState(null);
-  const [cutoverGate, setCutoverGate] = useState(null);
   const [jobRuns, setJobRuns] = useState([]);
   const [jobRunNameFilter, setJobRunNameFilter] = useState("");
   const [jobRunStatusFilter, setJobRunStatusFilter] = useState("all");
   const [jobRunLimit, setJobRunLimit] = useState("30");
-  const [cutoverRunning, setCutoverRunning] = useState(false);
   const [guardrailRunning, setGuardrailRunning] = useState(false);
   const [evaluatorRunning, setEvaluatorRunning] = useState(false);
   const [challengerPolicy, setChallengerPolicy] = useState(null);
@@ -45,15 +42,11 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
     cooldown_hours: "",
     candidate_min_age_hours: "",
   });
-  const [eligibility, setEligibility] = useState(null);
-  const [finetuneForm, setFinetuneForm] = useState({
-    upload_id: "",
-    candidate_version: "",
-    artifact_uri: "",
-    auto_activate: false,
-  });
   const [traceRouteFilter, setTraceRouteFilter] = useState(
-    () => localStorage.getItem("bankai_trace_route_filter") || "all",
+    () => {
+      const v = localStorage.getItem("bankai_trace_route_filter") || "all";
+      return v === "global" ? "all" : v;
+    },
   );
   const [traceTimeWindow, setTraceTimeWindow] = useState(null);
   const [prefsNotice, setPrefsNotice] = useState(false);
@@ -89,11 +82,10 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
     (acc, t) => {
       const src = String(t?.trace_json?.route_source || "").toLowerCase();
       if (src === "tenant") acc.tenant += 1;
-      else if (src === "global") acc.global += 1;
       else if (src === "fallback") acc.fallback += 1;
       return acc;
     },
-    { tenant: 0, global: 0, fallback: 0 },
+    { tenant: 0, fallback: 0 },
   );
   const filteredTraces = traces.filter((t) => {
     if (traceRouteFilter === "all") return true;
@@ -216,15 +208,15 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
         adminFetch(`${API_BASE}/api/v1/admin/inference-trace?${qTrace}`),
         adminFetch(`${API_BASE}/api/v1/admin/calibration?${qCal}`),
         adminFetch(`${API_BASE}/api/v1/admin/audit/events?${qRollback}`),
-        adminFetch(`${API_BASE}/api/v1/admin/training/${modelType}/tenant-eligibility?tenant_id=${encodeURIComponent(platformTenantId)}&min_rows_required=500`),
+        Promise.resolve(null),
         adminFetch(`${API_BASE}/api/v1/admin/training/uploads?${qRuns}`),
         adminFetch(`${API_BASE}/api/v1/admin/monitoring/champion-challenger?tenant_id=${encodeURIComponent(platformTenantId)}&model_type=${encodeURIComponent(modelType)}&window_hours=24`),
         adminFetch(`${API_BASE}/api/v1/admin/audit/events?${qPromotion}`),
         adminFetch(`${API_BASE}/api/v1/admin/monitoring/challenger-policy?tenant_id=${encodeURIComponent(platformTenantId)}`),
         adminFetch(`${API_BASE}/api/v1/admin/monitoring/champion-challenger?tenant_id=${encodeURIComponent(platformTenantId)}&model_type=${encodeURIComponent(modelType)}&window_hours=72`),
         adminFetch(`${API_BASE}/api/v1/admin/monitoring/model-kpis?tenant_id=${encodeURIComponent(platformTenantId)}&model_type=${encodeURIComponent(modelType)}&days=30`),
-        adminFetch(`${API_BASE}/api/v1/admin/monitoring/isolation-readiness?tenant_id=${encodeURIComponent(platformTenantId)}&model_type=${encodeURIComponent(modelType)}`),
-        adminFetch(`${API_BASE}/api/v1/admin/monitoring/cutover-gate?tenant_id=${encodeURIComponent(platformTenantId)}&model_type=${encodeURIComponent(modelType)}`),
+        Promise.resolve(null),
+        Promise.resolve(null),
         adminFetch(
           `${API_BASE}/api/v1/admin/monitoring/job-runs?${new URLSearchParams({
             limit: String(Math.max(1, Number(jobRunLimit) || 30)),
@@ -239,19 +231,19 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
         r3.json().catch(() => []),
         r4.json().catch(() => []),
         r5.json().catch(() => []),
-        r6.json().catch(() => ({})),
+        Promise.resolve(null),
         r7.json().catch(() => []),
         r8.json().catch(() => ({})),
         r9.json().catch(() => []),
         r10.json().catch(() => ({})),
         r11.json().catch(() => ({})),
         r12.json().catch(() => ({})),
-        r13.json().catch(() => ({})),
-        r14.json().catch(() => ({})),
+        Promise.resolve(null),
+        Promise.resolve(null),
         r15.json().catch(() => []),
       ]);
       if (!r1.ok) throw new Error(toErr(d1, "Failed to load model registry"));
-      if (!r2.ok) throw new Error(toErr(d2, "Failed to load tenant mappers"));
+      if (!r2.ok) throw new Error(toErr(d2, "Failed to load data mappers"));
       if (!r3.ok) throw new Error(toErr(d3, "Failed to load inference traces"));
       if (!r4.ok) throw new Error(toErr(d4, "Failed to load calibrations"));
       setEntries(Array.isArray(d1) ? d1 : []);
@@ -259,15 +251,12 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
       setTraces(Array.isArray(d3) ? d3 : []);
       setCalibrations(Array.isArray(d4) ? d4 : []);
       setRollbackEvents(Array.isArray(d5) ? d5 : []);
-      setEligibility(r6 && typeof d6 === "object" ? d6 : null);
       setFinetuneRuns(Array.isArray(d7) ? d7 : []);
       setChampionChallengerKpi(r8.ok && d8 && typeof d8 === "object" ? d8 : null);
       setPromotionEvents(Array.isArray(d9) ? d9 : []);
       setChallengerPolicy(r10.ok && d10 && typeof d10 === "object" ? d10 : null);
       setChampionChallengerKpi72h(r11.ok && d11 && typeof d11 === "object" ? d11 : null);
       setModelKpis(r12.ok && d12 && typeof d12 === "object" ? d12 : null);
-      setIsolationReadiness(r13.ok && d13 && typeof d13 === "object" ? d13 : null);
-      setCutoverGate(r14.ok && d14 && typeof d14 === "object" ? d14 : null);
       setJobRuns(Array.isArray(d15) ? d15 : []);
     } catch (e) {
       setError(e.message || "Failed to load");
@@ -276,15 +265,12 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
       setCalibrations([]);
       setTraces([]);
       setRollbackEvents([]);
-      setEligibility(null);
       setFinetuneRuns([]);
       setChampionChallengerKpi(null);
       setPromotionEvents([]);
       setChallengerPolicy(null);
       setChampionChallengerKpi72h(null);
       setModelKpis(null);
-      setIsolationReadiness(null);
-      setCutoverGate(null);
       setJobRuns([]);
     } finally {
       setLoading(false);
@@ -576,26 +562,6 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
     }
   }
 
-  async function runCutoverExecute() {
-    if (!platformTenantId) return;
-    setCutoverRunning(true);
-    setError(null);
-    try {
-      const r = await adminFetch(
-        `${API_BASE}/api/v1/admin/monitoring/cutover-execute?tenant_id=${encodeURIComponent(platformTenantId)}&model_type=${encodeURIComponent(modelType)}`,
-        { method: "POST" },
-      );
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(toErr(d, "Failed to execute cutover"));
-      if (!d.executed) throw new Error((d.blockers || []).join(" | ") || "Cutover blocked by gate");
-      await loadAll();
-    } catch (e) {
-      setError(e.message || "Failed to execute cutover");
-    } finally {
-      setCutoverRunning(false);
-    }
-  }
-
   async function copyText(value) {
     const text = String(value || "").trim();
     if (!text) return;
@@ -702,42 +668,6 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
   const sparkColor =
     latestDisagreeRate >= 0.25 ? "#f43f5e" : latestDisagreeRate >= 0.12 ? "#f59e0b" : "#22d3ee";
 
-  async function startTenantFineTune(e) {
-    e.preventDefault();
-    if (!platformTenantId) return;
-    setError(null);
-    try {
-      const fd = new FormData();
-      fd.append("tenant_id", platformTenantId);
-      fd.append("upload_id", finetuneForm.upload_id.trim());
-      fd.append("candidate_version", finetuneForm.candidate_version.trim());
-      fd.append("artifact_uri", finetuneForm.artifact_uri.trim());
-      fd.append("auto_activate", finetuneForm.auto_activate ? "true" : "false");
-      const r = await adminFetch(`${API_BASE}/api/v1/admin/training/${modelType}/tenant-finetune/start`, {
-        method: "POST",
-        body: fd,
-      });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(toErr(d, "Failed to start tenant fine-tune"));
-      await loadAll();
-    } catch (e2) {
-      setError(e2.message || "Failed to start tenant fine-tune");
-    }
-  }
-
-  function useLatestTrainedUpload() {
-    const latest = (finetuneRuns || []).find((r) => r.status === "TRAINED");
-    if (!latest?.id) {
-      setError("No TRAINED upload found for this tenant/model yet.");
-      return;
-    }
-    setFinetuneForm((f) => ({
-      ...f,
-      upload_id: latest.id,
-      candidate_version: f.candidate_version || `${modelType}-tenant-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}`,
-    }));
-  }
-
   return (
     <div className="space-y-6">
       <p className="text-slate-400 text-2xs tracking-wider uppercase">Model registry & mapper routing</p>
@@ -748,7 +678,7 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
       )}
       {platformTenantId && !activeMapper && (
         <div className="rounded-lg border border-rose-500/50 bg-rose-500/10 p-3 text-xs text-rose-700">
-          No active {modelType} mapper for this tenant. If strict mapper enforcement is enabled, scoring will be rejected.
+          No active {modelType} data mapper for the bank. If strict mapper enforcement is enabled, scoring will be rejected.
         </div>
       )}
       {platformTenantId && (
@@ -811,20 +741,7 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
                   : "border-slate-700 bg-slate-900 text-slate-400"
             }`}
           >
-            tenant: {routeCounts.tenant}
-          </button>
-          <button
-            type="button"
-            onClick={() => setTraceRouteFilter("global")}
-            className={`px-2 py-1 rounded border text-xs ${
-              traceRouteFilter === "global"
-                ? "ring-1 ring-amber-400/60 border-amber-500/80 bg-amber-500/10 text-amber-700"
-                : routeCounts.global > 0
-                  ? "border-amber-500/50 bg-amber-500/10 text-amber-700"
-                  : "border-slate-700 bg-slate-900 text-slate-400"
-            }`}
-          >
-            global: {routeCounts.global}
+            bank model: {routeCounts.tenant}
           </button>
           <button
             type="button"
@@ -837,7 +754,7 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
                   : "border-slate-700 bg-slate-900 text-slate-400"
             }`}
           >
-            fallback: {routeCounts.fallback}
+            starter model: {routeCounts.fallback}
           </button>
           <button
             type="button"
@@ -872,7 +789,7 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
           />
           <p className="text-xs text-slate-500">
             Fraud: directory containing lgb_fraud.txt (and optional isolation_forest.joblib). Care: path to care_intent_model.joblib.
-            Defaults pre-filled for local bundles; change for per-tenant S3 or another path.
+            Defaults pre-filled for local bundles; change for S3 or another path.
           </p>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
             <input
@@ -994,11 +911,6 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
         <form onSubmit={createCalibration} className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
           <p className="text-xs text-slate-400 uppercase tracking-wider">Calibration & guardrails</p>
-          {eligibility && (
-            <div className={`rounded border p-2 text-xs ${eligibility.eligible ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700" : "border-amber-500/50 bg-amber-500/10 text-amber-700"}`}>
-              Fine-tune eligibility ({modelType}): {eligibility.eligible ? "eligible" : "not eligible"} · rows {eligibility.rows_available}/{eligibility.min_rows_required}
-            </div>
-          )}
           <input
             required
             value={calibrationForm.model_version}
@@ -1047,8 +959,8 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
             <input value={policyForm.max_disagree_rate} onChange={(e) => setPolicyForm((f) => ({ ...f, max_disagree_rate: e.target.value }))} placeholder="max disagree" className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs" />
             <input value={policyForm.cooldown_hours} onChange={(e) => setPolicyForm((f) => ({ ...f, cooldown_hours: e.target.value }))} placeholder="cooldown hours" className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs" />
             <input value={policyForm.candidate_min_age_hours} onChange={(e) => setPolicyForm((f) => ({ ...f, candidate_min_age_hours: e.target.value }))} placeholder="candidate min-age hours" className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs" />
-            <button type="button" onClick={(e) => saveChallengerPolicy(e)} className="px-3 py-1.5 rounded border border-cyan-500/50 text-cyan-700 text-xs uppercase">Save tenant override</button>
-            <button type="button" onClick={resetChallengerPolicy} className="px-3 py-1.5 rounded border border-slate-600 text-slate-300 text-xs uppercase">Reset to global</button>
+            <button type="button" onClick={(e) => saveChallengerPolicy(e)} className="px-3 py-1.5 rounded border border-cyan-500/50 text-cyan-700 text-xs uppercase">Save policy</button>
+            <button type="button" onClick={resetChallengerPolicy} className="px-3 py-1.5 rounded border border-slate-600 text-slate-300 text-xs uppercase">Reset to defaults</button>
           </div>
         </form>
 
@@ -1080,53 +992,8 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
         </div>
       </div>
 
-      <form onSubmit={startTenantFineTune} className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
-        <p className="text-xs text-slate-400 uppercase tracking-wider">Phase 3 tenant fine-tune start</p>
-        <button
-          type="button"
-          onClick={useLatestTrainedUpload}
-          className="px-3 py-1.5 rounded border border-slate-700 text-slate-200 text-xs uppercase"
-        >
-          Use latest trained upload
-        </button>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-          <input
-            required
-            value={finetuneForm.upload_id}
-            onChange={(e) => setFinetuneForm((f) => ({ ...f, upload_id: e.target.value }))}
-            placeholder="tenant upload_id"
-            className="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-          />
-          <input
-            required
-            value={finetuneForm.candidate_version}
-            onChange={(e) => setFinetuneForm((f) => ({ ...f, candidate_version: e.target.value }))}
-            placeholder={`${modelType}-tenant-vX`}
-            className="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-          />
-          <input
-            required
-            value={finetuneForm.artifact_uri}
-            onChange={(e) => setFinetuneForm((f) => ({ ...f, artifact_uri: e.target.value }))}
-            placeholder="artifact_uri (s3://... or file://...)"
-            className="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-          />
-        </div>
-        <label className="flex items-center gap-2 text-xs text-slate-300">
-          <input
-            type="checkbox"
-            checked={finetuneForm.auto_activate}
-            onChange={(e) => setFinetuneForm((f) => ({ ...f, auto_activate: e.target.checked }))}
-          />
-          Auto-activate candidate immediately
-        </label>
-        <button type="submit" className="px-4 py-2 rounded bg-fuchsia-500/90 text-white text-xs font-semibold uppercase tracking-wider">
-          Start tenant fine-tune
-        </button>
-      </form>
-
       <div className="rounded-xl border border-slate-800 bg-slate-900/50 overflow-x-auto">
-        <div className="px-4 py-3 border-b border-slate-800 text-xs text-slate-400 uppercase tracking-wider">Fine-tune runs ({modelType})</div>
+        <div className="px-4 py-3 border-b border-slate-800 text-xs text-slate-400 uppercase tracking-wider">Training runs ({modelType})</div>
         <table className="w-full text-left text-sm">
           <thead>
             <tr className="border-b border-slate-800 text-slate-500 uppercase tracking-wider">
@@ -1138,7 +1005,7 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
             </tr>
           </thead>
           <tbody>
-            {finetuneRuns.length === 0 && <tr><td colSpan={5} className="p-4 text-slate-500">No fine-tune runs yet.</td></tr>}
+            {finetuneRuns.length === 0 && <tr><td colSpan={5} className="p-4 text-slate-500">No training runs yet.</td></tr>}
             {finetuneRuns.map((r) => (
               <tr key={r.id} className="border-b border-slate-800/70">
                 <td className="p-3 text-slate-200">{r.id}</td>
@@ -1311,76 +1178,6 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
         )}
       </div>
 
-      {isolationReadiness && (
-        <div className={`rounded-xl border p-4 ${isolationReadiness.ready_for_strict_cutover ? "border-emerald-500/50 bg-emerald-500/10" : "border-amber-500/50 bg-amber-500/10"}`}>
-          <p className="text-xs uppercase tracking-wider text-slate-300">Isolation readiness</p>
-          <p className={`text-sm mt-1 ${isolationReadiness.ready_for_strict_cutover ? "text-emerald-700" : "text-amber-700"}`}>
-            {isolationReadiness.ready_for_strict_cutover ? "Ready for strict cutover" : "Not ready for strict cutover"}
-          </p>
-          <div className="mt-2 grid grid-cols-1 md:grid-cols-3 gap-2 text-xs text-slate-300">
-            <div>strict mapper: <span className="font-semibold">{String(isolationReadiness.strict_mapper_enforcement)}</span></div>
-            <div>model fallback: <span className="font-semibold">{String(isolationReadiness.allow_model_fallback)}</span></div>
-            <div>active model/mapper: <span className="font-semibold">{String(isolationReadiness.has_active_model)}/{String(isolationReadiness.has_active_mapper)}</span></div>
-            <div>artifact check: <span className="font-semibold">{isolationReadiness.artifact_check}</span></div>
-            <div>artifact exists: <span className="font-semibold">{isolationReadiness.artifact_exists == null ? "unknown" : String(isolationReadiness.artifact_exists)}</span></div>
-            <div>model version: <span className="font-semibold">{isolationReadiness.active_model_version || "—"}</span></div>
-          </div>
-        </div>
-      )}
-
-      {cutoverGate && (
-        <div className={`rounded-xl border p-4 ${cutoverGate.pass_gate ? "border-emerald-500/50 bg-emerald-500/10" : "border-rose-500/50 bg-rose-500/10"}`}>
-          <p className="text-xs uppercase tracking-wider text-slate-300">Production cutover gate</p>
-          <p className={`text-sm mt-1 ${cutoverGate.pass_gate ? "text-emerald-700" : "text-rose-700"}`}>
-            {cutoverGate.pass_gate ? "PASS" : "BLOCKED"}
-          </p>
-          <div className="mt-2 text-xs text-slate-300 grid grid-cols-1 md:grid-cols-3 gap-2">
-            <div>fallback traces (24h): <span className="font-semibold">{cutoverGate.fallback_trace_count_24h ?? 0}</span></div>
-            <div>labeled (30d): <span className="font-semibold">{cutoverGate.latest_labeled_count_30d ?? 0}</span></div>
-            <div>precision (30d): <span className="font-semibold">{cutoverGate.latest_precision_30d == null ? "—" : `${(Number(cutoverGate.latest_precision_30d) * 100).toFixed(2)}%`}</span></div>
-            <div>last cutover at: <span className="font-semibold">{cutoverGate.last_executed_at ? new Date(cutoverGate.last_executed_at).toLocaleString() : "—"}</span></div>
-            <div>
-              last cutover by: <span className="font-semibold">{cutoverGate.last_executed_by || "—"}</span>
-              {cutoverGate.last_executed_by && (
-                <button
-                  type="button"
-                  onClick={() => copyText(cutoverGate.last_executed_by)}
-                  className="ml-2 px-1.5 py-0.5 rounded border border-slate-600 text-2xs text-slate-300 uppercase"
-                >
-                  Copy
-                </button>
-              )}
-            </div>
-          </div>
-          {Array.isArray(cutoverGate.blockers) && cutoverGate.blockers.length > 0 && (
-            <div className="mt-3">
-              <p className="text-2xs uppercase tracking-wider text-rose-700">Blockers</p>
-              <ul className="mt-1 list-disc list-inside text-xs text-rose-700 space-y-1">
-                {cutoverGate.blockers.map((b, i) => <li key={`b-${i}`}>{b}</li>)}
-              </ul>
-            </div>
-          )}
-          {Array.isArray(cutoverGate.warnings) && cutoverGate.warnings.length > 0 && (
-            <div className="mt-3">
-              <p className="text-2xs uppercase tracking-wider text-amber-700">Warnings</p>
-              <ul className="mt-1 list-disc list-inside text-xs text-amber-700 space-y-1">
-                {cutoverGate.warnings.map((w, i) => <li key={`w-${i}`}>{w}</li>)}
-              </ul>
-            </div>
-          )}
-          <div className="mt-3">
-            <button
-              type="button"
-              onClick={runCutoverExecute}
-              disabled={cutoverRunning || !cutoverGate.pass_gate}
-              className="px-3 py-1.5 rounded border border-emerald-500/50 text-emerald-700 text-xs uppercase disabled:opacity-50"
-            >
-              <BusyLabel busy={cutoverRunning} busyText="Executing…">Execute cutover</BusyLabel>
-            </button>
-          </div>
-        </div>
-      )}
-
       {modelKpis && (
         <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
           <p className="text-xs text-slate-400 uppercase tracking-wider mb-3">Labeled quality snapshot (30d)</p>
@@ -1470,7 +1267,7 @@ function ModelRegistryPanel({ adminFetch, platformTenantId }) {
       </div>
 
       <div className="rounded-xl border border-slate-800 bg-slate-900/50 overflow-x-auto">
-        <div className="px-4 py-3 border-b border-slate-800 text-xs text-slate-400 uppercase tracking-wider">Tenant mappers</div>
+        <div className="px-4 py-3 border-b border-slate-800 text-xs text-slate-400 uppercase tracking-wider">Data mappers</div>
         <table className="w-full text-left text-sm">
           <thead>
             <tr className="border-b border-slate-800 text-slate-500 uppercase tracking-wider">

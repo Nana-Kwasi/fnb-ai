@@ -247,77 +247,24 @@ async def me(db: AsyncSession = Depends(get_db), ctx: AdminContext = Depends(get
     is_owner = user.role.lower() == "owner"
     caps = sorted(capabilities_for(user.role))
     role_label = ROLES[normalise_role(user.role)]["label"]
-    all_rows = (
-        await db.execute(
-            select(TenantBank.id, TenantBank.name, TenantBank.country_code, TenantBank.logo_path).order_by(TenantBank.name.asc())
-        )
-    ).all()
-    all_banks = [
-        TenantBrief(
-            id=str(r.id),
-            name=r.name,
-            country_code=r.country_code,
-            logo_url=(f"/api/v1/admin/tenants/{r.id}/logo" if r.logo_path else None),
-        )
-        for r in all_rows
-    ]
-    if is_owner:
-        return MeOut(
-            email=user.email,
-            role=user.role,
-            must_change_password=bool(user.must_change_password),
-            is_owner=True,
-            needs_bank_selection=True,
-            default_tenant_id=None,
-            banks=all_banks,
-            capabilities=caps,
-            role_label=role_label,
-            mfa_enabled=bool(user.mfa_enabled),
-            session_mfa=bool(ctx.mfa),
-        )
-    links = (
-        await db.execute(
-            select(PlatformUserTenant.tenant_id).where(PlatformUserTenant.user_id == user.id),
-        )
-    ).all()
-    tids = [row[0] for row in links]
-    banks = [b for b in all_banks if UUID(b.id) in set(tids)]
-    if len(tids) == 1:
-        return MeOut(
-            email=user.email,
-            role=user.role,
-            must_change_password=bool(user.must_change_password),
-            is_owner=False,
-            needs_bank_selection=False,
-            default_tenant_id=str(tids[0]),
-            banks=banks,
-            capabilities=caps,
-            role_label=role_label,
-            mfa_enabled=bool(user.mfa_enabled),
-            session_mfa=bool(ctx.mfa),
-        )
-    if len(tids) > 1:
-        return MeOut(
-            email=user.email,
-            role=user.role,
-            must_change_password=bool(user.must_change_password),
-            is_owner=False,
-            needs_bank_selection=True,
-            default_tenant_id=None,
-            banks=banks,
-            capabilities=caps,
-            role_label=role_label,
-            mfa_enabled=bool(user.mfa_enabled),
-            session_mfa=bool(ctx.mfa),
-        )
+    # Single-bank build: everyone works for the one bank, so there is nothing to choose.
+    from app.bank import the_bank
+
+    bank = await the_bank(db)
+    brief = TenantBrief(
+        id=str(bank.id),
+        name=bank.name,
+        country_code=bank.country_code,
+        logo_url=(f"/api/v1/admin/tenants/{bank.id}/logo" if bank.logo_path else None),
+    )
     return MeOut(
         email=user.email,
         role=user.role,
         must_change_password=bool(user.must_change_password),
-        is_owner=False,
+        is_owner=is_owner,
         needs_bank_selection=False,
-        default_tenant_id=None,
-        banks=[],
+        default_tenant_id=str(bank.id),
+        banks=[brief],
         capabilities=caps,
         role_label=role_label,
         mfa_enabled=bool(user.mfa_enabled),

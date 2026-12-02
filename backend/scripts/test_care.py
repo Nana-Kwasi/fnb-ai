@@ -24,13 +24,9 @@ def req(path, method="GET", body=None, headers=None):
 def main():
     key = API_KEY
     if not key:
-        print("Onboarding...")
-        code, data = req("/api/v1/admin/onboard", "POST", {"name": "Test Bank", "country_code": "GH"})
-        if code != 200:
-            print("FAIL onboard:", code, data)
-            sys.exit(1)
-        key = data.get("api_key")
-        print("OK  api_key:", key[:20] + "...")
+        # Single-bank build: there is no onboarding. Use First National Bank's key.
+        print("Set BANKAI_API_KEY to First National Bank's API key (rotate it in the console).")
+        sys.exit(1)
 
     sid = "sess-care-" + datetime.now(timezone.utc).strftime("%H%M%S")
     cid = "cust-test-001"

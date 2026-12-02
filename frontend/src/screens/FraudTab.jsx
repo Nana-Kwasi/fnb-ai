@@ -422,7 +422,7 @@ function FraudTab({ adminFetch, platformTenantId, activeBankName, fraudModelRegi
         <p className="text-slate-500 text-2xs tracking-wider uppercase">Fraud ops</p>
         <ModelRegistryGateNotice
           title="Fraud ops is not available for this bank yet"
-          body="This workspace shows model-backed scores, feature importances, and fraud monitoring. Register at least one fraud model for this tenant in Model registry before using Fraud Ops."
+          body="This workspace shows model-backed scores, feature importances, and fraud monitoring. Register at least one fraud model for the bank in Model registry before using Fraud Ops."
           onOpenRegistry={onOpenModelRegistry}
         />
       </div>
@@ -753,8 +753,8 @@ function FraudTab({ adminFetch, platformTenantId, activeBankName, fraudModelRegi
                           {activeBankName || "This bank"} has no scored transactions yet.
                         </span>
                         <span className="block mt-1 text-xs text-slate-500">
-                          Nothing has been through fraud scoring for it. Switch banks at the
-                          top, or send a payment through the app or simulator to create some.
+                          Nothing has been through fraud scoring yet. Send a payment through
+                          the app or simulator to create some.
                         </span>
                       </>
                     ) : (

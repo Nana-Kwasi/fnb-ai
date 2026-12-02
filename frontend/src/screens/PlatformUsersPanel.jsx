@@ -15,8 +15,6 @@ function PlatformUsersPanel({ adminFetch, activeTenantId, activeBankName }) {
   // asking them which bank the new user belongs to is asking a question they have answered.
   // Still a list rather than a fixed value, because an owner may legitimately give one person
   // more than one bank.
-  const [tenantIds, setTenantIds] = useState(activeTenantId ? [String(activeTenantId)] : []);
-  const [banks, setBanks] = useState([]);
   const [roleCatalogue, setRoleCatalogue] = useState([]);
   // Whether a fraud incident raised right now would actually reach a person at each bank.
   const [readiness, setReadiness] = useState([]);
@@ -39,30 +37,11 @@ function PlatformUsersPanel({ adminFetch, activeTenantId, activeBankName }) {
       } catch (e) {
         console.warn("role catalogue fetch failed — showing legacy roles only", e);
       }
-      try {
-        const r = await adminFetch(`${API_BASE}/api/v1/admin/tenants`);
-        if (!r.ok) {
-          console.warn(`bank list unavailable (${r.status})`);
-          return;
-        }
-        const d = await r.json();
-        if (!cancelled) setBanks(Array.isArray(d) ? d : d.tenants || []);
-      } catch (e) {
-        console.warn("bank list fetch failed", e);
-      }
     })();
     return () => {
       cancelled = true;
     };
   }, [adminFetch]);
-
-  // Follow the header if the admin switches bank with this screen open, but never clobber a
-  // selection they have edited by hand.
-  const [tenantsTouched, setTenantsTouched] = useState(false);
-  useEffect(() => {
-    if (tenantsTouched) return;
-    setTenantIds(activeTenantId ? [String(activeTenantId)] : []);
-  }, [activeTenantId, tenantsTouched]);
 
   async function load() {
     setLoading(true);
@@ -99,7 +78,6 @@ function PlatformUsersPanel({ adminFetch, activeTenantId, activeBankName }) {
   async function createUser(e) {
     e.preventDefault();
     setErr(null);
-    const tids = tenantIds;
     const r = await adminFetch(`${API_BASE}/api/v1/platform/users`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -108,7 +86,6 @@ function PlatformUsersPanel({ adminFetch, activeTenantId, activeBankName }) {
         temporary_password: tempPw,
         role,
         display_name: displayName.trim() || null,
-        tenant_ids: tids,
       }),
     });
     const d = await r.json().catch(() => ({}));
@@ -237,63 +214,6 @@ function PlatformUsersPanel({ adminFetch, activeTenantId, activeBankName }) {
             </div>
           );
         })()}
-        {/* Banks are chosen from a list, not typed as UUIDs.
-            The previous field asked for "Bank UUIDs (comma-separated)", which nobody has to
-            hand, so it got left blank — and a bank-scoped user with no bank signs in to
-            "Select a bank at login" with no way to fix it. The server now rejects that too;
-            this is the half that stops it being asked for in the first place. */}
-        {(() => {
-          const meta = roleCatalogue.find((r) => r.id === role);
-          const bankScoped = !meta || meta.scope === "bank";
-          if (!bankScoped) {
-            return (
-              <p className="text-2xs text-slate-500">
-                {meta.label} sees every bank — no selection needed.
-              </p>
-            );
-          }
-          return (
-            <div className="rounded border border-slate-700 bg-slate-950 p-3">
-              <p className="text-2xs uppercase tracking-wider text-slate-500 mb-2">
-                Banks this person works on
-                {activeBankName && !tenantsTouched && (
-                  <span className="ml-2 normal-case tracking-normal text-cyan-700">
-                    defaulted to {activeBankName}
-                  </span>
-                )}
-              </p>
-              {banks.length === 0 && (
-                <p className="text-2xs text-slate-500">No banks available.</p>
-              )}
-              <div className="space-y-1.5 max-h-44 overflow-y-auto">
-                {banks.map((b) => {
-                  const id = String(b.id);
-                  const on = tenantIds.includes(id);
-                  return (
-                    <label key={id} className="flex items-center gap-2 text-sm cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={on}
-                        onChange={() => {
-                          setTenantsTouched(true);
-                          setTenantIds((prev) =>
-                            on ? prev.filter((x) => x !== id) : [...prev, id]
-                          );
-                        }}
-                      />
-                      <span className="text-slate-300">{b.name}</span>
-                    </label>
-                  );
-                })}
-              </div>
-              {tenantIds.length === 0 && (
-                <p className="mt-2 text-2xs text-amber-700">
-                  Pick at least one — this role cannot see anything without it.
-                </p>
-              )}
-            </div>
-          );
-        })()}
         <button
           type="submit"
           className="px-4 py-2 rounded bg-cyan-500/90 text-ink text-xs font-semibold uppercase tracking-wider"
@@ -321,16 +241,6 @@ function PlatformUsersPanel({ adminFetch, activeTenantId, activeBankName }) {
                   No display name — customers see &ldquo;Customer care&rdquo;
                 </div>
               )}
-              {/* Names, falling back to ids only if the server did not send them. A UUID is an
-                  identifier for the system, not an answer for the person reading the screen. */}
-              <div className="text-xs text-slate-500 mt-1">
-                Banks:{" "}
-                {u.tenant_names?.length
-                  ? u.tenant_names.join(", ")
-                  : u.tenant_ids?.length
-                    ? u.tenant_ids.join(", ")
-                    : "—"}
-              </div>
             </li>
           ))}
         </ul>

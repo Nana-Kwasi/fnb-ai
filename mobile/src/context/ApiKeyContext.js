@@ -58,12 +58,10 @@ const BASE_STORE = "bankai_api_base";
 // meant the app kept dialling a machine that had moved, with no error until the socket gave up.
 const BASE_SOURCE_STORE = "bankai_api_base_source";
 
-// The tenant this app talks to. It must be the SAME tenant whose key core-banking is started
-// with (BANKAI_API_KEY in core-banking/backend/.env), because the care token core-banking
-// mints embeds sha256 of that key and the backend refuses any request where the header key
-// names a different tenant — "Token tenant mismatch" (app/middleware/end_user_auth.py).
-//
-// Currently: First National Bank Ghana.
+// First National Bank Ghana's API key. It must be the same key core-banking is started with
+// (BANKAI_API_KEY in core-banking/backend/.env), because the care token core-banking mints
+// embeds sha256 of that key and the backend refuses a request whose header key does not match
+// it — "Token tenant mismatch" (app/middleware/end_user_auth.py).
 const DEFAULT_API_KEY = "bankai_live_dHZx2UeTxFMv4MaAjAKnwZfgJm7Z2dNT";
 
 // Keys that shipped as the default before and are now wrong. A stored key overrides the
@@ -75,7 +73,7 @@ const DEFAULT_API_KEY = "bankai_live_dHZx2UeTxFMv4MaAjAKnwZfgJm7Z2dNT";
 // Only ever list keys that were a hardcoded default here. A key the user typed themselves is
 // a deliberate choice and must not be silently replaced.
 const STALE_DEFAULT_KEYS = [
-  "bankai_live_QTGls7F38T-L5UdyCd3br7kY5KzaVwAY", // Demo Bank — wrong tenant for this core-banking
+  "bankai_live_QTGls7F38T-L5UdyCd3br7kY5KzaVwAY", // retired key; no longer valid
 ];
 
 // Applied at import, before any screen renders, so sign-in on a cold start already knows the host

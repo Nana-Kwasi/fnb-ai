@@ -25,19 +25,10 @@ def req(path, method="GET", body=None, headers=None, timeout=60):
 def main():
     key = API_KEY
     if not key:
-        print("1. Onboard (no key yet)...")
-        try:
-            code, data = req("/api/v1/admin/onboard", "POST", {"name": "Test Bank", "country_code": "GH"}, timeout=10)
-            if code != 200:
-                print("   FAIL:", code, data)
-                return
-            key = data.get("api_key")
-            print("   OK  bank_id:", data.get("bank_id"), "| api_key:", key[:20] + "...")
-        except Exception as e:
-            print("   FAIL:", e)
-            return
-    else:
-        print("1. Using BANKAI_API_KEY (skip onboard)")
+        # Single-bank build: there is no onboarding. Use First National Bank's key.
+        print("Set BANKAI_API_KEY to First National Bank's API key (rotate it in the console).")
+        return
+    print("1. Using BANKAI_API_KEY")
 
     print("2. Fraud score...")
     try:

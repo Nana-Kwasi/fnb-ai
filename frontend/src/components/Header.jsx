@@ -10,10 +10,10 @@ function Header({ email, bankLabel, onLogout }) {
         <p className="mt-1 text-slate-400 text-sm">
           {bankLabel ? (
             <>
-              Active bank: <span className="text-cyan-700/90">{bankLabel}</span>
+              <span className="text-cyan-700/90">{bankLabel}</span>
             </>
           ) : (
-            <>Multi-tenant fraud + care operations.</>
+            <>First National Bank Ghana — fraud and customer care.</>
           )}
         </p>
       </div>

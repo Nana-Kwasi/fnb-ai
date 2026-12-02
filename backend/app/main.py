@@ -81,6 +81,14 @@ async def lifespan(_app: FastAPI):
     async with AsyncSessionLocal() as session:
         await ensure_bootstrap_platform_owner(session)
         await session.commit()
+    # Single-bank build: exactly one bank, created on an empty database, refused if there are
+    # more; every staff account (including the owner just bootstrapped) is linked to it.
+    from app.bank import ensure_single_bank
+    from app.database import AsyncAdminSessionLocal
+
+    async with AsyncAdminSessionLocal() as session:
+        await ensure_single_bank(session)
+        await session.commit()
     if settings.preload_fraud_models_on_startup:
         from app.services.fraud_engine import ensure_fraud_models_loaded
         status = ensure_fraud_models_loaded()
@@ -207,11 +215,8 @@ async def lifespan(_app: FastAPI):
             from app.tasks.webhook_retry import run_webhook_retry
             from app.tasks.retention_purge import run_retention_purge
             from app.tasks.model_challenger_evaluator import run_challenger_evaluator
-            from app.tasks.model_cutover_executor import run_model_cutover_executor
             from app.tasks.model_guardrails import run_model_guardrails
             from app.tasks.model_kpi_snapshots import run_model_kpi_snapshot
-            from app.tasks.warehouse_isolation_verify import run_warehouse_isolation_verification
-            from app.tasks.tenant_finetune_scout import run_tenant_finetune_scout
             from app.services.report_jobs import cleanup_old_report_artifacts
 
             scheduler = AsyncIOScheduler()
@@ -268,14 +273,13 @@ async def lifespan(_app: FastAPI):
             scheduler.add_job(_make_job("crisis_detector", run_crisis_detector), "interval", minutes=5, id="crisis_detector")
 
             scheduler.add_job(_make_job("promote_customer_authorised", run_promote_customer_authorised), "interval", hours=24, id="promote_customer_authorised")
+            # Single-bank build: no global-to-bank cutover, cross-bank isolation verification or
+            # per-bank fine-tune scouting jobs — there is only the bank's own model.
             scheduler.add_job(_make_job("fraud_train", _fraud_retrain_runner), "interval", hours=24, id="fraud_train")
             scheduler.add_job(_make_job("fraud_drift_monitor", run_fraud_drift_checks), "interval", minutes=30, id="fraud_drift_monitor")
             scheduler.add_job(_make_job("model_guardrails", run_model_guardrails), "interval", minutes=30, id="model_guardrails")
             scheduler.add_job(_make_job("challenger_evaluator", run_challenger_evaluator), "interval", minutes=30, id="challenger_evaluator")
             scheduler.add_job(_make_job("model_kpi_snapshots", _kpi_runner), "interval", hours=6, id="model_kpi_snapshots")
-            scheduler.add_job(_make_job("model_cutover_executor", run_model_cutover_executor), "interval", minutes=30, id="model_cutover_executor")
-            scheduler.add_job(_make_job("warehouse_isolation_verification", run_warehouse_isolation_verification), "interval", hours=6, id="warehouse_isolation_verification")
-            scheduler.add_job(_make_job("tenant_finetune_scout", run_tenant_finetune_scout), "interval", hours=24, id="tenant_finetune_scout")
             scheduler.add_job(_make_job("report_artifact_cleanup", _cleanup_runner), "interval", hours=24, id="report_artifact_cleanup")
             scheduler.add_job(_make_job("webhook_retry", run_webhook_retry), "interval", seconds=60, id="webhook_retry")
             scheduler.add_job(_make_job("retention_purge", run_retention_purge), "interval", hours=24, id="retention_purge")

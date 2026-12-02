@@ -125,51 +125,20 @@ async def resolve_model_route(
             source="tenant",
         )
         if strict_mapper and mapper is None:
-            raise HTTPException(status_code=422, detail="Active tenant mapper required before scoring.")
+            raise HTTPException(status_code=422, detail="An active data mapper is required before scoring.")
         return route
 
-    # Fallback to global active model if present.
-    global_model = (
-        await db.execute(
-            select(ModelRegistry).where(
-                ModelRegistry.model_type == model_type,
-                ModelRegistry.tenant_id.is_(None),
-                ModelRegistry.status == "active",
-            )
-        )
-    ).scalar_one_or_none()
-    if global_model:
-        mapper = (
-            await db.execute(
-                select(TenantMapper).where(
-                    TenantMapper.tenant_id == tenant_id,
-                    TenantMapper.model_type == model_type,
-                    TenantMapper.is_active.is_(True),
-                )
-            )
-        ).scalar_one_or_none()
-        route = ModelRoute(
-            model_type=model_type,
-            model_version=global_model.version,
-            mapper_version=(mapper.mapper_version if mapper else global_model.mapper_version),
-            contract_version=(mapper.contract_version if mapper else global_model.feature_contract_version),
-            model_registry_id=str(global_model.id),
-            mapper_id=str(mapper.id) if mapper else None,
-            artifact_uri=global_model.artifact_uri,
-            source="global",
-        )
-        if strict_mapper and mapper is None:
-            raise HTTPException(status_code=422, detail="Active tenant mapper required before scoring.")
-        return route
+    # Single-bank build: there are no shared "global" models. Without an active model of the
+    # bank's own, scoring falls back to the packaged starter model below (when allowed).
 
     # Non-breaking fallback to current engine default.
     if strict_mapper:
         raise HTTPException(
             status_code=422,
-            detail="strict_mapper_enforcement: no tenant/global registry route — implicit engine fallback is disabled.",
+            detail="strict_mapper_enforcement: no active model registered for the bank — implicit engine fallback is disabled.",
         )
     if not settings.allow_model_fallback:
-        raise HTTPException(status_code=503, detail="No active model route available for tenant.")
+        raise HTTPException(status_code=503, detail="No active model registered for the bank.")
     if allowlist and str(tenant_id) not in allowlist:
         raise HTTPException(status_code=503, detail="Fallback model route not allowed for this tenant.")
     return ModelRoute(

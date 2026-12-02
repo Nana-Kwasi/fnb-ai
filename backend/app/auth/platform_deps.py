@@ -228,26 +228,32 @@ def require_capability(capability: str) -> Callable:
 
 
 async def user_assigned_tenant_ids(db: AsyncSession, user_id: uuid.UUID) -> set[uuid.UUID]:
-    rows = (await db.execute(select(PlatformUserTenant.tenant_id).where(PlatformUserTenant.user_id == user_id))).all()
-    return {r[0] for r in rows}
+    """Single-bank build: every staff member works for the one bank."""
+    from app.bank import bank_id
+
+    return {await bank_id(db)}
 
 
 async def ensure_tenant_access(db: AsyncSession, ctx: AdminContext, tenant_id: uuid.UUID) -> None:
-    if ctx.legacy or ctx.role == "owner":
-        return
-    if not ctx.user_id:
-        raise HTTPException(status_code=403, detail="Tenant access denied.")
-    allowed = await user_assigned_tenant_ids(db, ctx.user_id)
-    if tenant_id not in allowed:
-        raise HTTPException(status_code=403, detail="No access to this bank.")
+    """Single-bank build: the only bank there is. Any other id is treated as not found.
+
+    Which actions a person may take is still decided by their role's capabilities; this only
+    answers "is this our bank", and there is exactly one.
+    """
+    from app.bank import bank_id
+
+    if not ctx.legacy and not ctx.user_id:
+        raise HTTPException(status_code=403, detail="Access denied.")
+    try:
+        tid = tenant_id if isinstance(tenant_id, uuid.UUID) else uuid.UUID(str(tenant_id))
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=404, detail="Not found.")
+    if tid != await bank_id(db):
+        raise HTTPException(status_code=404, detail="Not found.")
 
 
 async def visible_tenant_ids_for_list(db: AsyncSession, ctx: AdminContext) -> list[uuid.UUID] | None:
-    """
-    None means all tenants; else filter to these IDs.
-    """
-    if ctx.legacy or ctx.role == "owner":
-        return None
-    if not ctx.user_id:
-        return []
-    return list(await user_assigned_tenant_ids(db, ctx.user_id))
+    """Single-bank build: always exactly the bank."""
+    from app.bank import bank_id
+
+    return [await bank_id(db)]

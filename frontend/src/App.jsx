@@ -13,14 +13,12 @@ import AgentInbox from "./components/AgentInbox";
 import ProductAdvisers from "./components/ProductAdvisers";
 import Connectors from "./components/Connectors";
 import BankCatalogue from "./components/BankCatalogue";
-import OnboardBankForm from "./components/OnboardBankForm";
 import TriggerFraudTrain from "./components/TriggerFraudTrain";
 import Header from "./components/Header";
 
 // One screen, one file. The import list is the site map.
-import OnboardTab from "./screens/OnboardTab";
 import CareMetricsPanel from "./screens/CareMetricsPanel";
-import OpsCutoverPanel from "./screens/OpsCutoverPanel";
+import OperationsPanel from "./screens/OperationsPanel";
 import TenantObservabilityPanel from "./screens/TenantObservabilityPanel";
 import TenantHomePanel from "./screens/TenantHomePanel";
 import FraudPolicyPanel from "./screens/FraudPolicyPanel";
@@ -34,7 +32,6 @@ import SecurityCrisisPanel from "./screens/SecurityCrisisPanel";
 import { API_BASE } from "./config";
 
 const VIEW_CAPABILITIES = {
-  onboard: "admin.banks",
   care: "care.view",
   escalations: "care.work",
   "fraud-desk": "fraud.view",
@@ -57,7 +54,6 @@ export default function App() {
   const [legacyAdminToken, setLegacyAdminToken] = useState(() => localStorage.getItem("bankai_admin_token") || "");
   const [userMe, setUserMe] = useState(null);
   const [activeTenantId, setActiveTenantId] = useState(() => localStorage.getItem("bankai_active_tenant") || null);
-  const [bankPicked, setBankPicked] = useState(false);
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [loginErr, setLoginErr] = useState(null);
@@ -72,7 +68,6 @@ export default function App() {
   const [loginLoading, setLoginLoading] = useState(false);
   const [meLoading, setMeLoading] = useState(false);
   const [activeBankLogoSrc, setActiveBankLogoSrc] = useState(null);
-  const [showBankOnboard, setShowBankOnboard] = useState(false);
 
   useEffect(() => {
     localStorage.setItem("bankai_access_token", accessToken || "");
@@ -84,13 +79,6 @@ export default function App() {
     if (activeTenantId) localStorage.setItem("bankai_active_tenant", activeTenantId);
     else localStorage.removeItem("bankai_active_tenant");
   }, [activeTenantId]);
-  useEffect(() => {
-    if (!accessToken) setBankPicked(false);
-  }, [accessToken]);
-
-  useEffect(() => {
-    setShowBankOnboard(false);
-  }, [accessToken, userMe?.email]);
 
   async function adminFetch(input, init = {}) {
     const headers = new Headers(init?.headers || {});
@@ -173,9 +161,8 @@ export default function App() {
         return;
       }
       setUserMe(d);
-      if (!d.must_change_password && !d.needs_bank_selection && d.default_tenant_id) {
-        setActiveTenantId(d.default_tenant_id);
-      }
+      // Single-bank build: the bank is fixed, so it is selected as soon as we know who you are.
+      if (d.default_tenant_id) setActiveTenantId(d.default_tenant_id);
     } catch {
       setUserMe(null);
     } finally {
@@ -301,7 +288,6 @@ export default function App() {
     setLegacyAdminToken("");
     setUserMe(null);
     setActiveTenantId(null);
-    setBankPicked(false);
     localStorage.removeItem("bankai_active_tenant");
   }
 
@@ -336,14 +322,6 @@ export default function App() {
   }
 
   const showPwdModal = Boolean(accessToken && userMe?.must_change_password);
-  const showBankModal = Boolean(
-    accessToken &&
-      userMe &&
-      !userMe.must_change_password &&
-      userMe.needs_bank_selection &&
-      !bankPicked &&
-      !activeTenantId,
-  );
   const showAuthLoading = Boolean(accessToken && meLoading);
 
   return (
@@ -432,70 +410,7 @@ export default function App() {
         </div>
       )}
 
-      {showBankModal && (
-        <div className="flex-1 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl max-h-[80vh] overflow-y-auto">
-            <div className="flex items-start justify-between gap-3 mb-1">
-              <h3 className="text-slate-100 font-semibold">Choose bank</h3>
-              {userMe?.is_owner && (
-                <button
-                  type="button"
-                  title="Onboard a new bank"
-                  aria-label="Onboard a new bank"
-                  onClick={() => setShowBankOnboard((v) => !v)}
-                  className="shrink-0 h-9 w-9 rounded-lg border border-cyan-500/50 bg-cyan-500/10 text-cyan-700 text-lg leading-none hover:bg-cyan-500/20"
-                >
-                  +
-                </button>
-              )}
-            </div>
-            <p className="text-xs text-slate-500 mb-4">
-              {userMe?.is_owner ? "All banks on the platform." : "Banks assigned to your account."}
-            </p>
-            <ul className="space-y-2">
-              {(userMe?.banks || []).map((b) => (
-                <li key={b.id}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveTenantId(b.id);
-                      setBankPicked(true);
-                    }}
-                    className="w-full text-left rounded-lg border border-slate-700 bg-slate-950/80 px-4 py-3 text-sm hover:border-cyan-500/50"
-                  >
-                    <span className="text-slate-100 font-medium">{b.name}</span>
-                    <span className="text-slate-500 text-xs ml-2">{b.country_code}</span>
-                    <div className="text-xs text-slate-500 font-mono mt-1">{b.id}</div>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {!userMe?.banks?.length && (
-              <p className="text-amber-600 text-sm mt-3">
-                No banks yet. Owners can onboard one with the <span className="font-semibold">+</span> button above.
-              </p>
-            )}
-            {showBankOnboard && userMe?.is_owner && (
-              <div className="mt-5 rounded-lg border border-slate-800 bg-slate-950/60 p-4">
-                <p className="text-2xs text-slate-500 uppercase tracking-wider mb-3">Onboard bank</p>
-                <OnboardBankForm
-                  adminFetch={adminFetch}
-                  onCreated={async (data) => {
-                    await refreshMe();
-                    if (data?.bank_id) {
-                      setActiveTenantId(data.bank_id);
-                      setBankPicked(true);
-                      setShowBankOnboard(false);
-                    }
-                  }}
-                />
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {canUseApp && !showAuthLoading && !showBankModal && (
+      {canUseApp && !showAuthLoading && (
         <>
           <Header
             email={userMe?.email || (legacyAdminToken ? "legacy token" : "")}
@@ -576,11 +491,6 @@ export default function App() {
                   Using legacy <code className="text-amber-700">X-Admin-Token</code>. Prefer JWT login for audit trails and bank scoping.
                 </div>
               )}
-              {accessToken && userMe?.is_owner && !activeTenantId && !showBankModal && (
-                <div className="mb-4 rounded-lg border border-cyan-500/40 bg-cyan-500/5 p-3 text-xs text-cyan-700/90">
-                  Select a bank from the login chooser to continue.
-                </div>
-              )}
               {activeView === "home" && (
                 <TenantHomePanel
                   adminFetch={adminFetch}
@@ -591,7 +501,6 @@ export default function App() {
                   onOpenModelRegistry={() => setActiveView("model-registry")}
                 />
               )}
-              {activeView === "onboard" && allowed("admin.banks") && <OnboardTab adminFetch={adminFetch} />}
               {activeView === "care" && allowed("care.view") && (
                 <CareMetricsPanel
                   adminFetch={adminFetch}
@@ -652,7 +561,7 @@ export default function App() {
                   activeBankName={activeBankName}
                 />
               )}
-              {activeView === "ops-cutover" && allowed("admin.ops") && <OpsCutoverPanel adminFetch={adminFetch} />}
+              {activeView === "ops-cutover" && allowed("admin.ops") && <OperationsPanel adminFetch={adminFetch} />}
               {activeView === "observability" && allowed("models.view") && (
                 <TenantObservabilityPanel
                   adminFetch={adminFetch}

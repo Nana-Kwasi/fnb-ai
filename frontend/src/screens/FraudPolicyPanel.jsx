@@ -377,7 +377,7 @@ function FraudPolicyPanel({ adminFetch, platformTenantId, platformTenantName, fr
       <p className="text-slate-500 text-2xs tracking-wider mb-4 uppercase">Fraud policy &amp; training</p>
       <div className="space-y-4">
         <div className="rounded border border-slate-800 bg-slate-900/40 px-3 py-2 text-xs text-slate-400">
-          {tenantId ? <>Bank policy loaded from selected bank: <span className="text-slate-200">{platformTenantName || tenantId}</span></> : "Select a bank at login to load policy."}
+          {tenantId ? <>Fraud policy for <span className="text-slate-200">{platformTenantName || "First National Bank Ghana"}</span></> : "Loading the bank…"}
         </div>
         {error && (
           <div className="rounded-lg border border-red-500/50 bg-red-500/10 px-4 py-2 text-sm text-red-600">{error}</div>

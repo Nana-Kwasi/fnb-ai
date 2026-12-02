@@ -42,8 +42,6 @@ def collect_policy_profile_violations(s: Settings) -> list[str]:
     if profile == "strict_compliance":
         if not (s.read_replica_database_url or "").strip():
             bad.append("READ_REPLICA_DATABASE_URL should be configured for strict_compliance profile")
-        if not s.warehouse_isolation_verification_enabled:
-            bad.append("WAREHOUSE_ISOLATION_VERIFICATION_ENABLED should be true for strict_compliance profile")
         if not _is_truthy(str(getattr(s, "enforce_production_hardening", ""))):
             bad.append("ENFORCE_PRODUCTION_HARDENING should be true for strict_compliance profile")
 
@@ -115,8 +113,6 @@ def collect_production_violations(s: Settings) -> list[str]:
         bad.append("DEBUG must be false in production")
     if s.admin_legacy_token_auth:
         bad.append("ADMIN_LEGACY_TOKEN_AUTH should be false in production (break-glass only with process)")
-    if not s.warehouse_isolation_verification_enabled:
-        bad.append("WAREHOUSE_ISOLATION_VERIFICATION_ENABLED should be true in production")
     if s.production_require_alert_webhook and not (s.alert_webhook_url or "").strip():
         bad.append("ALERT_WEBHOOK_URL required when PRODUCTION_REQUIRE_ALERT_WEBHOOK=true")
     if s.production_require_read_replica and not (s.read_replica_database_url or "").strip():

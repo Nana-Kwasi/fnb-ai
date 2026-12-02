@@ -95,19 +95,19 @@ export default function SettingsScreen() {
             )}
           </TouchableOpacity>
 
-          {/* Recovery for the commonest wrong-key symptom. The key here has to name the same
-              tenant core-banking was started with, or every care message comes back "Token
-              tenant mismatch" — which reads like a bug in the assistant rather than a setting.
+          {/* Recovery for the commonest wrong-key symptom. The key here has to be the bank key
+              core-banking was started with, or every care message comes back "Token tenant
+              mismatch" — which reads like a bug in the assistant rather than a setting.
               Hidden once the key already is the default, so it only appears when it can help. */}
           {!isDefaultKey ? (
             <TouchableOpacity
               style={styles.linkBtn}
               onPress={async () => {
                 await resetApiKey();
-                setMsg("Reset to this build's default tenant key.");
+                setMsg("Reset to First National Bank's key.");
               }}
             >
-              <Text style={styles.linkBtnText}>Reset to default tenant key</Text>
+              <Text style={styles.linkBtnText}>Reset to the bank's key</Text>
             </TouchableOpacity>
           ) : null}
         </ScrollView>

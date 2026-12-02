@@ -289,24 +289,6 @@ async def create_platform_user(
     _owner: AdminContext = Depends(_require_owner),
 ):
     _guard_privilege_escalation(_owner, payload.role)
-    # A bank-scoped role with no bank is an account that can log in and see nothing.
-    #
-    # That is exactly what happened: a bank_admin was created with the bank field left blank —
-    # it asked for raw comma-separated UUIDs, which nobody has to hand — and the user landed on
-    # "Select a bank at login to load the tenant dashboard" with no way to fix it themselves and
-    # nothing at creation time suggesting anything was wrong. Silence is the worst possible
-    # response to a form that cannot work.
-    #
-    # Platform-scoped roles (owner) legitimately have no bank list: they see every bank.
-    if ROLES[normalise_role(payload.role)]["scope"] == "bank" and not payload.tenant_ids:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"{ROLES[normalise_role(payload.role)]['label']} is a bank-scoped role and needs "
-                f"at least one bank. Without one this account can sign in but has no data to "
-                f"work on."
-            ),
-        )
     email = str(payload.email).strip().lower()
     exists = (await db.execute(select(PlatformUser).where(PlatformUser.email == email))).scalar_one_or_none()
     if exists:
@@ -324,20 +306,16 @@ async def create_platform_user(
     )
     db.add(user)
     await db.flush()
-    for tid in payload.tenant_ids:
-        try:
-            t_uuid = UUID(str(tid))
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid tenant id: {tid}") from exc
-        bank = (await db.execute(select(TenantBank).where(TenantBank.id == t_uuid))).scalar_one_or_none()
-        if not bank:
-            raise HTTPException(status_code=400, detail=f"Unknown tenant: {tid}")
-        db.add(PlatformUserTenant(user_id=user.id, tenant_id=t_uuid, created_at=now))
+    # Single-bank build: every staff member works for the bank. Any tenant_ids sent by an older
+    # console are ignored.
+    from app.bank import bank_id as _bank_id
+
+    db.add(PlatformUserTenant(user_id=user.id, tenant_id=await _bank_id(db), created_at=now))
     await db.flush()
     await _audit_platform(
         db,
         "PLATFORM_USER_CREATED",
-        {"user_id": str(user.id), "email": user.email, "role": user.role, "tenant_ids": [str(t) for t in payload.tenant_ids]},
+        {"user_id": str(user.id), "email": user.email, "role": user.role},
         actor=_owner.actor_id,
     )
     trows = (
@@ -376,17 +354,7 @@ async def update_platform_user(
         # Blanking it is a real instruction, not a no-op: it puts this agent back on the
         # generic label, which is what a bank wants for a shared desk account.
         user.display_name = payload.display_name.strip() or None
-    if payload.tenant_ids is not None:
-        await db.execute(delete(PlatformUserTenant).where(PlatformUserTenant.user_id == user_id))
-        for tid in payload.tenant_ids:
-            try:
-                u = UUID(str(tid))
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=f"Invalid tenant id: {tid}") from exc
-            bank = (await db.execute(select(TenantBank).where(TenantBank.id == u))).scalar_one_or_none()
-            if not bank:
-                raise HTTPException(status_code=400, detail=f"Unknown tenant: {tid}")
-            db.add(PlatformUserTenant(user_id=user.id, tenant_id=u, created_at=now))
+    # Single-bank build: bank membership is not editable; tenant_ids is ignored.
     user.updated_at = now
     await db.flush()
     if patch_in:

@@ -37,25 +37,23 @@ Wire **ALERT_WEBHOOK_URL** and **PAGING_WEBHOOK_URL** for isolation failures (cr
 2. Run holdout: `POST /api/v1/admin/calibration/{artifact_id}/holdout-validate` with `upload_id` (trained/evaluated upload) and `sample_max`.
 3. When `CALIBRATION_ACTIVATION_REQUIRES_VALIDATION=true`, activate rejects missing holdout or metrics below `CALIBRATION_ACTIVATION_MIN_ACCURACY` / optional `CALIBRATION_ACTIVATION_MIN_AUC` (fraud).
 
-## 4. Global / pooled training governance
+## 4. Training governance (single bank)
 
-- **Single global upload**: omit `tenant_id` on `POST /api/v1/admin/training/upload` → `training_scope=global` in meta.
-- **Multi-upload global base**: `POST /api/v1/admin/training/{fraud|care}/global-pooled/trigger` with `upload_ids` = comma-separated UUIDs (all must be global uploads).
-- **Tenant uploads**: require active mapper when `STRICT_TRAINING_GOVERNANCE=true`.
+- **Uploads**: `POST /api/v1/admin/training/upload` always stores the data for First National Bank (`training_scope=bank`). There are no global or pooled cross-bank uploads.
+- **Train**: `POST /api/v1/admin/training/{fraud|care}/trigger` with the upload id.
+- **Mapper**: an active data mapper is required when `STRICT_TRAINING_GOVERNANCE=true`.
 - **Legacy** `POST /api/v1/admin/trigger-fraud-train` may be blocked under strict governance — use upload-based triggers only.
 
 ## 5. Phase 4 automation (tune, then enable)
 
 Recommended order:
 
-1. **Shadow + KPIs**: `SHADOW_SCORING_ENABLED=true`; run KPI snapshots; watch **Tenant observability** + batch cutover gate.
-2. **Challenger auto-promote**: `AUTO_PROMOTION_ENABLED=true` only after shadow burn-in. Default `AUTO_PROMOTION_MAX_DISAGREE_RATE` is **0.20** (tighter than older 0.25); override per tenant via `challenger_policy` on the bank if needed.
+1. **Shadow + KPIs**: `SHADOW_SCORING_ENABLED=true`; run KPI snapshots; watch **Model observability**.
+2. **Challenger auto-promote**: `AUTO_PROMOTION_ENABLED=true` only after shadow burn-in. Default `AUTO_PROMOTION_MAX_DISAGREE_RATE` is **0.20** (tighter than older 0.25); override it via the bank's `challenger_policy` if needed.
 3. **Auto-rollback**: `AUTO_ROLLBACK_ENABLED=true` — fraud uses block/alert rates; care uses **HUMAN_ESCALATION** rate on inference traces (`AUTO_ROLLBACK_CARE_MAX_ESCALATION_RATE`, default 0.45). Set `AUTO_ROLLBACK_MODEL_TYPES=fraud,care` for parity.
-4. **Auto-cutover**: keep `AUTO_CUTOVER_DRY_RUN=true` until batch gate is green; then set `AUTO_CUTOVER_DRY_RUN=false` with `AUTO_CUTOVER_ENABLED=true`.
 
 ## 6. Smoke test after deploy
 
 - `GET /api/v1/health` — API up.
 - `GET /api/v1/admin/monitoring/deployment-readiness` — flags match intent.
-- Trigger `POST /api/v1/admin/monitoring/warehouse-isolation/verify` (owner) once in staging.
 - Score one fraud and one care request in shadow with strict flags on.

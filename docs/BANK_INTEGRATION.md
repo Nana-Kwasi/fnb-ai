@@ -1,14 +1,14 @@
 # Bank Integration Pack
 
-One-page reference for banks integrating with the BankAI Fraud API.
+One-page reference for First National Bank Ghana's systems integrating with the fraud API.
 
 Conventions reference: `docs/API_CONVENTIONS.md`.
 
 ## What We Provide
 
 - **API base URL**: Production URL (e.g. `https://api.bankai.example.com`) and optional sandbox.
-- **API key**: Per-bank key delivered at onboarding; used in every request via the `X-API-Key` header.
-- **Integration steps**: Onboarding creates a tenant; you receive a `bank_id` (UUID) and a single API key. All fraud and (if enabled) care endpoints are scoped to that tenant.
+- **API key**: The bank's key, issued (and rotated) by an owner in the admin console; used in every request via the `X-API-Key` header.
+- **Single bank**: This platform serves First National Bank Ghana only. There is no onboarding; every fraud and care endpoint works on the bank's own data.
 
 ## What the Bank Sends (per transaction)
 
@@ -46,7 +46,7 @@ We use this to compute velocity, device/location novelty, and (when available) f
 - **Fraud outcomes**: Analysts or chargeback data can be recorded in `fraud_outcomes` (e.g. CONFIRMED_FRAUD, FALSE_POSITIVE) to improve future models.
 - **Retraining**: Use training-upload workflows:
   - `POST /api/v1/admin/training/upload`
-  - `POST /api/v1/admin/training/fraud/global-pooled/trigger`
+  - `POST /api/v1/admin/training/fraud/trigger` (with the upload id)
   - Legacy `POST /api/v1/admin/trigger-fraud-train` exists for compatibility.
 
 ## Dashboard

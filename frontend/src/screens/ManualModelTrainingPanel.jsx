@@ -577,7 +577,7 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
       <div className="space-y-4">
         <ModelRegistryGateNotice
           title="Fraud training is locked"
-          body="Register at least one fraud model for this bank in Model registry before uploading tenant training data or triggering fraud training."
+          body="Register at least one fraud model for this bank in Model registry before uploading training data or triggering fraud training."
           onOpenRegistry={onOpenModelRegistry}
         />
       </div>
@@ -613,15 +613,9 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
       </div>
       <div className="rounded-xl border border-slate-700 bg-slate-900/60 p-4 space-y-3">
         <div className="text-xs uppercase tracking-wider text-slate-400">Upload dataset for manual training</div>
-        {platformTenantId ? (
-          <p className="text-xs text-slate-500">
-            File is stored under the <span className="text-slate-300">selected bank</span> (needed for tenant fine-tune / eligibility).
-          </p>
-        ) : (
-          <p className="text-xs text-amber-600/90">
-            No bank selected — upload is <span className="font-semibold">global</span> and won&apos;t count for per-bank Phase 3 eligibility. Choose a bank on Home first.
-          </p>
-        )}
+        <p className="text-xs text-slate-500">
+          Uploaded data is stored for First National Bank and used to train the bank&apos;s own model.
+        </p>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div>
             <label className="block text-2xs text-slate-500 uppercase mb-1">Model</label>
@@ -941,7 +935,7 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
                           : `Train ${modelType}`}
                       </button>
                       {/* A challenger only means something when there is a champion to compare
-                          it against. Offering it for a tenant with no registered model of this
+                          it against. Offering it when the bank has no registered model of this
                           type invites training a shadow model that shadows nothing. */}
                       {u.status === "TRAINED" &&
                         (modelType === "fraud" ? fraudModelRegistered : careModelRegistered) && (
@@ -1005,7 +999,7 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
                           type="button"
                           onClick={() => downloadCareValidationReport(u.id)}
                           disabled={reportLoadingId === u.id || loading}
-                          title="Download an honest holdout validation report (HTML) to share with a bank"
+                          title="Download an honest holdout validation report (HTML) to share"
                           className="px-2.5 py-1.5 rounded border border-emerald-500/60 bg-emerald-500/10 text-emerald-700 text-2xs uppercase tracking-wider disabled:opacity-50"
                         >
                           {reportLoadingId === u.id ? "Building…" : "Validation report"}
@@ -1026,7 +1020,7 @@ function ManualModelTrainingPanel({ adminFetch, platformTenantId, fraudModelRegi
                           type="button"
                           onClick={() => downloadFraudValidationReport(u.id)}
                           disabled={reportLoadingId === u.id || loading}
-                          title="Download an honest holdout validation report (HTML) to share with a bank"
+                          title="Download an honest holdout validation report (HTML) to share"
                           className="px-2.5 py-1.5 rounded border border-emerald-500/60 bg-emerald-500/10 text-emerald-700 text-2xs uppercase tracking-wider disabled:opacity-50"
                         >
                           {reportLoadingId === u.id ? "Building…" : "Validation report"}

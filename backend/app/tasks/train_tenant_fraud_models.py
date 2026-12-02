@@ -172,32 +172,30 @@ async def train_tenant_fraud_models(limit: int = 20000, dry_run: bool = False) -
 
 
 async def retrain_all_fraud_models(limit: int = 20000) -> Dict[str, Any]:
-    """The nightly job: a model per tenant, plus the shared fallback.
+    """The nightly job: retrain First National Bank's fraud model.
 
-    Both halves are needed. Per-tenant models serve the tenants with enough of their own
-    labelled data; the shared model is what a new or small tenant is routed to until it has
-    any, so letting it go stale would quietly degrade exactly the tenants least able to
-    notice. Per-tenant runs first — if the shared retrain fails, established tenants already
-    have fresh models and only the fallback is stale.
+    Single-bank build. The bank's own model is trained from its labelled outcomes. Only when the
+    bank does not yet have enough labelled data for that is the packaged starter model
+    (models/fraud) refreshed instead, from the same bank data, so scoring never runs on a model
+    that has gone stale. There is no cross-bank pooled model.
     """
-    per_tenant = await train_tenant_fraud_models(limit=limit)
+    per_bank = await train_tenant_fraud_models(limit=limit)
+    if int(per_bank.get("trained") or 0) > 0:
+        return {"bank_model": per_bank, "starter_model": {"ok": True, "skipped": "bank model trained"}}
 
-    shared: Dict[str, Any]
+    starter: Dict[str, Any]
     try:
         from app.tasks.fraud_train_scheduled import run_fraud_training
 
-        # Scoped to no tenant, so it pools every tenant's data — appropriate here and only
-        # here, because this model exists precisely for tenants that have no data of their own.
         os.environ.pop("FRAUD_TRAIN_TENANT_ID", None)
         os.environ.pop("FRAUD_MODEL_OUT_DIR", None)
-        shared = {"ok": True, "result": run_fraud_training(limit=limit, mode="real")}
-    except Exception as exc:  # noqa: BLE001 - a stale fallback must not fail the whole job
-        shared = {"ok": False, "error": str(exc)[:300]}
+        starter = {"ok": True, "result": run_fraud_training(limit=limit, mode="real")}
+    except Exception as exc:  # noqa: BLE001 - a stale starter model must not fail the whole job
+        starter = {"ok": False, "error": str(exc)[:300]}
         try:
             from app.observability import get_logger
 
-            get_logger(__name__).error("shared_fallback_retrain_failed", error=str(exc)[:300])
+            get_logger(__name__).error("starter_model_retrain_failed", error=str(exc)[:300])
         except Exception:  # noqa: BLE001
             pass
-
-    return {"per_tenant": per_tenant, "shared_fallback": shared}
+    return {"bank_model": per_bank, "starter_model": starter}

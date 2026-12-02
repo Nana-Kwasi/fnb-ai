@@ -40,28 +40,7 @@ async def assert_training_upload_allowed(
         raise HTTPException(
             status_code=422,
             detail=(
-                "strict_training_governance: an active tenant mapper is required for this model_type "
-                "before training tenant-scoped uploads. Create/activate a mapper or use a global upload "
-                "(omit tenant_id on upload)."
+                "strict_training_governance: an active data mapper is required for this model type "
+                "before training. Create and activate one in Model registry."
             ),
         )
-
-
-async def assert_global_pooled_uploads(
-    _db: AsyncSession,
-    *,
-    uploads: list[TrainingUpload],
-    model_type: str,
-) -> None:
-    if not uploads:
-        raise HTTPException(status_code=400, detail="global_pooled: no uploads.")
-    for u in uploads:
-        if u.model_type != model_type:
-            raise HTTPException(status_code=400, detail="global_pooled: model_type mismatch in upload set.")
-        meta = u.meta if isinstance(u.meta, dict) else {}
-        tid_raw = meta.get("tenant_id")
-        if tid_raw is not None and str(tid_raw).strip():
-            raise HTTPException(
-                status_code=400,
-                detail="global_pooled: all uploads must be global (no tenant_id in upload meta).",
-            )
