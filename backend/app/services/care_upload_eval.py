@@ -34,7 +34,14 @@ def _known_care_intents() -> set[str]:
         intents, _ = load_intent_rules(Path(__file__).resolve().parents[1] / "ml" / "data")
         found = {(r.get("id") or "").strip().upper() for r in intents if (r.get("id") or "").strip()}
         if found:
-            return found
+            # A routable intent and a trainable label are not the same set, and OUT_OF_SCOPE is
+            # the case that separates them. It must never be a routing destination — it owns no
+            # phrases, and when it briefly did (a copy-pasted row in the sheet) it competed with
+            # a real product intent for the same words. But it is exactly the label a bank needs
+            # in order to teach the classifier what NOT to answer, so a training upload tagged
+            # OUT_OF_SCOPE has to be accepted. Deriving this set from the routing rules alone
+            # dropped those rows silently.
+            return found | {"OUT_OF_SCOPE"}
     except Exception:  # noqa: BLE001 - fall back rather than block training
         pass
     # Only reached if the rules cannot be read at all.

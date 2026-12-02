@@ -123,6 +123,10 @@ async def pay(payload: PayIn):
         "location": payload.location,
         "device_id": payload.device_id,
         "ip_address": payload.ip_address,
+        # A card payment is money leaving the account. Stated rather than inferred: the platform
+        # treats a missing direction as unknown, and an unknown direction is what made "how much
+        # came in this month" unanswerable.
+        "direction": "debit",
         "timestamp": ts,
     }
     try:
@@ -253,6 +257,13 @@ async def transfer(payload: TransferIn, request: Request):
         "device_id": payload.device_id,
         "ip_address": ip,
         "channel": payload.channel or "MOBILE_APP",
+        # Scored from the sender's side, so this leg is the debit. The matching credit on the
+        # receiving account is written by the ledger, not here.
+        "direction": "debit",
+        # Who the money went to. Fraud detection on a transfer network is largely a question
+        # about the recipient — the same destination appearing across many senders is the
+        # signal — and without this the model can only see the sender's own behaviour.
+        "counterparty_ref": payload.to_account_id,
         "timestamp": ts,
     }
     try:

@@ -14,7 +14,8 @@ accepted, logged or displayed, which keeps the assistant outside PCI scope.
 import uuid
 from datetime import datetime
 
-from sqlalchemy import String, DateTime, ForeignKey, JSON, Index
+from decimal import Decimal
+from sqlalchemy import Boolean, String, DateTime, ForeignKey, JSON, Index, Numeric
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -50,6 +51,19 @@ class CustomerCard(Base):
     # Who last moved the status: "customer" (via care), "agent", "fraud_engine", "issuer".
     status_actor: Mapped[str | None] = mapped_column(String(30), nullable=True)
     status_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # ── Controls ────────────────────────────────────────────────────────────────────────
+    # A local mirror of what the bank's own system allows, not the authority on it. Nullable
+    # throughout: a bank that does not expose limits must produce "we don't hold that here"
+    # rather than a confident zero that a customer would read as a blocked card.
+    daily_limit: Mapped[Decimal | None] = mapped_column(Numeric(18, 2), nullable=True)
+    limit_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    online_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    international_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    contactless_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    controls_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     metadata_: Mapped[dict] = mapped_column("metadata", JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)

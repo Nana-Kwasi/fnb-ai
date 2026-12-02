@@ -5,6 +5,8 @@ from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings
 
 _BACKEND_ROOT = Path(__file__).resolve().parent.parent
+#: The value the repository ships. Never used to sign anything; see Settings._no_placeholder_signing_key.
+_PLACEHOLDER_SECRET_KEY = "change-me-in-production"
 _DEFAULT_ENV_FILE = _BACKEND_ROOT / ".env"
 _PROD_ENV_FILE = _BACKEND_ROOT / ".env.production"
 
@@ -55,7 +57,22 @@ class Settings(BaseSettings):
     # not split the roles yet.
     admin_database_url: str = ""
     redis_url: str = "redis://localhost:6379"
-    secret_key: str = "change-me-in-production"
+    secret_key: str = _PLACEHOLDER_SECRET_KEY
+    # How far a /fraud/score timestamp may sit from the server clock. Velocity windows are
+    # measured back from it, so an unbounded caller-supplied time defeats velocity rules.
+    fraud_timestamp_max_past_seconds: int = 900
+    fraud_timestamp_max_future_seconds: int = 120
+    # A customer's "yes, it was me" is held out of training this long, so a scam victim who
+    # realises later can still dispute it before it teaches the model the scam is normal.
+    fraud_customer_authorised_hold_days: int = 45
+    # Comma-separated CIDRs of reverse proxies / load balancers in front of this API. Only
+    # requests arriving from these may set the client address via X-Forwarded-For; anyone else
+    # could put any address there and walk past a bank's API IP allowlist.
+    trusted_proxy_cidrs: str = "127.0.0.1/32,::1/128"
+    # Encrypts credentials stored on connector rows. Set this in any real deployment:
+    # it can then be rotated without invalidating sessions. Blank falls back to
+    # secret_key, which works immediately but ties the two together — see secret_box.
+    connector_secret_key: str = ""
     model_path: str = "/models/Phi-3-mini-4k-instruct-q4.gguf"
     care_jwt_secret: str = "dev-care-secret-change-me"
     strict_model_loading: bool = True
@@ -82,7 +99,38 @@ class Settings(BaseSettings):
     #   CARE_LLM_BASE_URL=https://api.deepinfra.com/v1/openai
     #   CARE_LLM_MODEL=mistralai/Mistral-7B-Instruct-v0.2   (hosted id, not a .gguf filename)
     care_llm_base_url: str = ""
+
+    # Where this API is reachable from the public internet, e.g. https://api.yourdomain.com
+    #
+    # Only used to build absolute URLs for things fetched by something outside the platform —
+    # today that is the bank logo in a booking email, which Gmail requests anonymously from
+    # its own servers. An email has no origin to resolve a relative path against, so without
+    # this the logo is simply omitted and the template falls back to a lettermark rather than
+    # rendering a broken image.
+    public_base_url: str = ""
     care_llm_api_key: str = ""
+
+    # ── Translation ────────────────────────────────────────────────────────────────────────
+    #
+    # A separate model from the care LLM, on the same endpoint and key. Separate because the two
+    # jobs have opposite requirements: the care model is chosen for how it words a banking
+    # answer, a translator is chosen for fidelity and speed and must not be creative at all.
+    #
+    # Mistral-Small-3.2-24B measured fastest of the candidates on DeepInfra (TTFT ~0.9s against
+    # 1.2s for Llama-3.1-8B and 2.8s for Qwen2.5-72B) and preserved every reference code,
+    # amount and currency in the test set. Being a French lab's model does no harm on FR/PT.
+    # Questions about the reply just given ("which one is the closest?"). Mistral-7B, asked for one
+    # sentence, copied the whole ATM list back; the 24B model follows the instruction. One short
+    # call, only on a follow-up, on the same endpoint and key.
+    care_followup_model: str = "mistralai/Mistral-Small-3.2-24B-Instruct-2506"
+    care_translate_enabled: bool = True
+    care_translate_model: str = "mistralai/Mistral-Small-3.2-24B-Instruct-2506"
+    # Long enough for the longest thing the assistant sends. A transaction list runs past 1,100
+    # characters and took over 20s to translate on a cold connection, which tripped the old
+    # timeout and dropped a French customer back to an English list. Falling back to English is
+    # the right failure, but it should be a real outage that causes it, not an ordinary long
+    # reply.
+    care_translate_timeout_seconds: float = 35.0
     # Reaching a hosted endpoint either works quickly or is broken, so connecting is bounded
     # far tighter than generating: a dead host must fall back to the deterministic engine in
     # seconds, while a legitimate 320-token reply is allowed the full timeout below.
@@ -110,6 +158,38 @@ class Settings(BaseSettings):
     # is a deliberate trade rather than a default. Turning it off restores the previous
     # behaviour exactly.
     care_llm_intent_router_enabled: bool = False
+    # ── Voice ──────────────────────────────────────────────────────────────────────────────
+    #
+    # Speech in and out around the care engine, on the same DeepInfra endpoint and key as the
+    # care LLM. Voice is a transport, not a second brain: the customer's words are transcribed
+    # and sent through the exact chat path (consent gates, emergency flow, grounding), and the
+    # reply that path wrote is what gets spoken. Nothing here decides anything.
+    #
+    # Measured from Accra on an LTE hotspot (2026-10-09): 1.7-2.4s per clip round trip for any
+    # of the hosted recognisers, most of it network; Kokoro 2.4-3.4s per sentence.
+    care_voice_enabled: bool = True
+    # Whisper, not Voxtral. Voxtral (Mistral) heard short accented phrases better on the
+    # customer's clips ("Home loan." where Whisper wrote "Homeloo"), but it is a chat model that
+    # transcribes, and on an unclear clip it *answered* instead: the customer said "online" and
+    # their bubble read "Hello! How can I assist you today? …", every time, with or without a
+    # prompt. A recogniser that can invent the customer's words — including a "yes" they never
+    # said — is not usable for banking. Whisper returned "" on the same clip.
+    care_voice_stt_model: str = "openai/whisper-large-v3-turbo"
+    care_voice_stt_fallback_model: str = "openai/whisper-large-v3-turbo"
+    care_voice_tts_model: str = "hexgrad/Kokoro-82M"
+    care_voice_tts_voice: str = "af_heart"
+    care_voice_timeout_seconds: float = 20.0
+    # A spoken question is seconds long; a minute is already a monologue. The cap bounds what
+    # one request can spend and what one upload can hold in memory.
+    care_voice_max_upload_bytes: int = 5 * 1024 * 1024
+    # One sentence or two per synthesis call. The client splits the reply into sentences and
+    # asks for each, so the first one plays while the rest are made.
+    care_voice_max_tts_chars: int = 600
+    # Local diagnosis only. When set, every clip and Whisper's full answer are kept in this
+    # directory so transcription can be judged against what was actually said. Customer audio is
+    # personal data: never set this anywhere but a developer's own machine.
+    care_voice_debug_dir: str = ""
+
     # Generation bounds shared by all providers.
     care_llm_max_tokens: int = 320
     care_llm_temperature: float = 0.2
@@ -217,7 +297,52 @@ class Settings(BaseSettings):
     #
     # Turn this on where RAM is comfortable and first-turn latency matters. Leave it off on
     # small or port-scan-sensitive hosts (Render), and on any box also serving the local LLM.
+    #
+    # TESTED 2026-08-23 on the 8GB dev machine, and it still cannot be the default here.
+    #
+    # It was switched to True on the reasoning that (a) care moved to DeepInfra so the resident
+    # 4.4GB local LLM is gone, and (b) preloading moves WHEN the encoder loads rather than
+    # adding memory, since the first care turn loads it lazily anyway.
+    #
+    # Both points are true and the boot still hung. Two attempts, one with the training job
+    # running and one on an otherwise-idle box, both stalled past nine minutes at the torch
+    # load with ~130MB free, and the port never bound. The original warning above is accurate:
+    # on this hardware a slow first turn is survivable and a boot that never finishes is not.
+    #
+    # It was NOT a network stall — the weights are cached locally and the loader is now pinned
+    # offline (see knowledge_search.prefer_cached_encoder), which removed that variable and
+    # changed nothing. It is RAM.
+    #
+    # What staying off costs: care routing's stage two (app/ml/intent_search.py) refuses to run
+    # unless its index is already warm, because route() is called synchronously inside an async
+    # request handler and must never load torch there. So held-out paraphrase recall is 46.4%
+    # here instead of the 78.6% the feature is calibrated to deliver. The feature is built and
+    # tested; it is waiting on memory, not on code.
+    #
+    # Set PRELOAD_CARE_ENCODER_ON_STARTUP=true on a host with real headroom (rule of thumb:
+    # ~1GB free at boot beyond the usual working set) and confirm the port binds before
+    # relying on it.
     preload_care_encoder_on_startup: bool = False
+
+    # Allow the knowledge-base encoder to be loaded at all.
+    #
+    # Separate from the preload flag above, which only decides *when* it loads. This decides
+    # whether it may load at any point, and it exists because the lazy path has a failure mode
+    # the retry logic in knowledge_search cannot see: on a host with no memory headroom the
+    # load does not raise, it *stalls*. SentenceTransformer never returns, the event loop it
+    # was called from never runs again, and the whole API stops answering — fraud scoring and
+    # transfers included, because they share the process. Observed twice on an 8GB machine
+    # with swap exhausted: the port stayed bound, health checks timed out past 60s, and the
+    # process would not respond to SIGTERM.
+    #
+    # Everything downstream already treats a missing encoder as normal: get_embedder() returns
+    # None, retrieval returns no chunks, and care answers without knowledge-base grounding.
+    # That is a real loss — the assistant stops quoting the bank's published policy — but it is
+    # a smaller loss than the platform being down, and it is reversible with a restart.
+    #
+    # Set CARE_KB_ENCODER_ENABLED=false on a host that cannot afford torch alongside the rest
+    # of the stack. Leave it true anywhere with headroom.
+    care_kb_encoder_enabled: bool = True
 
     # When false, OpenAPI /docs and /redoc are disabled (recommended for public production APIs).
     expose_openapi: bool = True
@@ -289,6 +414,36 @@ class Settings(BaseSettings):
     malware_scan_webhook_url: str = ""
     malware_scan_timeout_seconds: int = 6
     malware_scan_require_clean: bool = False
+
+    @field_validator("secret_key", mode="after")
+    @classmethod
+    def _no_placeholder_signing_key(cls, v, info):
+        """Never sign platform JWTs with the key printed in this file.
+
+        The placeholder used to be accepted everywhere except a production deployment that also
+        opted in to ENFORCE_PRODUCTION_HARDENING. Forgetting either variable left every JWT
+        forgeable by anyone who has read the repository. Now:
+
+        * ENVIRONMENT=production with no real key: kept as-is so startup refuses (see
+          production_hardening.assert_production_hardening), loudly, instead of running.
+        * anything else: replaced with a random per-process key. Sessions do not survive a
+          restart, which is the nudge to set SECRET_KEY, but nothing is ever signed with a
+          publicly known value.
+        """
+        value = (v or "").strip()
+        if value and value != _PLACEHOLDER_SECRET_KEY:
+            return value
+        env = str((info.data or {}).get("environment") or "").strip().lower()
+        if env == "production":
+            return value
+        import logging
+        import secrets as _secrets
+
+        logging.getLogger(__name__).warning(
+            "SECRET_KEY is unset or the repository placeholder; using a random per-process key. "
+            "Set SECRET_KEY so platform sessions survive restarts."
+        )
+        return _secrets.token_urlsafe(48)
 
     @field_validator("calibration_activation_min_auc", mode="before")
     @classmethod

@@ -21,16 +21,26 @@ from app.models.fraud_extra import (
 from app.models.action_connector import TenantActionConnector
 from app.models.card import CustomerCard
 from app.models.push_token import CustomerPushToken, PUSH_PLATFORMS
+from app.models.care_feedback import (
+    CareFeedback,
+    FEEDBACK_SOURCES,
+    SOURCE_AFTER_CHAT,
+    SOURCE_AFTER_HANDOFF,
+)
 from app.models.care_escalation import (
     CareEscalation,
     ESCALATION_MODES,
     ESCALATION_PRIORITIES,
     ESCALATION_STATUSES,
 )
+from app.models.loan import LoanApplication, LoanProduct
+from app.models.location import BankArea, BankLocation
+from app.models.product_specialist import AdvisorBooking, ProductSpecialist
 from app.models.care_upload import CareUpload
 from app.models.chat import ChatSession, ChatMessage
 from app.models.knowledge import KnowledgeChunk
 from app.models.audit import AuditLog
+from app.models.security_controls import AccountLockdown, SecurityChangeRequest, TenantEmergencyState
 from app.models.training_data import TrainingUpload, TrainingUploadRow
 from app.models.reporting import ReportJob, ReportPreset
 from app.models.model_registry import ModelRegistry, TenantMapper, InferenceTrace
@@ -49,6 +59,12 @@ from app.models.tenant_extended import (
 )
 
 __all__ = [
+    "ProductSpecialist",
+    "LoanProduct",
+    "LoanApplication",
+    "BankLocation",
+    "BankArea",
+    "AdvisorBooking",
     "TenantBank",
     "PlatformUser",
     "PlatformUserTenant",
@@ -72,6 +88,10 @@ __all__ = [
     "CustomerCard",
     "CareEscalation",
     "CustomerPushToken",
+    "CareFeedback",
+    "FEEDBACK_SOURCES",
+    "SOURCE_AFTER_CHAT",
+    "SOURCE_AFTER_HANDOFF",
     "PUSH_PLATFORMS",
     "ESCALATION_MODES",
     "ESCALATION_PRIORITIES",

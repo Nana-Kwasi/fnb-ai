@@ -1,130 +1,182 @@
 {
   "overall": {
     "n": 1000,
-    "fraud_rate": 0.214,
-    "auc": 0.9861,
-    "block_rate": 0.184,
-    "fpr": 0.0,
-    "tpr": 0.8598,
-    "tp": 184,
-    "fp": 0,
-    "fn": 30,
-    "tn": 786
+    "fraud_rate": 0.145,
+    "auc": 0.9253,
+    "block_rate": 0.105,
+    "fpr": 0.0012,
+    "tpr": 0.7172,
+    "tp": 104,
+    "fp": 1,
+    "fn": 41,
+    "tn": 854
   },
-  "by_country": {},
+  "by_country": {
+    "GH": {
+      "n": 899,
+      "fraud_rate": 0.1257,
+      "auc": 0.9227,
+      "block_rate": 0.0879,
+      "fpr": 0.0013,
+      "tpr": 0.6903,
+      "tp": 78,
+      "fp": 1,
+      "fn": 35,
+      "tn": 785
+    }
+  },
   "by_merchant_risk": {
     "standard": {
-      "n": 1000,
-      "fraud_rate": 0.214,
-      "auc": 0.9861,
-      "block_rate": 0.184,
+      "n": 954,
+      "fraud_rate": 0.1143,
+      "auc": 0.9033,
+      "block_rate": 0.0744,
+      "fpr": 0.0012,
+      "tpr": 0.6422,
+      "tp": 70,
+      "fp": 1,
+      "fn": 39,
+      "tn": 844
+    },
+    "high_risk": {
+      "n": 46,
+      "fraud_rate": 0.7826,
+      "auc": 0.9667,
+      "block_rate": 0.7391,
       "fpr": 0.0,
-      "tpr": 0.8598,
-      "tp": 184,
+      "tpr": 0.9444,
+      "tp": 34,
       "fp": 0,
-      "fn": 30,
-      "tn": 786
+      "fn": 2,
+      "tn": 10
     }
   },
   "by_hour_quartile": {
     "night_00_06": {
-      "n": 280,
-      "fraud_rate": 0.1571,
-      "auc": 0.9775,
-      "block_rate": 0.1357,
-      "fpr": 0.0,
-      "tpr": 0.8636,
-      "tp": 38,
-      "fp": 0,
-      "fn": 6,
-      "tn": 236
+      "n": 134,
+      "fraud_rate": 0.4254,
+      "auc": 0.9909,
+      "block_rate": 0.3955,
+      "fpr": 0.013,
+      "tpr": 0.9123,
+      "tp": 52,
+      "fp": 1,
+      "fn": 5,
+      "tn": 76
     },
     "morning_06_12": {
-      "n": 156,
-      "fraud_rate": 0.2692,
-      "auc": 1.0,
-      "block_rate": 0.2692,
+      "n": 268,
+      "fraud_rate": 0.1306,
+      "auc": 0.8259,
+      "block_rate": 0.0634,
       "fpr": 0.0,
-      "tpr": 1.0,
-      "tp": 42,
-      "fp": 0,
-      "fn": 0,
-      "tn": 114
-    },
-    "afternoon_12_18": {
-      "n": 280,
-      "fraud_rate": 0.3214,
-      "auc": 1.0,
-      "block_rate": 0.3,
-      "fpr": 0.0,
-      "tpr": 0.9333,
-      "tp": 84,
-      "fp": 0,
-      "fn": 6,
-      "tn": 190
-    },
-    "evening_18_24": {
-      "n": 284,
-      "fraud_rate": 0.1338,
-      "auc": 0.9365,
-      "block_rate": 0.0704,
-      "fpr": 0.0,
-      "tpr": 0.5263,
-      "tp": 20,
+      "tpr": 0.4857,
+      "tp": 17,
       "fp": 0,
       "fn": 18,
-      "tn": 246
+      "tn": 233
+    },
+    "afternoon_12_18": {
+      "n": 416,
+      "fraud_rate": 0.0625,
+      "auc": 0.8601,
+      "block_rate": 0.0264,
+      "fpr": 0.0,
+      "tpr": 0.4231,
+      "tp": 11,
+      "fp": 0,
+      "fn": 15,
+      "tn": 390
+    },
+    "evening_18_24": {
+      "n": 182,
+      "fraud_rate": 0.1484,
+      "auc": 0.9944,
+      "block_rate": 0.1319,
+      "fpr": 0.0,
+      "tpr": 0.8889,
+      "tp": 24,
+      "fp": 0,
+      "fn": 3,
+      "tn": 155
     }
   },
   "by_amount_tier": {
     "micro": {
-      "n": 18,
-      "fraud_rate": 0.0,
-      "auc": null,
-      "block_rate": 0.0,
-      "fpr": 0.0,
-      "tpr": 0.0,
-      "tp": 0,
-      "fp": 0,
-      "fn": 0,
-      "tn": 18
+      "n": 135,
+      "fraud_rate": 0.4519,
+      "auc": 0.9889,
+      "block_rate": 0.3926,
+      "fpr": 0.0135,
+      "tpr": 0.8525,
+      "tp": 52,
+      "fp": 1,
+      "fn": 9,
+      "tn": 73
     },
     "small": {
-      "n": 72,
-      "fraud_rate": 0.0,
-      "auc": null,
-      "block_rate": 0.0,
+      "n": 638,
+      "fraud_rate": 0.0643,
+      "auc": 0.7578,
+      "block_rate": 0.0219,
       "fpr": 0.0,
-      "tpr": 0.0,
-      "tp": 0,
+      "tpr": 0.3415,
+      "tp": 14,
       "fp": 0,
-      "fn": 0,
-      "tn": 72
+      "fn": 27,
+      "tn": 597
     },
     "medium": {
-      "n": 726,
-      "fraud_rate": 0.0413,
-      "auc": 0.8879,
-      "block_rate": 0.0,
+      "n": 185,
+      "fraud_rate": 0.2054,
+      "auc": 0.9907,
+      "block_rate": 0.1892,
       "fpr": 0.0,
-      "tpr": 0.0,
-      "tp": 0,
+      "tpr": 0.9211,
+      "tp": 35,
       "fp": 0,
-      "fn": 30,
-      "tn": 696
+      "fn": 3,
+      "tn": 147
     },
     "large": {
-      "n": 184,
-      "fraud_rate": 1.0,
-      "auc": null,
-      "block_rate": 1.0,
+      "n": 37,
+      "fraud_rate": 0.1351,
+      "auc": 0.9313,
+      "block_rate": 0.0811,
       "fpr": 0.0,
-      "tpr": 1.0,
-      "tp": 184,
+      "tpr": 0.6,
+      "tp": 3,
       "fp": 0,
-      "fn": 0,
-      "tn": 0
+      "fn": 2,
+      "tn": 32
     }
   },
-  "disparate_impact_flags": []
+  "disparate_impact_flags": [],
+  "by_country_excluded_small_strata": {
+    "AE": 6,
+    "CI": 21,
+    "CN": 7,
+    "DE": 10,
+    "GB": 7,
+    "KE": 15,
+    "NG": 5,
+    "SN": 18,
+    "US": 1,
+    "ZA": 11
+  },
+  "disparate_impact_insufficient": {
+    "by_merchant_risk": {
+      "high_risk": "10 legitimate transactions (<100)"
+    },
+    "by_hour_quartile": {
+      "night_00_06": "77 legitimate transactions (<100)",
+      "afternoon_12_18": "only 0 false positive(s) (<5)",
+      "evening_18_24": "only 0 false positive(s) (<5)"
+    },
+    "by_amount_tier": {
+      "micro": "74 legitimate transactions (<100)",
+      "large": "32 legitimate transactions (<100)",
+      "medium": "only 0 false positive(s) (<5)"
+    }
+  }
 }

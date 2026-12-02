@@ -5,3 +5,10 @@ __pycache__
 *.pyo
 *.pyd
 *.db
+
+# Never ship a local language model. It is 4.1 GB and the hosted path never opens it.
+*.gguf
+models/llm/
+# Local-only files that must not reach an image.
+.env
+.env.*

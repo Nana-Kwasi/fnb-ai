@@ -1,3 +1,11 @@
+{"text": "Hello, where is the nearest ATM?", "intent": "BRANCH_ATM"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Which ATM is closed to me", "intent": "BRANCH_ATM"}
+{"text": "Which ATM is closed to me", "intent": "BRANCH_ATM"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "What's my balance?", "intent": "BALANCE_INQUIRY"}
 {"text": "what are your overdraft charges", "intent": "OVERDRAFT"}
 {"text": "what are the branch opening hours", "intent": "BRANCH_ATM"}
 {"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
@@ -5,45 +13,230 @@
 {"text": "pull all fraud on my account", "intent": "SECURITY_GUIDANCE"}
 {"text": "Raise dispute", "intent": "FRAUD_DISPUTE"}
 {"text": "View transactions", "intent": "TRANSACTION_HISTORY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "Phone update", "intent": "PHONE_UPDATE"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
 {"text": "what do I need to apply for a personal loan", "intent": "LOAN_APPLICATION"}
+{"text": "Which ATM is closed to me", "intent": "BRANCH_ATM"}
+{"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Olá, qual é o meu saldo?", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to make a complaint about how i was treated", "intent": "COMPLAINT"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
 {"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
 {"text": "what is my balance?", "intent": "BALANCE_INQUIRY"}
 {"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
-{"text": "what is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "Raise a new case", "intent": "HUMAN_ESCALATION"}
 {"text": "my card was used by someone else", "intent": "FRAUD_DISPUTE"}
 {"text": "I want to speak to a human agent", "intent": "HUMAN_ESCALATION"}
 {"text": "yes", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
 {"text": "someone used my card", "intent": "FRAUD_DISPUTE"}
 {"text": "I want to speak to a human agent", "intent": "HUMAN_ESCALATION"}
 {"text": "yes", "intent": "HUMAN_ESCALATION"}
+{"text": "What is the closet atm", "intent": "BRANCH_ATM"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "I want to speak to a human agent", "intent": "HUMAN_ESCALATION"}
+{"text": "yes", "intent": "HUMAN_ESCALATION"}
+{"text": "Hello, what is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Olá, qual é o meu saldo?", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to a human agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Raise a new case", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Phone update", "intent": "PHONE_UPDATE"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "The agent acted very rude to me", "intent": "COMPLAINT"}
+{"text": "FNB-28HTA", "intent": "COMPLAINT"}
+{"text": "Which ATM is closed to me", "intent": "BRANCH_ATM"}
+{"text": "Use my location", "intent": "BRANCH_ATM"}
+{"text": "what are your fees for international transfers", "intent": "TRANSFER_FEES"}
+{"text": "how do i invest my money", "intent": "INVESTMENTS"}
+{"text": "i want to invest", "intent": "INVESTMENTS"}
+{"text": "Advice on scams and staying safe", "intent": "SECURITY_GUIDANCE"}
+{"text": "what is the closet atm", "intent": "BRANCH_ATM"}
+{"text": "what is the closet atm", "intent": "BRANCH_ATM"}
+{"text": "i am in lapaz", "intent": "BRANCH_ATM"}
+{"text": "Ask something else", "intent": "BRANCH_ATM"}
+{"text": "what is the closet atm", "intent": "BRANCH_ATM"}
+{"text": "what is the closet atm", "intent": "BRANCH_ATM"}
+{"text": "what is the closet atm", "intent": "BRANCH_ATM"}
+{"text": "what is the closet atm", "intent": "BRANCH_ATM"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to a human agent", "intent": "HUMAN_ESCALATION"}
 {"text": "where do I see my balance", "intent": "BALANCE_INQUIRY"}
 {"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Olá, qual é o meu saldo?", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Advice on scams and staying safe", "intent": "SECURITY_GUIDANCE"}
+{"text": "i got sms asking for otp", "intent": "SECURITY_GUIDANCE"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "yes", "intent": "HUMAN_ESCALATION"}
+{"text": "i want to talk to a human agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Raise a new case", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
 {"text": "show me my transactions today", "intent": "TRANSACTION_HISTORY"}
 {"text": "how many transactions did I make this month", "intent": "TRANSACTION_HISTORY"}
 {"text": "were any of my transactions flagged as fraud", "intent": "FRAUD_DISPUTE"}
 {"text": "can I download a pdf statement", "intent": "TRANSACTION_HISTORY"}
+{"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
 {"text": "I want to talk to a human agent about this", "intent": "HUMAN_ESCALATION"}
 {"text": "yes", "intent": "HUMAN_ESCALATION"}
 {"text": "can I speak to someone please", "intent": "HUMAN_ESCALATION"}
-{"text": "what are the branch opening hours", "intent": "BRANCH_ATM"}
 {"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "tell me about your savings accounts", "intent": "SAVINGS_PRODUCTS"}
+{"text": "can you close that ticket for me?", "intent": "ACCOUNT_CLOSURE"}
+{"text": "what is myb balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "what is the nearest ATM arounf me", "intent": "BRANCH_ATM"}
+{"text": "what is the nearest ATM arounf me", "intent": "BRANCH_ATM"}
+{"text": "i am accra", "intent": "BRANCH_ATM"}
+{"text": "accra central", "intent": "BRANCH_ATM"}
+{"text": "what time does accra main branch close", "intent": "BRANCH_ATM"}
+{"text": "which atm is close to me", "intent": "BRANCH_ATM"}
+{"text": "which atm is close to me", "intent": "BRANCH_ATM"}
+{"text": "which atm is close to me", "intent": "BRANCH_ATM"}
+{"text": "Hi", "intent": "BRANCH_ATM"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "What is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "What is the nearest atm here", "intent": "BRANCH_ATM"}
+{"text": "What is the nearest atm here", "intent": "BRANCH_ATM"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Raise a new case", "intent": "HUMAN_ESCALATION"}
+{"text": "What is the closet atm loca", "intent": "BRANCH_ATM"}
+{"text": "What is the closet atm location", "intent": "BRANCH_ATM"}
+{"text": "What is the closet atm location", "intent": "BRANCH_ATM"}
+{"text": "what is tyw closet atm sround me", "intent": "BRANCH_ATM"}
+{"text": "What is the closet atm", "intent": "BRANCH_ATM"}
+{"text": "which atm is closest to me", "intent": "BRANCH_ATM"}
+{"text": "Use my location", "intent": "BRANCH_ATM"}
+{"text": "What is the closet atm", "intent": "BRANCH_ATM"}
+{"text": "what are the branch opening hours", "intent": "BRANCH_ATM"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Hello, what is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the nearest ATM", "intent": "BRANCH_ATM"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "What is my account balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
 {"text": "How do I reset my PIN?", "intent": "PIN_RESET"}
 {"text": "I think someone is trying to scam me by sms asking for my OTP", "intent": "SECURITY_GUIDANCE"}
 {"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
 {"text": "I want to speak to a human agent", "intent": "HUMAN_ESCALATION"}
 {"text": "yes", "intent": "HUMAN_ESCALATION"}
+{"text": "Hello, what is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the nearest ATM", "intent": "BRANCH_ATM"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Hello, what is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Olá, qual é o meu saldo?", "intent": "BALANCE_INQUIRY"}
+{"text": "yes", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Phone update", "intent": "PHONE_UPDATE"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "Which ATM is closed to me", "intent": "BRANCH_ATM"}
+{"text": "Use my location", "intent": "BRANCH_ATM"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "i want to talk to a human agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Raise a new case", "intent": "HUMAN_ESCALATION"}
+{"text": "What is my account balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "what is the closer atm", "intent": "BRANCH_ATM"}
 {"text": "help me increase my credit limit to 15000 cedis", "intent": "CREDIT_LIMIT"}
+{"text": "What's my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "Check my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
 {"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "i want to make a complaint about how i was treated", "intent": "COMPLAINT"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Hello, what is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "What is my account balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
 {"text": "Fraud", "intent": "FRAUD_DISPUTE"}
 {"text": "Yes", "intent": "HUMAN_ESCALATION"}
 {"text": "Tell me more about first national\tbank ghana", "intent": "COMPLAINT"}
 {"text": "Fraud", "intent": "FRAUD_DISPUTE"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "what time does the branch close", "intent": "BRANCH_ATM"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
 {"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "What is my account balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
 {"text": "I want to speak to a human agent", "intent": "HUMAN_ESCALATION"}
 {"text": "yes", "intent": "HUMAN_ESCALATION"}
 {"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "i want to make a complaint, the agent was rude to me", "intent": "COMPLAINT"}
+{"text": "tell me about your savings accounts", "intent": "SAVINGS_PRODUCTS"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
 {"text": "branch hours", "intent": "BRANCH_ATM"}
+{"text": "unfreeze it", "intent": "CARD_BLOCK"}
 {"text": "What time does the branch closes", "intent": "BRANCH_ATM"}
+{"text": "Check my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Never mind, carry on", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "my card was used by someone", "intent": "FRAUD_DISPUTE"}
+{"text": "I want a human agent", "intent": "HUMAN_ESCALATION"}
+{"text": "yes", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Olá, qual é o meu saldo?", "intent": "BALANCE_INQUIRY"}
+{"text": "Advice on scams and staying safe", "intent": "SECURITY_GUIDANCE"}
+{"text": "Which ATM is closed to me", "intent": "BRANCH_ATM"}
+{"text": "Check my location and tell me which atm is closed to me", "intent": "BRANCH_ATM"}
+{"text": "what is the closer atm", "intent": "BRANCH_ATM"}
+{"text": "yes", "intent": "BRANCH_ATM"}
+{"text": "What is the closer atm", "intent": "BRANCH_ATM"}
+{"text": "What is the closer atm", "intent": "BRANCH_ATM"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Which atm is closest", "intent": "BRANCH_ATM"}
+{"text": "Which atm is closest", "intent": "BRANCH_ATM"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Raise a new case", "intent": "HUMAN_ESCALATION"}
+{"text": "Talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Raise a new case", "intent": "HUMAN_ESCALATION"}
+{"text": "Balance inquiry", "intent": "BALANCE_INQUIRY"}
+{"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "What is the closest ATM?", "intent": "BRANCH_ATM"}
+{"text": "What is the closest ATM?", "intent": "BRANCH_ATM"}
+{"text": "what's my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Tell me the closest ATM.", "intent": "BRANCH_ATM"}
+{"text": "Tell me the closest ATM.", "intent": "BRANCH_ATM"}
 {"text": "Check my balance for me", "intent": "BALANCE_INQUIRY"}
 {"text": "Did fraud happens on my account?", "intent": "FRAUD_DISPUTE"}
 {"text": "Check my balance for me", "intent": "BALANCE_INQUIRY"}
@@ -52,16 +245,78 @@
 {"text": "I did not make this payment", "intent": "FRAUD_DISPUTE"}
 {"text": "Check my transactions for me", "intent": "TRANSACTION_HISTORY"}
 {"text": "Do you know history of Ghana?", "intent": "TRANSACTION_HISTORY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
 {"text": "How do I reset my PIN?", "intent": "PIN_RESET"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
 {"text": "i want to talk to customer service", "intent": "CONTACT_SUPPORT"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Olá, qual é o meu saldo?", "intent": "BALANCE_INQUIRY"}
+{"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
 {"text": "what time do you close on saturday", "intent": "BRANCH_ATM"}
 {"text": "how much is the unarranged overdraft fee", "intent": "BALANCE_INQUIRY"}
 {"text": "how long does a card replacement take", "intent": "CARD_BLOCK"}
 {"text": "what is my daily atm limit", "intent": "BRANCH_ATM"}
 {"text": "Fraud", "intent": "FRAUD_DISPUTE"}
 {"text": "Fraud", "intent": "FRAUD_DISPUTE"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "what is the nearest ATM machine", "intent": "BRANCH_ATM"}
+{"text": "what is the nearest ATM machine", "intent": "BRANCH_ATM"}
+{"text": "What is the nearest ATM", "intent": "BRANCH_ATM"}
+{"text": "What is the nearest ATM", "intent": "BRANCH_ATM"}
+{"text": "Yes", "intent": "HUMAN_ESCALATION"}
+{"text": "find me the nearest atm", "intent": "BRANCH_ATM"}
+{"text": "Find me the nearest atm", "intent": "BRANCH_ATM"}
+{"text": "Tell me the nearest ATM location", "intent": "BRANCH_ATM"}
+{"text": "tell me the nearest ATM", "intent": "BRANCH_ATM"}
+{"text": "Tell me the nearest atm", "intent": "BRANCH_ATM"}
+{"text": "Not now", "intent": "BRANCH_ATM"}
+{"text": "Pokuase", "intent": "BRANCH_ATM"}
+{"text": "Pokuase", "intent": "BRANCH_ATM"}
+{"text": "Kaneshie", "intent": "BRANCH_ATM"}
+{"text": "Find me the nearest ATM", "intent": "BRANCH_ATM"}
+{"text": "Find me the nearest ATM", "intent": "BRANCH_ATM"}
+{"text": "Kwashieman", "intent": "BRANCH_ATM"}
+{"text": "Kumasi", "intent": "BRANCH_ATM"}
+{"text": "Kasoa", "intent": "BRANCH_ATM"}
+{"text": "What is my balance now", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "i want to talk to a human agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Raise a new case", "intent": "HUMAN_ESCALATION"}
+{"text": "which atm is closest to me", "intent": "BRANCH_ATM"}
+{"text": "Use my location", "intent": "BRANCH_ATM"}
 {"text": "I want to speak to a human agent", "intent": "HUMAN_ESCALATION"}
 {"text": "yes", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "tell me about your mortgage rates", "intent": "MORTGAGE"}
+{"text": "Branch or ATM locations", "intent": "BRANCH_ATM"}
+{"text": "Find branch/ATM in app", "intent": "BRANCH_ATM"}
+{"text": "Call contact centre", "intent": "CONTACT_SUPPORT"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Yes", "intent": "HUMAN_ESCALATION"}
+{"text": "32 day interest plus", "intent": "SAVINGS_PRODUCTS"}
+{"text": "Tell me about 32 Day Interest Plus", "intent": "SAVINGS_PRODUCTS"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "What is my account balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
 {"text": "There is fraud on my account", "intent": "FRAUD_DISPUTE"}
 {"text": "Freeze card", "intent": "CARD_BLOCK"}
 {"text": "Contact support", "intent": "CONTACT_SUPPORT"}
@@ -69,20 +324,47 @@
 {"text": "Yes", "intent": "HUMAN_ESCALATION"}
 {"text": "Give me general advice on how to secure my account", "intent": "SECURITY_GUIDANCE"}
 {"text": "I have been frauded", "intent": "FRAUD_DISPUTE"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
 {"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
 {"text": "My card was used by someone else", "intent": "FRAUD_DISPUTE"}
 {"text": "I want to speak to a human agent", "intent": "HUMAN_ESCALATION"}
 {"text": "yes", "intent": "HUMAN_ESCALATION"}
 {"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Yes", "intent": "HUMAN_ESCALATION"}
+{"text": "Hello, where is the nearest ATM?", "intent": "BRANCH_ATM"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
 {"text": "I want to speak to a human agent", "intent": "HUMAN_ESCALATION"}
 {"text": "yes", "intent": "HUMAN_ESCALATION"}
 {"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "which atm is closest to me", "intent": "BRANCH_ATM"}
+{"text": "Use my location", "intent": "BRANCH_ATM"}
 {"text": "what are your overdraft charges", "intent": "OVERDRAFT"}
+{"text": "Raise a new case", "intent": "HUMAN_ESCALATION"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "What is the closet atm", "intent": "BRANCH_ATM"}
+{"text": "What's my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
 {"text": "I want to speak to a human agent", "intent": "HUMAN_ESCALATION"}
 {"text": "yes", "intent": "HUMAN_ESCALATION"}
 {"text": "How do I reset my PIN?", "intent": "PIN_RESET"}
 {"text": "I think someone is trying to scam me by sms asking for my OTP", "intent": "SECURITY_GUIDANCE"}
 {"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "What's my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to a human agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Raise a new case", "intent": "HUMAN_ESCALATION"}
 {"text": "View transactions", "intent": "TRANSACTION_HISTORY"}
 {"text": "Any fraud on my account", "intent": "SECURITY_GUIDANCE"}
 {"text": "I got sms asking for otp", "intent": "SECURITY_GUIDANCE"}
@@ -90,16 +372,54 @@
 {"text": "Freeze card", "intent": "CARD_BLOCK"}
 {"text": "Contact support", "intent": "CONTACT_SUPPORT"}
 {"text": "Is my account safe", "intent": "SECURITY_GUIDANCE"}
+{"text": "i want to talk to a human agent", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Hello, what is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Olá, qual é o meu saldo?", "intent": "BALANCE_INQUIRY"}
+{"text": "What is my account balance?", "intent": "BALANCE_INQUIRY"}
 {"text": "what are your overdraft charges", "intent": "OVERDRAFT"}
 {"text": "What is my balance", "intent": "BALANCE_INQUIRY"}
 {"text": "Last week", "intent": "TRANSACTION_HISTORY"}
 {"text": "Do you have access to my account?", "intent": "ACCOUNT_LOCKED"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "Make a complaint", "intent": "COMPLAINT"}
+{"text": "FNB-7K8CW", "intent": "COMPLAINT"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
 {"text": "What is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Hello, what is my balance?", "intent": "BALANCE_INQUIRY"}
 {"text": "what are the branch opening hours", "intent": "BRANCH_ATM"}
+{"text": "i want to make a complaint, the agent was rude to me", "intent": "COMPLAINT"}
 {"text": "what are the branch opening hours", "intent": "BRANCH_ATM"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
 {"text": "what is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
 {"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "what are your fees for international transfers", "intent": "TRANSFER_FEES"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to a human agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Raise a new case", "intent": "HUMAN_ESCALATION"}
 {"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "Raise a new case", "intent": "HUMAN_ESCALATION"}
+{"text": "What is my account balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "what is your mortgage rate", "intent": "MORTGAGE"}
+{"text": "in person", "intent": "BRANCH_ATM"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Hello, what is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
 {"text": "Pull all the fraud transactions on my account", "intent": "FRAUD_DISPUTE"}
 {"text": "Any fraud on my account?", "intent": "FRAUD_DISPUTE"}
 {"text": "Yes", "intent": "HUMAN_ESCALATION"}
@@ -114,24 +434,58 @@
 {"text": "Recent transactions", "intent": "TRANSACTION_HISTORY"}
 {"text": "I want to speak to a human agent", "intent": "HUMAN_ESCALATION"}
 {"text": "yes", "intent": "HUMAN_ESCALATION"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
 {"text": "what time do you close on saturday", "intent": "BRANCH_ATM"}
 {"text": "how much is the unarranged overdraft fee", "intent": "BALANCE_INQUIRY"}
 {"text": "how long does a card replacement take", "intent": "CARD_BLOCK"}
 {"text": "what is my daily atm limit", "intent": "BRANCH_ATM"}
 {"text": "how long does a dispute take to investigate", "intent": "FRAUD_DISPUTE"}
+{"text": "which atm is closest to me", "intent": "BRANCH_ATM"}
+{"text": "Use my location", "intent": "BRANCH_ATM"}
+{"text": "what is your mortgage rate", "intent": "MORTGAGE"}
 {"text": "how much is the unarranged overdraft fee", "intent": "BALANCE_INQUIRY"}
 {"text": "can you tell me the sort code for the Sunyani branch plz", "intent": "BRANCH_ATM"}
 {"text": "requesting my IBAN number please", "intent": "IBAN"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "my card was used by someone", "intent": "FRAUD_DISPUTE"}
+{"text": "I want a human agent", "intent": "HUMAN_ESCALATION"}
+{"text": "yes", "intent": "HUMAN_ESCALATION"}
+{"text": "Hello, what is my balance?", "intent": "BALANCE_INQUIRY"}
 {"text": "Branch or ATM locations", "intent": "BRANCH_ATM"}
 {"text": "Call contact centre", "intent": "CONTACT_SUPPORT"}
 {"text": "Balance inquiry", "intent": "BALANCE_INQUIRY"}
+{"text": "Yes, put me through", "intent": "HUMAN_ESCALATION"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "I am scammed", "intent": "SECURITY_GUIDANCE"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "i want to make a complaint about how i was treated", "intent": "COMPLAINT"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "my card was used by someone", "intent": "FRAUD_DISPUTE"}
+{"text": "I want a human agent", "intent": "HUMAN_ESCALATION"}
+{"text": "yes", "intent": "HUMAN_ESCALATION"}
+{"text": "my card was used by someone", "intent": "FRAUD_DISPUTE"}
+{"text": "I want a human agent", "intent": "HUMAN_ESCALATION"}
+{"text": "yes", "intent": "HUMAN_ESCALATION"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
 {"text": "My card was used by someone else", "intent": "FRAUD_DISPUTE"}
 {"text": "I want to speak to a human agent", "intent": "HUMAN_ESCALATION"}
 {"text": "yes", "intent": "HUMAN_ESCALATION"}
 {"text": "what are your overdraft charges", "intent": "OVERDRAFT"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
 {"text": "show me my transactions today", "intent": "TRANSACTION_HISTORY"}
 {"text": "how many transactions did I make this month", "intent": "TRANSACTION_HISTORY"}
 {"text": "can I download a pdf statement", "intent": "TRANSACTION_HISTORY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
 {"text": "What is my balance", "intent": "BALANCE_INQUIRY"}
 {"text": "View balance in app", "intent": "BALANCE_INQUIRY"}
 {"text": "Fraud in my account this week", "intent": "FRAUD_DISPUTE"}
@@ -139,13 +493,49 @@
 {"text": "What is my balance", "intent": "BALANCE_INQUIRY"}
 {"text": "Fraud", "intent": "FRAUD_DISPUTE"}
 {"text": "Yes", "intent": "HUMAN_ESCALATION"}
+{"text": "What is my account balance?", "intent": "BALANCE_INQUIRY"}
 {"text": "Fraud", "intent": "FRAUD_DISPUTE"}
 {"text": "Fraud", "intent": "FRAUD_DISPUTE"}
 {"text": "Fraud on my account", "intent": "SECURITY_GUIDANCE"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
 {"text": "How do I reset my PIN?", "intent": "PIN_RESET"}
 {"text": "I think someone is trying to scam me by sms asking for my OTP", "intent": "SECURITY_GUIDANCE"}
 {"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
 {"text": "I want to speak to a human agent", "intent": "HUMAN_ESCALATION"}
 {"text": "yes", "intent": "HUMAN_ESCALATION"}
+{"text": "i want to talk to a human agent", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Bonjour, quel est mon solde ?", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Make a complaint", "intent": "COMPLAINT"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "how do i stay safe from scams", "intent": "SECURITY_GUIDANCE"}
 {"text": "what are the branch opening hours", "intent": "BRANCH_ATM"}
+{"text": "i want to talk to an agent", "intent": "HUMAN_ESCALATION"}
+{"text": "What is my account balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
+{"text": "What's my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "i want to talk to a human agent", "intent": "HUMAN_ESCALATION"}
+{"text": "Raise a new case", "intent": "HUMAN_ESCALATION"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "The agent acted very rude to me", "intent": "COMPLAINT"}
+{"text": "What is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "where is the closest atm", "intent": "BRANCH_ATM"}
 {"text": "hoping to a travel insurance quote", "intent": "TRAVEL_INSURANCE"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "what is my balance", "intent": "BALANCE_INQUIRY"}
+{"text": "Hello, what is my balance?", "intent": "BALANCE_INQUIRY"}
+{"text": "Talk to agent", "intent": "HUMAN_ESCALATION"}

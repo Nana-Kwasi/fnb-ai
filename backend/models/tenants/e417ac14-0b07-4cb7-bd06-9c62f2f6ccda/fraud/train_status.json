@@ -1,12 +1,12 @@
 {
   "state": "done",
   "mode": "real",
-  "started_at": "2026-08-03T18:29:51.212588+00:00",
-  "finished_at": "2026-08-03T22:23:39.600623+00:00",
-  "model_version": "20260803_222339",
-  "auc": 0.8510458916737256,
-  "n_train": 14376,
-  "n_val": 3595,
+  "started_at": "2026-10-10T14:56:52.572444+00:00",
+  "finished_at": "2026-10-10T15:11:20.165303+00:00",
+  "model_version": "20261010_151120",
+  "auc": 0.8562783958928811,
+  "n_train": 14388,
+  "n_val": 3597,
   "reject_inference_samples": 0,
-  "training_duration_seconds": 14028.4
+  "training_duration_seconds": 867.6
 }

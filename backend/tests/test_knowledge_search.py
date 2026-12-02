@@ -152,13 +152,46 @@ class TestEmbeddingColumnRoundTrip(unittest.TestCase):
 
 class TestRetrievalWiring(unittest.TestCase):
     def test_the_message_is_actually_used(self):
-        """The regression this replaces: `message` was a parameter the function ignored."""
+        """The regression this replaces: `message` was a parameter the function ignored.
+
+        Checked over the AST rather than by searching the source text. The original assertion
+        looked for the literal string "rank_by_similarity(message" and went red the moment the
+        call was correctly moved onto a worker thread as
+        `asyncio.to_thread(rank_by_similarity, message, ...)` — the behaviour it guards was
+        never broken, only the spelling. A test that fails when working code is refactored
+        teaches people to ignore it.
+
+        What actually matters is that `message` reaches the ranker, however it is invoked.
+        """
+        import ast
         import inspect
+        import textwrap
 
         from app.services import care_engine
 
-        src = inspect.getsource(care_engine._retrieve_knowledge_chunks)
-        self.assertIn("rank_by_similarity(message", src)
+        tree = ast.parse(textwrap.dedent(inspect.getsource(care_engine._retrieve_knowledge_chunks)))
+
+        def names_in(node):
+            return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+
+        reached = False
+        for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
+            called = names_in(call.func)
+            args = call.args
+            # Direct: rank_by_similarity(message, ...)
+            if "rank_by_similarity" in called:
+                if any("message" in names_in(a) for a in args):
+                    reached = True
+            # Indirect: asyncio.to_thread(rank_by_similarity, message, ...)
+            elif any(isinstance(a, ast.Name) and a.id == "rank_by_similarity" for a in args):
+                if any("message" in names_in(a) for a in args):
+                    reached = True
+
+        self.assertTrue(
+            reached,
+            "message is never passed to rank_by_similarity — retrieval is ignoring the "
+            "customer's question and returning whatever was uploaded last.",
+        )
 
     def test_an_empty_knowledge_base_short_circuits_before_loading_a_model(self):
         """Every tenant currently has zero chunks; they must not pay for an encoder load."""

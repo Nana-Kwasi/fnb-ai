@@ -19,7 +19,13 @@ from pydantic import BaseModel
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.platform_deps import AdminContext, ensure_tenant_access, require_platform_roles
+from app.auth.permissions import DATA_ERASE, DATA_EXPORT
+from app.auth.platform_deps import (
+    AdminContext,
+    ensure_tenant_access,
+    require_capability,
+    require_platform_roles,
+)
 from app.database import get_db
 from app.models import TenantBank
 from app.models.audit import AuditLog
@@ -93,7 +99,7 @@ async def gdpr_erase_customer(
     tenant_id: str,
     customer_id: str,
     db: AsyncSession = Depends(get_db),
-    admin: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(DATA_ERASE)),
 ):
     """
     GDPR / POPIA Right to Erasure.
@@ -243,7 +249,7 @@ async def gdpr_export_customer(
     tenant_id: str,
     customer_id: str,
     db: AsyncSession = Depends(get_db),
-    admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(DATA_EXPORT)),
 ):
     """
     GDPR / POPIA Data Portability.

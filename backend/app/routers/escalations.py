@@ -18,15 +18,26 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.permissions import (
+    CARE_VIEW,
+    CARE_WORK,
+    FRAUD_VIEW,
+    FRAUD_WORK,
+    normalise_role,
+)
 from app.auth.platform_deps import AdminContext, ensure_tenant_access, require_platform_roles
 from app.database import get_db
 from app.models import AuditLog, ChatMessage, ChatSession, Customer, TenantBank
 from app.services.account_service import fetch_account_profile
-from app.services import push_notifications
+from app.services import agent_identity, care_feedback, push_notifications
 from app.observability import get_logger
 from app.services.care_escalation import end_handoff
+from app.models import CareFeedback
 from app.models.care_escalation import (
+    ESCALATION_QUEUES,
     ESCALATION_STATUSES,
+    QUEUE_CARE,
+    QUEUE_FRAUD,
     STATUS_ASSIGNED,
     STATUS_CANCELLED,
     STATUS_OPEN,
@@ -45,6 +56,9 @@ class EscalationSummary(BaseModel):
     status: str
     priority: str
     mode: str
+    # Which desk owns it. Carried on the row as well as being a filter, so a case that is moved
+    # between desks is visibly on the other one rather than silently vanishing from a list.
+    queue: str = QUEUE_CARE
     customer_external_id: str | None
     reason_intent: str | None
     trigger_message: str | None
@@ -82,6 +96,33 @@ class ResolveIn(BaseModel):
     cancelled: bool = False
 
 
+def _require_queue(admin_ctx: AdminContext, queue: str, *, write: bool = False) -> None:
+    """The domain boundary — and it has to be checked per request, not per endpoint.
+
+    This router serves both desks off one `queue` parameter: QUEUE_CARE is the customer
+    conversation inbox, QUEUE_FRAUD is the fraud desk. A static role dependency cannot separate
+    them, so without this a fraud analyst could list, read and reply to every customer chat in
+    the bank simply by passing queue=care — the screen would not offer it, but the API would.
+    UI-only separation is not separation.
+
+    Write actions need `.work` rather than `.view`: reading a queue to understand volumes is a
+    different thing from replying to a customer or resolving their case.
+    """
+    needed = (
+        (FRAUD_WORK if write else FRAUD_VIEW)
+        if str(queue).lower() == QUEUE_FRAUD
+        else (CARE_WORK if write else CARE_VIEW)
+    )
+    if not admin_ctx.can(needed):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"Your role ({normalise_role(admin_ctx.role)}) has no access to the "
+                f"{queue} queue."
+            ),
+        )
+
+
 async def _scope_to_tenant(db: AsyncSession, admin_ctx: AdminContext, tenant_id: uuid.UUID) -> None:
     """Check the caller may see this bank, then bind the connection to it.
 
@@ -117,6 +158,7 @@ def _summary(row: CareEscalation) -> EscalationSummary:
         status=row.status,
         priority=row.priority,
         mode=row.mode,
+        queue=row.queue,
         customer_external_id=row.customer_external_id,
         reason_intent=row.reason_intent,
         trigger_message=row.trigger_message,
@@ -127,25 +169,61 @@ def _summary(row: CareEscalation) -> EscalationSummary:
     )
 
 
+class Page(BaseModel):
+    """One page of results, plus what the caller needs to draw the pager."""
+
+    items: List[Any]
+    total: int
+    offset: int
+    limit: int
+    has_more: bool
+
+
 @router.get("/tenants/{tenant_id}/escalations", response_model=List[EscalationSummary])
 async def list_escalations(
     tenant_id: uuid.UUID,
     status: str | None = Query(default=None, description="OPEN, ASSIGNED, RESOLVED or CANCELLED"),
     assigned_to: str | None = Query(default=None),
+    q: str | None = Query(default=None, description="Search the reference, customer or message"),
+    queue: str = Query(
+        default=QUEUE_CARE,
+        description="Which desk: care (general support) or fraud. Defaults to care.",
+    ),
+    offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
     admin_ctx: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
     db: AsyncSession = Depends(get_db),
 ):
-    """The queue for one bank, newest first."""
+    """The queue for one bank and one desk, newest first."""
+    _require_queue(admin_ctx, queue)
     await _scope_to_tenant(db, admin_ctx, tenant_id)
     if status and status.upper() not in ESCALATION_STATUSES:
         raise HTTPException(status_code=400, detail=f"Unknown status {status!r}")
+    if queue not in ESCALATION_QUEUES:
+        raise HTTPException(status_code=400, detail=f"Unknown queue {queue!r}")
 
-    stmt = select(CareEscalation).where(CareEscalation.tenant_id == tenant_id)
+    # Always filtered by desk. Defaulting to "care" rather than "everything" is deliberate: a
+    # fraud case appearing in the general inbox is how it gets picked up by someone without the
+    # authority to act on it.
+    stmt = select(CareEscalation).where(
+        CareEscalation.tenant_id == tenant_id, CareEscalation.queue == queue
+    )
     if status:
         stmt = stmt.where(CareEscalation.status == status.upper())
     if assigned_to:
         stmt = stmt.where(CareEscalation.assigned_to == assigned_to)
+    if q and q.strip():
+        # An agent searches for whatever they have to hand: the reference a customer quoted down
+        # the phone, the account id, or half a sentence they remember from the case. All three are
+        # matched, case-insensitively, rather than making them pick a field first.
+        needle = f"%{q.strip().lower()}%"
+        stmt = stmt.where(
+            func.lower(CareEscalation.reference_code).like(needle)
+            | func.lower(CareEscalation.customer_external_id).like(needle)
+            | func.lower(CareEscalation.trigger_message).like(needle)
+            | func.lower(CareEscalation.assigned_to).like(needle)
+        )
+    stmt = stmt.offset(offset)
     # Newest first, in every tab, with nothing sorted above it — not priority, not waiting time.
     # An agent reads this list top-down and expects the newest case at the top, the way every inbox
     # they have ever used behaves; a queue that silently reorders itself by an invisible priority
@@ -160,6 +238,7 @@ async def list_escalations(
 @router.get("/tenants/{tenant_id}/escalations/counts")
 async def escalation_counts(
     tenant_id: uuid.UUID,
+    queue: str = Query(default=QUEUE_CARE, description="care or fraud"),
     admin_ctx: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
     db: AsyncSession = Depends(get_db),
 ):
@@ -168,11 +247,12 @@ async def escalation_counts(
     The waiting figure is the one that matters operationally: a queue of three where someone has
     been waiting two days is in worse shape than a queue of thirty opened this morning.
     """
+    _require_queue(admin_ctx, queue)
     await _scope_to_tenant(db, admin_ctx, tenant_id)
     rows = (
         await db.execute(
             select(CareEscalation.status, func.count(CareEscalation.id))  # pylint: disable=not-callable
-            .where(CareEscalation.tenant_id == tenant_id)
+            .where(CareEscalation.tenant_id == tenant_id, CareEscalation.queue == queue)
             .group_by(CareEscalation.status)
         )
     ).all()
@@ -183,6 +263,7 @@ async def escalation_counts(
         await db.execute(
             select(func.min(CareEscalation.created_at)).where(
                 CareEscalation.tenant_id == tenant_id,
+                CareEscalation.queue == queue,
                 CareEscalation.status.in_((STATUS_OPEN, STATUS_ASSIGNED)),
             )
         )
@@ -218,6 +299,7 @@ async def get_escalation(
     ).scalars().first()
     if row is None:
         raise HTTPException(status_code=404, detail="Escalation not found")
+    _require_queue(admin_ctx, row.queue, write=False)
 
     # Who the agent is about to talk to, read live rather than from the snapshot. The rest of the
     # context is deliberately frozen at the moment the customer asked for help, but identity is
@@ -320,6 +402,7 @@ async def reply_to_customer(
     ).scalars().first()
     if row is None:
         raise HTTPException(status_code=404, detail="Escalation not found")
+    _require_queue(admin_ctx, row.queue, write=True)
     if row.status in (STATUS_RESOLVED, STATUS_CANCELLED):
         raise HTTPException(status_code=409, detail=f"Escalation is already {row.status}")
 
@@ -421,6 +504,7 @@ async def assign_escalation(
     ).scalars().first()
     if row is None:
         raise HTTPException(status_code=404, detail="Escalation not found")
+    _require_queue(admin_ctx, row.queue, write=True)
     if row.status in (STATUS_RESOLVED, STATUS_CANCELLED):
         raise HTTPException(status_code=409, detail=f"Escalation is already {row.status}")
     # Reassignment is allowed (handovers happen); taking someone else's silently is not.
@@ -473,6 +557,7 @@ async def resolve_escalation(
     ).scalars().first()
     if row is None:
         raise HTTPException(status_code=404, detail="Escalation not found")
+    _require_queue(admin_ctx, row.queue, write=True)
 
     now = datetime.now(timezone.utc)
     row.status = STATUS_CANCELLED if payload.cancelled else STATUS_RESOLVED
@@ -485,6 +570,53 @@ async def resolve_escalation(
         ).scalars().first()
         if session is not None:
             end_handoff(session)
+
+            # Hand the conversation back out loud. The assistant went silent when the agent took
+            # over, so without a message here the customer is left in a chat where the human has
+            # stopped and nothing says why — they would keep typing to somebody who has gone.
+            #
+            # It doubles as the one moment worth asking how it went: they still remember, and the
+            # agent they are rating is named on the row.
+            bank_row = (
+                await db.execute(select(TenantBank).where(TenantBank.id == tenant_id))
+            ).scalars().first()
+            if bank_row is not None:
+                # The name the customer is allowed to see — resolved, never the raw identifier.
+                agent_name = await agent_identity.display_name(db, row.assigned_to)
+                ask_feedback = not care_feedback.already_asked(session, str(row.id))
+                closing = (
+                    care_feedback.ask_text(bank_row, agent_name=agent_name)
+                    if ask_feedback
+                    else care_feedback.handback_text(bank_row, agent_name=agent_name)
+                )
+                db.add(
+                    ChatMessage(
+                        session_id=session.id,
+                        role="assistant",
+                        content=closing,
+                        intent="FEEDBACK_REQUEST" if ask_feedback else "HANDBACK",
+                        confidence=None,
+                    )
+                )
+                if ask_feedback:
+                    care_feedback.mark_asked(
+                        session,
+                        escalation_id=str(row.id),
+                        agent=row.assigned_to,
+                        source="after_handoff",
+                    )
+                    care_feedback.note_asked(session, str(row.id))
+                # Tell them it is waiting — the app may be closed, and this is the message that
+                # says a human is finished with their case.
+                await push_notifications.notify_customer(
+                    db,
+                    bank_row,
+                    row.customer_external_id or "",
+                    title="Your case is closed",
+                    body="Your bank has finished with your case. Tap to see.",
+                    data={"type": "agent_reply", "session_id": row.session_id,
+                          "reference": row.reference_code},
+                )
     row.resolved_at = now
     row.updated_at = now
     db.add(
@@ -508,3 +640,150 @@ async def resolve_escalation(
     # to its own session. get_db commits once the response is built.
     await db.flush()
     return _summary(row)
+
+
+class FeedbackOut(BaseModel):
+    id: uuid.UUID
+    customer_external_id: str | None
+    customer_name: str | None = None
+    rating: int | None
+    comment: str | None
+    source: str
+    agent: str | None
+    reference_code: str | None = None
+    created_at: datetime
+
+
+class FeedbackPage(BaseModel):
+    items: List[FeedbackOut]
+    total: int
+    offset: int
+    limit: int
+    has_more: bool
+    # Headline numbers for the page header. Computed over everything, not the page, or they would
+    # change as the agent paged through.
+    average_rating: float | None = None
+    rated_count: int = 0
+
+
+@router.get("/tenants/{tenant_id}/feedback", response_model=FeedbackPage)
+async def list_feedback(
+    tenant_id: uuid.UUID,
+    q: str | None = Query(default=None, description="Search the comment, customer or agent"),
+    source: str | None = Query(default=None, description="after_handoff or after_chat"),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=25, ge=1, le=100),
+    admin_ctx: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    db: AsyncSession = Depends(get_db),
+):
+    """What customers said about their conversations, newest first.
+
+    Paginated from the start rather than when it becomes a problem: this table gains a row per
+    conversation, so it outgrows every other table here, and an endpoint that returns "all of it"
+    is one that works in a demo and falls over in month three.
+
+    The customer's name is joined per page, not stored on the row — a name can change, and the
+    feedback is about the conversation rather than about the name they had that day.
+    """
+    # Customer feedback is care content — a fraud role has no business reading what customers
+    # said about their conversations.
+    _require_queue(admin_ctx, QUEUE_CARE)
+    await _scope_to_tenant(db, admin_ctx, tenant_id)
+
+    base = select(CareFeedback).where(CareFeedback.tenant_id == tenant_id)
+    if source:
+        base = base.where(CareFeedback.source == source)
+    if q and q.strip():
+        needle = f"%{q.strip().lower()}%"
+        base = base.where(
+            func.lower(CareFeedback.comment).like(needle)
+            | func.lower(CareFeedback.customer_external_id).like(needle)
+            | func.lower(CareFeedback.agent).like(needle)
+        )
+
+    # One subquery, reused. Aggregating with `select(func.avg(CareFeedback.rating))
+    # .select_from(base.subquery())` looks equivalent and is not: the column still refers to the
+    # base table, so Postgres cross-joins it with the subquery and averages the product. It returns
+    # a plausible number on one row and a wrong one on many, which is the worst way for a metric to
+    # fail. Aggregate the subquery's own columns.
+    filtered = base.subquery()
+
+    total = int(
+        (
+            await db.execute(
+                select(func.count()).select_from(filtered)  # pylint: disable=not-callable
+            )
+        ).scalar()
+        or 0
+    )
+
+    rows = list(
+        (
+            await db.execute(
+                base.order_by(CareFeedback.created_at.desc()).offset(offset).limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    # Averages over the whole filtered set, so paging does not move the number.
+    avg_row = (
+        await db.execute(
+            select(func.avg(filtered.c.rating), func.count(filtered.c.rating))  # pylint: disable=not-callable
+        )
+    ).first()
+    average = float(avg_row[0]) if avg_row and avg_row[0] is not None else None
+    rated = int(avg_row[1] or 0) if avg_row else 0
+
+    # References, so a comment can be traced back to the case it is about.
+    refs: Dict[uuid.UUID, str] = {}
+    escalation_ids = [r.escalation_id for r in rows if r.escalation_id]
+    if escalation_ids:
+        for esc in (
+            await db.execute(select(CareEscalation).where(CareEscalation.id.in_(escalation_ids)))
+        ).scalars().all():
+            refs[esc.id] = esc.reference_code
+
+    # Names, one query for the page rather than one per row.
+    names: Dict[str, str] = {}
+    external_ids = {r.customer_external_id for r in rows if r.customer_external_id}
+    if external_ids:
+        bank = (
+            await db.execute(select(TenantBank).where(TenantBank.id == tenant_id))
+        ).scalars().first()
+        if bank is not None:
+            for customer in (
+                await db.execute(
+                    select(Customer).where(
+                        Customer.tenant_id == tenant_id,
+                        Customer.external_id.in_(external_ids),
+                    )
+                )
+            ).scalars().all():
+                profile = await fetch_account_profile(db, bank=bank, customer=customer)
+                if profile.ok and profile.customer_name:
+                    names[customer.external_id] = profile.customer_name
+
+    return FeedbackPage(
+        items=[
+            FeedbackOut(
+                id=r.id,
+                customer_external_id=r.customer_external_id,
+                customer_name=names.get(r.customer_external_id or ""),
+                rating=r.rating,
+                comment=r.comment,
+                source=r.source,
+                agent=r.agent,
+                reference_code=refs.get(r.escalation_id) if r.escalation_id else None,
+                created_at=r.created_at,
+            )
+            for r in rows
+        ],
+        total=total,
+        offset=offset,
+        limit=limit,
+        has_more=offset + len(rows) < total,
+        average_rating=round(average, 2) if average is not None else None,
+        rated_count=rated,
+    )

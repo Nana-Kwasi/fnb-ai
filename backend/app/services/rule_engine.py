@@ -31,24 +31,132 @@ class CompiledRule:
     func: Callable[[Dict[str, Any]], bool]
 
 
+# ── Safe rule expressions ───────────────────────────────────────────────────────────────────
+#
+# Rules used to be run with eval() and an empty __builtins__. That is not a sandbox: an
+# expression such as ().__class__.__base__.__subclasses__() reaches every class in the
+# process without needing a single builtin, so anyone able to save a rule (one phished admin)
+# could run code on the scoring server. Rules are now parsed into an AST and only a small,
+# explicit grammar is accepted: names from the feature vector, literals, arithmetic,
+# comparisons, boolean logic and membership. No calls, attributes, subscripts, lambdas or
+# comprehensions. Anything else is rejected when the rule is compiled, not when it runs.
+
+import ast
+import operator as _op
+
+_MAX_EXPR_LEN = 500
+_MAX_NODES = 100
+
+_BIN_OPS = {
+    ast.Add: _op.add,
+    ast.Sub: _op.sub,
+    ast.Mult: _op.mul,
+    ast.Div: _op.truediv,
+    ast.Mod: _op.mod,
+}
+_UNARY_OPS = {ast.Not: _op.not_, ast.USub: _op.neg, ast.UAdd: _op.pos}
+_CMP_OPS = {
+    ast.Eq: _op.eq,
+    ast.NotEq: _op.ne,
+    ast.Lt: _op.lt,
+    ast.LtE: _op.le,
+    ast.Gt: _op.gt,
+    ast.GtE: _op.ge,
+    ast.In: lambda a, b: a in b,
+    ast.NotIn: lambda a, b: a not in b,
+}
+_ALLOWED_NODES = (
+    ast.Expression, ast.BoolOp, ast.And, ast.Or, ast.BinOp, ast.UnaryOp, ast.Compare,
+    ast.Name, ast.Load, ast.Constant, ast.Tuple, ast.List, ast.Set, ast.IfExp,
+    *_BIN_OPS, *_UNARY_OPS, *_CMP_OPS,
+)
+
+
+class UnsafeRuleExpression(ValueError):
+    """A rule expression outside the allowed grammar."""
+
+
+def validate_rule_expression(expr: str) -> ast.Expression:
+    """Parse and check a rule expression. Raises UnsafeRuleExpression if it is not allowed."""
+    if not isinstance(expr, str) or not expr.strip():
+        raise UnsafeRuleExpression("rule expression is empty")
+    if len(expr) > _MAX_EXPR_LEN:
+        raise UnsafeRuleExpression(f"rule expression longer than {_MAX_EXPR_LEN} characters")
+    try:
+        tree = ast.parse(expr.strip(), mode="eval")
+    except SyntaxError as exc:
+        raise UnsafeRuleExpression(f"rule expression is not valid: {exc.msg}") from exc
+    nodes = list(ast.walk(tree))
+    if len(nodes) > _MAX_NODES:
+        raise UnsafeRuleExpression("rule expression is too complex")
+    for node in nodes:
+        if not isinstance(node, _ALLOWED_NODES):
+            raise UnsafeRuleExpression(f"'{type(node).__name__}' is not allowed in a rule")
+        if isinstance(node, ast.Name) and node.id.startswith("_"):
+            raise UnsafeRuleExpression(f"name '{node.id}' is not allowed in a rule")
+        if isinstance(node, ast.Constant) and not isinstance(
+            node.value, (int, float, str, bool, type(None))
+        ):
+            raise UnsafeRuleExpression("only number, string, boolean and None literals are allowed")
+    return tree
+
+
+def _eval_node(node: ast.AST, ctx: Dict[str, Any]) -> Any:
+    if isinstance(node, ast.Expression):
+        return _eval_node(node.body, ctx)
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        if node.id in ("True", "False", "None"):
+            return {"True": True, "False": False, "None": None}[node.id]
+        if node.id not in ctx:
+            raise NameError(node.id)
+        return ctx[node.id]
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return frozenset(_eval_node(e, ctx) for e in node.elts)
+    if isinstance(node, ast.BoolOp):
+        if isinstance(node.op, ast.And):
+            result: Any = True
+            for v in node.values:
+                result = _eval_node(v, ctx)
+                if not result:
+                    return result
+            return result
+        result = False
+        for v in node.values:
+            result = _eval_node(v, ctx)
+            if result:
+                return result
+        return result
+    if isinstance(node, ast.UnaryOp):
+        return _UNARY_OPS[type(node.op)](_eval_node(node.operand, ctx))
+    if isinstance(node, ast.BinOp):
+        return _BIN_OPS[type(node.op)](_eval_node(node.left, ctx), _eval_node(node.right, ctx))
+    if isinstance(node, ast.Compare):
+        left = _eval_node(node.left, ctx)
+        for op_node, comp in zip(node.ops, node.comparators):
+            right = _eval_node(comp, ctx)
+            if not _CMP_OPS[type(op_node)](left, right):
+                return False
+            left = right
+        return True
+    if isinstance(node, ast.IfExp):
+        return _eval_node(node.body, ctx) if _eval_node(node.test, ctx) else _eval_node(node.orelse, ctx)
+    raise UnsafeRuleExpression(f"'{type(node).__name__}' is not allowed in a rule")
+
+
 def _compile_expression(expr: str) -> Callable[[Dict[str, Any]], bool]:
     """
-    Compile a simple Python expression into a predicate over the feature dict.
+    Compile a rule expression into a predicate over the feature dict.
 
-    Supported variables:
-        amount, is_new_device, is_new_location, txn_count_1h, location_country,
-        suspicious_countries, velocity_1h_threshold, amount_threshold, ...
-
-    We deliberately restrict the eval namespace for safety.
+    Supported variables: anything in the feature vector, plus amount_threshold,
+    velocity_1h_threshold, suspicious_countries and the other thresholds added to the context.
+    The grammar is deliberately small; see validate_rule_expression.
     """
-    code = compile(expr, "<fraud_rule>", "eval")
+    tree = validate_rule_expression(expr)
 
     def predicate(ctx: Dict[str, Any]) -> bool:
-        safe_globals = {
-            "__builtins__": {},
-        }
-        # Locals: all feature values plus helper sets / thresholds
-        return bool(eval(code, safe_globals, ctx))
+        return bool(_eval_node(tree, ctx))
 
     return predicate
 
@@ -74,7 +182,12 @@ async def _load_rules(
     for r in res.scalars():
         try:
             func = _compile_expression(r.condition_expression)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - one bad rule must not stop scoring
+            import logging
+
+            logging.getLogger(__name__).error(
+                "fraud_rule_rejected rule_id=%s reason=%s", r.rule_id, exc
+            )
             continue
         rules.append(
             CompiledRule(

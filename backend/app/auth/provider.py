@@ -23,6 +23,10 @@ class ProviderAuthResult:
     user_id: uuid.UUID
     role: str
     email: str | None = None
+    #: Issued-at (epoch seconds), so sessions can be revoked by time. Local tokens only.
+    iat: int | None = None
+    #: True when the session was opened with a second factor.
+    mfa: bool = False
 
 
 def _decode_local_access_token(token: str) -> dict:
@@ -108,7 +112,12 @@ async def authenticate_token_via_provider(db: AsyncSession, token: str) -> Provi
             raise HTTPException(status_code=401, detail="Invalid token type.")
         uid = uuid.UUID(str(claims.get("sub")))
         role = str(claims.get("role") or "").strip().lower()
-        return ProviderAuthResult(user_id=uid, role=role, email=claims.get("email"))
+        iat = claims.get("iat")
+        return ProviderAuthResult(
+            user_id=uid, role=role, email=claims.get("email"),
+            iat=int(iat) if isinstance(iat, (int, float)) else None,
+            mfa=bool(claims.get("mfa", False)),
+        )
 
     if provider == "oidc":
         claims = _decode_oidc_token(token)

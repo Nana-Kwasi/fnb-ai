@@ -16,8 +16,8 @@ from app.database import engine, read_engine, admin_engine, Base
 # Register SQLAlchemy models with Base metadata.
 from app import models  # pylint: disable=unused-import
 from app.database import AsyncSessionLocal
-from app.routers import admin, auth, care, compliance, fraud, platform_admin, reports, escalations
-from app.routers import knowledge, uploads
+from app.routers import bank_catalogue, care_handoff, specialists, admin, auth, care, compliance, fraud, platform_admin, reports, escalations
+from app.routers import knowledge, security_admin, uploads
 from app.services.platform_bootstrap import ensure_bootstrap_platform_owner
 from app.services.production_hardening import assert_production_hardening
 
@@ -146,6 +146,19 @@ async def lifespan(_app: FastAPI):
                 from app.services.knowledge_search import get_embedder
 
                 get_embedder()
+
+            # The care router's stage-two index, warmed here for the same reason and under the
+            # same flag. It shares this encoder (all-MiniLM-L6-v2), so once the model above is
+            # resident the extra cost is embedding ~1,000 short intent phrases — under a
+            # second, and it happens before uvicorn serves anything.
+            #
+            # Unlike the KB encoder this is warmed even with no knowledge chunks, because the
+            # intent phrases always exist. If it is skipped or fails, routing stays purely
+            # lexical: care_routing.semantic_candidate() checks index_ready() and declines
+            # rather than loading anything on a request.
+            from app.ml.intent_search import warm_index
+
+            warm_index()
         except Exception as _kb_exc:  # noqa: BLE001 - warmup is an optimisation, never fatal
             import logging
 
@@ -246,6 +259,15 @@ async def lifespan(_app: FastAPI):
 
                 return await retrain_all_fraud_models()
 
+            from app.tasks.promote_customer_authorised import run_promote_customer_authorised
+            from app.services.crisis_controls import run_crisis_detector
+
+            # Live attack detector: moves each bank between NORMAL / HEIGHTENED / LOCKDOWN from
+            # the model's own scores. Every five minutes; levels only move on readings that
+            # persist across consecutive runs, so the cadence is also the debounce.
+            scheduler.add_job(_make_job("crisis_detector", run_crisis_detector), "interval", minutes=5, id="crisis_detector")
+
+            scheduler.add_job(_make_job("promote_customer_authorised", run_promote_customer_authorised), "interval", hours=24, id="promote_customer_authorised")
             scheduler.add_job(_make_job("fraud_train", _fraud_retrain_runner), "interval", hours=24, id="fraud_train")
             scheduler.add_job(_make_job("fraud_drift_monitor", run_fraud_drift_checks), "interval", minutes=30, id="fraud_drift_monitor")
             scheduler.add_job(_make_job("model_guardrails", run_model_guardrails), "interval", minutes=30, id="model_guardrails")
@@ -364,14 +386,30 @@ async def prometheus_raw():
 
 app.include_router(fraud.router, prefix="/api/v1/fraud", tags=["fraud"])
 app.include_router(care.router, prefix="/api/v1/care", tags=["care"])
+app.include_router(
+    care_handoff.router,
+    prefix="/api/v1/care",
+    tags=["care-handoff"],
+)
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
 app.include_router(platform_admin.router, prefix="/api/v1/platform", tags=["platform"])
 app.include_router(admin.router, prefix="/api/v1/admin", tags=["admin"])
+app.include_router(security_admin.router, prefix="/api/v1/admin/security", tags=["admin-security"])
 app.include_router(reports.router, prefix="/api/v1/admin/reports", tags=["admin-reports"])
 app.include_router(uploads.router, prefix="/api/v1/admin", tags=["admin-uploads"])
 app.include_router(compliance.router, prefix="/api/v1/admin", tags=["compliance"])
 app.include_router(knowledge.router, prefix="/api/v1/admin", tags=["admin-knowledge"])
 app.include_router(escalations.router, prefix="/api/v1/admin", tags=["admin-escalations"])
+app.include_router(
+    specialists.router,
+    prefix="/api/v1/admin",
+    tags=["product-specialists"],
+)
+app.include_router(
+    bank_catalogue.router,
+    prefix="/api/v1/admin",
+    tags=["bank-catalogue"],
+)
 
 
 # ── The published API ─────────────────────────────────────────────────────────

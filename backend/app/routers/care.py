@@ -26,6 +26,8 @@ from app.config import settings
 from app.services import handle_chat
 from app.services.care_engine import handle_chat_stream, predict_intent_shadow
 from app.services.care_escalation import handoff_state
+from app.services import agent_identity, care_greeting
+from app.services.account_service import fetch_account_profile
 from app.services import push_notifications
 from app.observability import record_care_request, get_logger as _obs_logger
 
@@ -46,6 +48,7 @@ from app.services.care_pdf import (
     cached_statement,
     render_statement_pdf,
     statement_cache_key,
+    statement_rows_for_content,
 )
 from app.services.cloudinary_store import upload_bytes, signed_download_url
 
@@ -111,6 +114,19 @@ class ChatIn(BaseModel):
     customer_id: str
     message: str
     channel: str = "mobile_app"
+    # Where the customer is, when they have just agreed to share it.
+    #
+    # Sent per message rather than held on the session, and only on the turn that needs it: a
+    # customer who allowed location once to find an ATM has not agreed to be tracked through
+    # every conversation afterwards. The client attaches these only when answering a location
+    # request, and nothing here stores them.
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    # Voice mode: the customer cut the previous reply off, and this is what they had heard of it.
+    # Present (even "") only on the turn right after an interruption. It tells the assistant the
+    # customer is probably asking about that reply — "wait, which one?" — and which part of it
+    # they missed.
+    heard_before_interrupt: str | None = Field(default=None, max_length=4000)
 
 
 class ChatOut(BaseModel):
@@ -121,10 +137,17 @@ class ChatOut(BaseModel):
     suggested_actions: list[str]
     processing_time_ms: int
     pdf_url: str | None = None
+    # Something the *app* must do that the assistant cannot: raise the OS location prompt, and
+    # in future anything else that needs a native capability. A structured field rather than a
+    # magic string in suggested_actions, because matching on display text breaks the moment the
+    # wording is changed or translated.
+    client_action: str | None = None
     # Which layer authored the reply the customer sees: "deterministic" (template/rules)
     # or the care LLM model id when it rephrased. humanized=True iff the LLM rephrase was used.
     humanized: bool = False
     model_used: str = "deterministic"
+    # "fr" / "pt" when the reply was translated into the customer's language; absent for English.
+    language: str | None = None
 
 
 class CareUploadOut(BaseModel):
@@ -198,6 +221,9 @@ async def chat(
         message=payload.message,
         channel=payload.channel,
         model_artifact_uri=route.artifact_uri,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        heard_before_interrupt=payload.heard_before_interrupt,
     )
     await _record_care_turn(
         db,
@@ -391,6 +417,9 @@ async def chat_stream(
                     message=payload.message,
                     channel=payload.channel,
                     model_artifact_uri=route.artifact_uri,
+                    latitude=payload.latitude,
+                    longitude=payload.longitude,
+                    heard_before_interrupt=payload.heard_before_interrupt,
                 ):
                     if event == "done":
                         final = data
@@ -428,6 +457,91 @@ async def chat_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+class VoiceTranscriptOut(BaseModel):
+    text: str
+    # Lowest per-segment average log-probability (~-0.2 clear, below -1 a guess); None if unknown.
+    confidence: float | None = None
+
+
+class VoiceSpeakIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class VoiceSpeakOut(BaseModel):
+    audio_base64: str
+    mime_type: str
+    spoken_text: str
+    # [character offset in the text sent, seconds into the clip]: when each part is said.
+    marks: list[list[float]] = []
+
+
+@router.post("/voice/transcribe", response_model=VoiceTranscriptOut)
+async def voice_transcribe(
+    audio: UploadFile = File(...),
+    language: str | None = Form(default=None),
+    bank: TenantBank = Depends(resolve_tenant),
+    customer_external_id: str = Depends(resolve_end_user),
+):
+    """Transcribe one spoken turn. The app then sends the text through `/care/chat/stream`.
+
+    Transcription is a separate call, not folded into the chat stream, so the customer sees
+    what was heard before it is acted on, and a spoken "yes" reaches the consent gate through
+    the same path as a typed one.
+    """
+    from app.services import care_voice
+
+    if not care_voice.available():
+        raise HTTPException(status_code=503, detail="Voice is not available right now.")
+    blob = await audio.read(settings.care_voice_max_upload_bytes + 1)
+    if len(blob) > settings.care_voice_max_upload_bytes:
+        raise HTTPException(status_code=413, detail="That recording is too long.")
+    if not blob:
+        return VoiceTranscriptOut(text="", confidence=None)
+    try:
+        result = await care_voice.transcribe_detailed(
+            blob,
+            filename=audio.filename or "speech.m4a",
+            content_type=audio.content_type,
+            language=(language or None),
+        )
+    except care_voice.VoiceUnavailable:
+        raise HTTPException(status_code=503, detail="Voice is not available right now.")
+    _logger.info("care_voice_transcribed", tenant_id=str(bank.id), bytes=len(blob),
+                 chars=len(result["text"]))
+    return VoiceTranscriptOut(**result)
+
+
+@router.post("/voice/speak", response_model=VoiceSpeakOut)
+async def voice_speak(
+    payload: VoiceSpeakIn,
+    bank: TenantBank = Depends(resolve_tenant),
+    customer_external_id: str = Depends(resolve_end_user),
+):
+    """Synthesise one or two sentences of a reply the app has already received.
+
+    The app asks sentence by sentence as the reply streams in, so the first sentence is
+    playing while the rest are still being written and synthesised.
+    """
+    from app.services import care_voice
+
+    if not care_voice.available():
+        raise HTTPException(status_code=503, detail="Voice is not available right now.")
+    if not care_voice.speakable_text(payload.text):
+        raise HTTPException(status_code=422, detail="Nothing to say.")
+    started = time.perf_counter()
+    try:
+        result = await care_voice.synthesize_timed(payload.text)
+    except care_voice.VoiceUnavailable:
+        _logger.warning("care_voice_spoke_failed", tenant_id=str(bank.id),
+                        ms=int((time.perf_counter() - started) * 1000))
+        raise HTTPException(status_code=503, detail="Voice is not available right now.")
+    # Timed, because "the voice never came" has been the network every time so far, and the
+    # access log only records a request once it finishes.
+    _logger.info("care_voice_spoke", tenant_id=str(bank.id), chars=len(payload.text),
+                 ms=int((time.perf_counter() - started) * 1000))
+    return VoiceSpeakOut(**result)
 
 
 class MyTxStatsOut(BaseModel):
@@ -526,6 +640,7 @@ async def download_statement_pdf(
     tenant_id = payload.get("tenant_id")
     customer_external_id = payload.get("customer_external_id")
     range_key = payload.get("range") or "this_week"
+    content_key = str(payload.get("content") or "all")
     if not tenant_id or not customer_external_id:
         raise HTTPException(status_code=401, detail="Invalid token payload")
 
@@ -545,7 +660,9 @@ async def download_statement_pdf(
     # The chat turn that handed out this link already rendered the document while it reported
     # progress, so serve those bytes rather than building the same statement twice. A miss — a
     # different worker, or an expired entry — falls through to the full render below.
-    cache_key = statement_cache_key(str(tenant_id), str(customer_external_id), str(range_key))
+    cache_key = statement_cache_key(
+        str(tenant_id), str(customer_external_id), str(range_key), content_key
+    )
     prebuilt = cached_statement(cache_key)
     if prebuilt is not None:
         return Response(
@@ -586,8 +703,21 @@ async def download_statement_pdf(
         )
         for t in txs
     ]
+    # Narrow to what was asked for. Done here rather than in the query so the same fetch serves
+    # every variant, and so the filter is applied to exactly the rows the full statement would
+    # have shown — a filtered statement must never be able to reveal a row the unfiltered one
+    # would have omitted.
+    rows = statement_rows_for_content(rows, content_key)
+
     bank_name = (bank.tone_config or {}).get("bank_name") or "BankAI"
     range_label = str(range_key).replace("_", " ")
+    if content_key and content_key != "all":
+        _content_labels = {
+            "fraud": "flagged transactions only",
+            "otp": "transactions that needed a one-time code",
+            "normal": "approved transactions only",
+        }
+        range_label = f"{range_label} · {_content_labels.get(content_key, content_key)}"
     pdf_bytes = render_statement_pdf(
         bank_name=str(bank_name),
         customer_external_id=str(customer_external_id),
@@ -956,8 +1086,129 @@ class SessionMessagesOut(BaseModel):
     # tells the app both what to render and when to stop asking.
     handoff_active: bool
     reference_code: str | None = None
+    # The agent's first name, for display beside their messages. Deliberately not their email or
+    # user id: this field is rendered in the customer's chat, and an internal identifier shown
+    # there is both unreadable and a disclosure the agent never agreed to.
     assigned_to: str | None = None
     cursor: datetime | None = None
+
+
+class CurrentSessionOut(BaseModel):
+    """The conversation this customer is in, whichever device is asking."""
+
+    session_id: str
+    # True when this call created the conversation — the app uses it to know the greeting is new
+    # rather than replayed history, and to show the opening chips.
+    created: bool
+    suggested_actions: List[str] = []
+
+
+@router.get("/session/current", response_model=CurrentSessionOut)
+async def current_session(
+    bank: TenantBank = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_db),
+    customer_external_id: str = Depends(resolve_end_user),
+):
+    """Which conversation this customer is in — the same one on every device.
+
+    The app used to mint its own id (``sess-<epoch millis>``) and keep it in device storage, so a
+    customer with a phone and a tablet had two unrelated conversations and neither showed the
+    other's messages. Nothing was lost; the backend was faithfully keeping apart two sessions it
+    had been told were different. A conversation belongs to a customer, not to a handset, so the
+    id has to be assigned by the only party that can see all their devices — this one.
+
+    Returns the customer's most recent open conversation, or opens one and seeds the greeting.
+    """
+    # Provisioned if this is the first we have heard of them, for the same reason the chat path
+    # does it: the account id came out of a signed JWT the bank issued, so they are the bank's
+    # customer whether or not our last import covered them.
+    #
+    # It is also what makes the sync below work at all. Sessions hang off `customer.id`, so a
+    # customer we had no row for matched nothing, fell through to the branch that opens a new
+    # conversation, and got a fresh empty chat on every single call — not merely a second
+    # conversation on a second device, but a new one each time the app was reopened on the same
+    # one. The transcript was being written correctly and then orphaned.
+    from app.services.care_engine import _resolve_customer
+
+    customer = await _resolve_customer(
+        db, bank, customer_external_id, create_if_missing=True
+    )
+
+    if customer is not None:
+        existing = (
+            await db.execute(
+                select(ChatSession)
+                .where(
+                    ChatSession.tenant_id == bank.id,
+                    ChatSession.customer_id == customer.id,
+                    ChatSession.status == "ACTIVE",
+                    ChatSession.ended_at.is_(None),
+                )
+                .order_by(ChatSession.started_at.desc())
+                .limit(1)
+            )
+        ).scalars().first()
+        if existing is not None:
+            external = (existing.metadata_ or {}).get("external_session_id")
+            if external:
+                # The opening chips belong to the *state* of the conversation, not to the moment it
+                # was created. The greeting says "tap one of the options below" and stays in the
+                # transcript forever, so a customer reopening a chat they never replied to was
+                # reading that sentence with nothing underneath it. Offer them whenever the
+                # customer has not yet said anything.
+                said_something = (
+                    await db.execute(
+                        select(ChatMessage.id)
+                        .where(ChatMessage.session_id == existing.id, ChatMessage.role == "user")
+                        .limit(1)
+                    )
+                ).first()
+                return CurrentSessionOut(
+                    session_id=str(external),
+                    created=False,
+                    suggested_actions=[] if said_something else care_greeting.OPENING_ACTIONS,
+                )
+
+    # Nothing open: start one. The id is generated here rather than by the client for the reason
+    # above, and is random rather than sequential — a session id is a bearer of the transcript, and
+    # `sess-<millis>` is guessable by anyone who knows roughly when a customer signed in.
+    external_id = f"sess-{uuid.uuid4().hex}"
+    session = ChatSession(
+        tenant_id=bank.id,
+        customer_id=customer.id if customer is not None else None,
+        channel="mobile_app",
+        metadata_={"external_session_id": external_id},
+    )
+    db.add(session)
+    await db.flush()
+
+    # Greet, by name where the bank's own systems can tell us one. A failure to reach the core
+    # banking API must not cost the customer their greeting, so the name is best-effort.
+    customer_name = None
+    if customer is not None:
+        try:
+            profile = await fetch_account_profile(db, bank=bank, customer=customer)
+            if profile.ok:
+                customer_name = profile.customer_name
+        except Exception:  # noqa: BLE001 - a greeting is not worth failing the request over
+            customer_name = None
+
+    for msg in care_greeting.opening_messages(bank, customer_name=customer_name):
+        db.add(
+            ChatMessage(
+                session_id=session.id,
+                role="assistant",
+                content=msg["content"],
+                intent=msg["intent"],
+            )
+        )
+    await db.flush()
+
+    return CurrentSessionOut(
+        session_id=external_id,
+        created=True,
+        suggested_actions=care_greeting.OPENING_ACTIONS,
+    )
 
 
 @router.get("/sessions/{session_id}/messages", response_model=SessionMessagesOut)
@@ -1010,9 +1261,34 @@ async def session_messages(
 
     stmt = select(ChatMessage).where(ChatMessage.session_id == session.id)
     if since is not None:
-        stmt = stmt.where(ChatMessage.created_at > since)
-    stmt = stmt.order_by(ChatMessage.created_at.asc()).limit(limit)
-    rows = list((await db.execute(stmt)).scalars().all())
+        # Catching up: everything after the cursor, oldest first, and the limit caps how far
+        # forward one call travels. The client asks again with the new cursor.
+        rows = list(
+            (
+                await db.execute(
+                    stmt.where(ChatMessage.created_at > since)
+                    .order_by(ChatMessage.created_at.asc())
+                    .limit(limit)
+                )
+            ).scalars().all()
+        )
+    else:
+        # Opening the conversation: the *most recent* `limit` messages, not the first ones.
+        #
+        # This was one query for both cases, ascending with a limit, which is right for a
+        # catch-up and exactly backwards for a transcript load — a conversation longer than the
+        # limit returned its oldest 50 messages and silently dropped everything since. One
+        # session here has 91. The customer reopened the app and read the beginning of a
+        # conversation whose ending was missing, which looks like the assistant forgot the last
+        # half hour. Fetch the newest by ordering down, then flip so the client still receives
+        # them oldest-first.
+        rows = list(
+            (
+                await db.execute(
+                    stmt.order_by(ChatMessage.created_at.desc()).limit(limit)
+                )
+            ).scalars().all()
+        )[::-1]
 
     state = handoff_state(session)
     reference = state.get("reference_code") if state else None
@@ -1026,7 +1302,10 @@ async def session_messages(
                 )
             )
         ).scalars().first()
-        assigned_to = esc.assigned_to if esc is not None else None
+        # Resolved to a display name before it leaves the building.
+        assigned_to = (
+            await agent_identity.display_name(db, esc.assigned_to) if esc is not None else None
+        )
 
     return SessionMessagesOut(
         messages=[
@@ -1043,6 +1322,142 @@ async def session_messages(
         reference_code=reference,
         assigned_to=assigned_to,
         cursor=rows[-1].created_at if rows else since,
+    )
+
+
+class CustomerMessagesOut(SessionMessagesOut):
+    # True when messages older than the ones returned exist. The client pages back with
+    # ``before`` rather than guessing from the count.
+    has_more: bool = False
+    # Timestamp of the oldest message in this page; pass it back as ``before``.
+    oldest: datetime | None = None
+
+
+@router.get("/messages", response_model=CustomerMessagesOut)
+async def customer_messages(
+    since: datetime | None = Query(
+        default=None,
+        description="Messages created strictly after this timestamp, oldest first. For catching up.",
+    ),
+    before: datetime | None = Query(
+        default=None,
+        description="Messages created strictly before this timestamp. For paging back through history.",
+    ),
+    limit: int = Query(default=60, ge=1, le=200),
+    bank: TenantBank = Depends(resolve_tenant),
+    db: AsyncSession = Depends(get_db),
+    customer_external_id: str = Depends(resolve_end_user),
+):
+    """This customer's conversation, across every session they have ever had.
+
+    ``/sessions/{id}/messages`` returns one session, which is right for polling a live handoff
+    and wrong for opening the chat. A session is created whenever a client supplies a new id, so
+    a customer can accumulate several: one per device before the id was assigned server-side,
+    one per reinstall, one for each automated run against their account. Each is intact, and the
+    screen was showing only the newest, which reads exactly like the older conversation having
+    been deleted. Nothing is deleted. It was simply never asked for.
+
+    So this joins through the session to the customer and ignores session boundaries entirely.
+    The transcript a customer sees is now the transcript they had, in the order it happened.
+    """
+    customer = (
+        await db.execute(
+            select(Customer).where(
+                Customer.tenant_id == bank.id,
+                Customer.external_id == customer_external_id,
+            )
+        )
+    ).scalars().first()
+    if customer is None:
+        # Not an error: a customer who has never opened the chat has no messages, and an empty
+        # transcript is the correct answer rather than a 404 the app has to special-case.
+        return CustomerMessagesOut(messages=[], handoff_active=False)
+
+    base = (
+        select(ChatMessage)
+        .join(ChatSession, ChatMessage.session_id == ChatSession.id)
+        .where(
+            ChatSession.tenant_id == bank.id,
+            ChatSession.customer_id == customer.id,
+        )
+    )
+
+    if since is not None:
+        rows = list(
+            (
+                await db.execute(
+                    base.where(ChatMessage.created_at > since)
+                    .order_by(ChatMessage.created_at.asc())
+                    .limit(limit)
+                )
+            ).scalars().all()
+        )
+        has_more = False
+    else:
+        q = base
+        if before is not None:
+            q = q.where(ChatMessage.created_at < before)
+        # One more than asked for, purely to answer "is there an earlier page?" without a
+        # second count query over the whole transcript.
+        fetched = list(
+            (
+                await db.execute(
+                    q.order_by(ChatMessage.created_at.desc()).limit(limit + 1)
+                )
+            ).scalars().all()
+        )
+        has_more = len(fetched) > limit
+        rows = fetched[:limit][::-1]
+
+    # Handoff state belongs to the conversation the customer is in now, which is the newest
+    # open session, not whichever session the oldest message in this page came from.
+    current = (
+        await db.execute(
+            select(ChatSession)
+            .where(
+                ChatSession.tenant_id == bank.id,
+                ChatSession.customer_id == customer.id,
+                ChatSession.status == "ACTIVE",
+                ChatSession.ended_at.is_(None),
+            )
+            .order_by(ChatSession.started_at.desc())
+            .limit(1)
+        )
+    ).scalars().first()
+
+    state = handoff_state(current) if current is not None else None
+    reference = state.get("reference_code") if state else None
+    assigned_to = None
+    if state:
+        esc = (
+            await db.execute(
+                select(CareEscalation).where(
+                    CareEscalation.tenant_id == bank.id,
+                    CareEscalation.reference_code == str(reference or ""),
+                )
+            )
+        ).scalars().first()
+        assigned_to = (
+            await agent_identity.display_name(db, esc.assigned_to) if esc is not None else None
+        )
+
+    return CustomerMessagesOut(
+        messages=[
+            SessionMessageOut(
+                id=m.id,
+                role=m.role,
+                content=m.content,
+                intent=m.intent,
+                created_at=m.created_at,
+            )
+            for m in rows
+        ],
+        handoff_active=bool(state),
+        reference_code=reference,
+        assigned_to=assigned_to,
+        cursor=rows[-1].created_at if rows else since,
+        has_more=has_more,
+        oldest=rows[0].created_at if rows else None,
     )
 
 

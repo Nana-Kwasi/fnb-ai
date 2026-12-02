@@ -1,19 +1,24 @@
 import React, { useEffect, useRef, useState } from "react";
-import { View, ActivityIndicator, StyleSheet } from "react-native";
+import { View, ActivityIndicator, StatusBar, StyleSheet } from "react-native";
 import { NavigationContainer, createNavigationContainerRef } from "@react-navigation/native";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
+import CareFab from "./src/components/CareFab";
+import CareSheet from "./src/components/CareSheet";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import { Ionicons } from "@expo/vector-icons";
+import GlassTabBar from "./src/components/GlassTabBar";
+import { Screen } from "./src/components/Glass";
+import { palette } from "./src/theme";
 import { ApiKeyProvider } from "./src/context/ApiKeyContext";
 import { AuthProvider, useAuth } from "./src/context/AuthContext";
 import SettingsScreen from "./src/screens/SettingsScreen";
-import HomeScreen from "./src/screens/HomeScreen";
-import PaymentsScreen from "./src/screens/PaymentsScreen";
-import CareTestScreen from "./src/screens/CareTestScreen";
+import AccountsScreen from "./src/screens/AccountsScreen";
+import CardsScreen from "./src/screens/CardsScreen";
+import MoveMoneyScreen from "./src/screens/MoveMoneyScreen";
 import ProfileScreen from "./src/screens/ProfileScreen";
 import LoginScreen from "./src/screens/LoginScreen";
 import RegisterScreen from "./src/screens/RegisterScreen";
 import { onNotificationTap } from "./src/push";
+import careOpener from "./src/careOpener";
 
 const Tab = createBottomTabNavigator();
 
@@ -22,23 +27,17 @@ const Tab = createBottomTabNavigator();
 // customer actually reads what the agent said.
 const navigationRef = createNavigationContainerRef();
 
-const tabIcons = {
-  Home: { active: "wallet", inactive: "wallet-outline" },
-  Pay: { active: "card", inactive: "card-outline" },
-  Care: { active: "chatbubbles", inactive: "chatbubbles-outline" },
-  Profile: { active: "person", inactive: "person-outline" },
-  Settings: { active: "settings", inactive: "settings-outline" },
-};
-
 function AuthGate() {
   const { user, loaded } = useAuth();
   const [authMode, setAuthMode] = useState("login");
 
   if (!loaded) {
     return (
-      <View style={styles.centered}>
-        <ActivityIndicator size="large" color="#38bdf8" />
-      </View>
+      <Screen>
+        <View style={styles.centered}>
+          <ActivityIndicator size="large" color={palette.accent} />
+        </View>
+      </Screen>
     );
   }
   if (!user) {
@@ -48,52 +47,81 @@ function AuthGate() {
     return <LoginScreen onRegister={() => setAuthMode("register")} />;
   }
 
+  return <SignedInApp />;
+}
+
+/** The tab navigator on its own, so the shell above it can float things over every screen. */
+function MainTabs({ onRouteChange }) {
   return (
     <Tab.Navigator
-      screenOptions={({ route }) => ({
-        headerStyle: { backgroundColor: "#0c3d5c" },
-        headerTintColor: "#f1f5f9",
-        headerTitleStyle: { fontWeight: "600", fontSize: 18 },
-        tabBarStyle: {
-          backgroundColor: "#0f172a",
-          borderTopWidth: 1,
-          borderTopColor: "#1e293b",
-          height: 60,
-          paddingBottom: 8,
-          paddingTop: 8,
+      screenListeners={{
+        state: (e) => {
+          const routes = e.data?.state?.routes;
+          const index = e.data?.state?.index;
+          if (routes && typeof index === "number") onRouteChange?.(routes[index]?.name);
         },
-        tabBarActiveTintColor: "#38bdf8",
-        tabBarInactiveTintColor: "#64748b",
-        tabBarLabelStyle: { fontSize: 11, fontWeight: "500" },
-        tabBarIcon: ({ focused, color, size }) => {
-          const icons = tabIcons[route.name];
-          const name = icons ? (focused ? icons.active : icons.inactive) : "ellipse-outline";
-          return <Ionicons name={name} size={24} color={color} />;
-        },
-      })}
+      }}
+      // The bar is rendered by us, not by the navigator: a floating translucent pill cannot be
+      // expressed through tabBarStyle, and the header is transparent so screens can paint their
+      // own backdrop right up under the status bar.
+      tabBar={(props) => <GlassTabBar {...props} />}
+      screenOptions={{
+        headerTransparent: true,
+        headerStyle: { backgroundColor: "transparent" },
+        headerTintColor: palette.text,
+        headerTitleStyle: { fontWeight: "700", fontSize: 17, letterSpacing: -0.2 },
+        headerShadowVisible: false,
+        sceneContainerStyle: { backgroundColor: palette.bg0 },
+      }}
     >
-      <Tab.Screen name="Home" component={HomeScreen} options={{ title: "Accounts" }} />
-      <Tab.Screen name="Pay" component={PaymentsScreen} options={{ title: "Pay" }} />
-      <Tab.Screen name="Care" component={CareTestScreen} options={{ title: "Support" }} />
+      <Tab.Screen name="Accounts" component={AccountsScreen} options={{ title: "Accounts" }} />
+      <Tab.Screen name="Pay" component={MoveMoneyScreen} options={{ title: "Move Money" }} />
+      <Tab.Screen name="Cards" component={CardsScreen} options={{ title: "Cards" }} />
       <Tab.Screen name="Profile" component={ProfileScreen} options={{ title: "Profile" }} />
       <Tab.Screen name="Settings" component={SettingsScreen} options={{ title: "Settings" }} />
     </Tab.Navigator>
   );
 }
 
-export default function App() {
-  useEffect(
-    () =>
-      onNotificationTap(() => {
-        // Guarded: a notification can be tapped before the app has finished mounting, and
-        // navigating a container that is not ready throws.
-        if (navigationRef.isReady()) navigationRef.navigate("Care");
-      }),
-    []
+/**
+ * The signed-in app, with the assistant available over every screen.
+ *
+ * The sheet is held here rather than inside a screen so it survives tab changes: a customer who
+ * opens it on Accounts, switches to Cards and comes back finds the same conversation still
+ * there, with the screen behind it changed underneath.
+ */
+function SignedInApp() {
+  const [careOpen, setCareOpen] = useState(false);
+  const [route, setRoute] = useState("Home");
+
+  // Registered while this shell is mounted so a notification tap can open the assistant, and
+  // cleared on unmount so a tap after sign-out does nothing rather than reviving a dead screen.
+  useEffect(() => {
+    careOpener.open = () => setCareOpen(true);
+    return () => {
+      careOpener.open = null;
+    };
+  }, []);
+
+  return (
+    <View style={{ flex: 1 }}>
+      <MainTabs onRouteChange={setRoute} />
+      {/* Hidden only while the sheet is open: a button that opens what you are already
+          looking at is clutter. */}
+      <CareFab hidden={careOpen} onPress={() => setCareOpen(true)} />
+      <CareSheet visible={careOpen} onClose={() => setCareOpen(false)} />
+    </View>
   );
+}
+
+export default function App() {
+  useEffect(() => onNotificationTap(() => careOpener.open?.()), []);
 
   return (
     <SafeAreaProvider>
+      {/* The ground is white now, so the status bar needs dark content — the default light
+          content is invisible against it. */}
+      <StatusBar barStyle="dark-content" backgroundColor="transparent" translucent />
       <AuthProvider>
         <ApiKeyProvider>
           <NavigationContainer ref={navigationRef}>
@@ -106,5 +134,5 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  centered: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#0f172a" },
+  centered: { flex: 1, justifyContent: "center", alignItems: "center" },
 });

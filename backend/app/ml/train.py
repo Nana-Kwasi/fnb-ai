@@ -14,6 +14,7 @@ Optional:
 """
 import asyncio
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -169,14 +170,15 @@ def make_synthetic(n_legit: int = 160, n_fraud: int = 40) -> Tuple[np.ndarray, n
 
 async def _load_real_samples(
     limit: int | None = None,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
     Load labelled transactions from the database and build feature matrix + labels.
 
     Uses FraudOutcome.classification as the supervised label and build_feature_vector
     to generate the input features so train-time features match serving.
 
-    Returns (X, y, timestamps); timestamps drive the chronological validation split.
+    Returns (X, y, timestamps, countries); timestamps drive the chronological validation
+    split, and countries are carried for the fairness audit only — never as a feature.
     The query is ordered by tx_timestamp so that a LIMIT takes a contiguous, ordered
     and reproducible block of history. Without the ORDER BY the database was free to
     return any rows it liked, so a limit smaller than the labelled set silently
@@ -225,6 +227,7 @@ async def _load_real_samples(
         X_list: list[list[float]] = []
         y_list: list[int] = []
         ts_list: list[float] = []
+        country_list: list[str] = []
         step = max(500, total // 20)
 
         for i, row in enumerate(rows):
@@ -263,6 +266,7 @@ async def _load_real_samples(
                 X_list.pop()
                 continue
             ts_list.append(tx.tx_timestamp.timestamp())
+            country_list.append((tx.location_country or "UNKNOWN").upper())
 
         if not X_list:
             raise RuntimeError("No usable labelled samples after feature generation.")
@@ -270,7 +274,8 @@ async def _load_real_samples(
         X = np.asarray(X_list, dtype=np.float32)
         y = np.asarray(y_list, dtype=np.int32)
         ts = np.asarray(ts_list, dtype=np.float64)
-        return X, y, ts
+        countries = np.asarray(country_list, dtype=object)
+        return X, y, ts, countries
 
 
 def _focal_loss_objective(y_pred: np.ndarray, dtrain, gamma: float = 2.0, alpha: float = 0.25):
@@ -579,8 +584,20 @@ def _compute_extended_metrics(
     y_true: np.ndarray,
     y_proba: np.ndarray,
     block_threshold: float = 0.80,
+    deployment_prevalence: float | None = None,
 ) -> dict:
-    """Compute AUC, Brier, precision@recall80, recall@fpr1pct."""
+    """Compute AUC, Brier, precision@recall80, recall@fpr1pct.
+
+    The two operating-point metrics are read off the curve by *scanning to the last point that
+    still satisfies the constraint*, not by bisecting for the first point that violates it.
+    That distinction is the whole ballgame on a small holdout: a tree ensemble produces heavily
+    tied scores, so the ROC steps rather than sloping, and `searchsorted(fpr, 0.01)` returns the
+    first vertex at or past the budget — which is usually well past it. Measured on a 1,000-row
+    holdout with realistic ties, that reported recall 0.598 "at 1% FPR" when the operating point
+    was actually at 3.31% FPR and true recall within budget was 0.355. Both errors are
+    optimistic, and both flatter the published number, which is the worst direction for a metric
+    a bank is going to rely on.
+    """
     metrics: dict = {}
     try:
         metrics["auc"] = float(roc_auc_score(y_true, y_proba))
@@ -591,23 +608,194 @@ def _compute_extended_metrics(
     except Exception:
         metrics["brier_score"] = None
 
-    # Precision at 80% recall
+    # Precision at 80% recall — the last point that still ACHIEVES 80% recall.
     try:
         prec, rec, _ = precision_recall_curve(y_true, y_proba)
-        idx = np.searchsorted(-rec, -0.80)
-        metrics["precision_at_recall80"] = float(prec[min(idx, len(prec) - 1)])
+        feasible = np.flatnonzero(rec >= 0.80)
+        if len(feasible):
+            metrics["precision_at_recall80"] = float(prec[feasible[-1]])
+            metrics["precision_at_recall80_actual_recall"] = float(rec[feasible[-1]])
+        else:
+            # The model never reaches 80% recall at any threshold. Reporting the closest point
+            # would be answering a different question; say so instead.
+            metrics["precision_at_recall80"] = None
+            metrics["precision_at_recall80_actual_recall"] = float(rec.max())
     except Exception:
         metrics["precision_at_recall80"] = None
 
-    # Recall at 1% FPR
+    # Recall at 1% FPR — the last point that stays WITHIN the 1% budget.
     try:
         fpr_arr, tpr_arr, _ = roc_curve(y_true, y_proba)
-        idx = np.searchsorted(fpr_arr, 0.01)
-        metrics["recall_at_fpr1pct"] = float(tpr_arr[min(idx, len(tpr_arr) - 1)])
+        within = np.flatnonzero(fpr_arr <= 0.01)
+        idx = int(within[-1]) if len(within) else 0
+        metrics["recall_at_fpr1pct"] = float(tpr_arr[idx])
+        metrics["recall_at_fpr1pct_actual_fpr"] = float(fpr_arr[idx])
     except Exception:
         metrics["recall_at_fpr1pct"] = None
 
+    metrics.update(
+        _operating_point_reality_check(
+            y_true, y_proba, block_threshold, deployment_prevalence
+        )
+    )
     return metrics
+
+
+def _wilson_upper(k: int, n: int, z: float = 1.96) -> float | None:
+    """Upper bound of the Wilson interval for k successes in n trials.
+
+    Needed because an observed rate of exactly zero is not evidence that the true rate is zero —
+    it is evidence that the true rate is below what this many samples can resolve. The model card
+    used to publish `"fpr": 0.0` off 786 negatives, which reads as "never wrong" and is really
+    "could be as high as 1 in 200, we cannot tell from here".
+    """
+    if n <= 0:
+        return None
+    p = k / n
+    d = 1 + z * z / n
+    centre = p + z * z / (2 * n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return float(min(1.0, (centre + half) / d))
+
+
+def _operating_point_reality_check(
+    y_true: np.ndarray,
+    y_proba: np.ndarray,
+    block_threshold: float,
+    deployment_prevalence: float | None,
+) -> dict:
+    """What this model does at its actual block threshold, on the actual transaction stream.
+
+    Every other number here is computed on the *labelled* rows, and the labelled set is enriched
+    with fraud by construction — an analyst labels what looked suspicious, so the holdout runs
+    around 10-21% fraud while the live stream runs nearer 0.1%. AUC survives that shift because
+    it is prevalence-independent. Precision does not, and precision is what decides whether the
+    fraud desk can survive the alert volume.
+
+    So: measure TPR and FPR on the holdout (where they are valid), then re-derive precision at
+    the prevalence the model will actually meet. Without this the card promises a hit rate the
+    bank will never see, and the first week of production is the discovery.
+    """
+    out: dict = {"block_threshold": float(block_threshold)}
+    blocked = (y_proba >= block_threshold).astype(int)
+    pos = y_true == 1
+    neg = ~pos
+    n_pos, n_neg = int(pos.sum()), int(neg.sum())
+    tp = int((blocked[pos] == 1).sum()) if n_pos else 0
+    fp = int((blocked[neg] == 1).sum()) if n_neg else 0
+
+    tpr = tp / n_pos if n_pos else None
+    fpr = fp / n_neg if n_neg else None
+    out["holdout_tpr_at_threshold"] = tpr
+    out["holdout_fpr_at_threshold"] = fpr
+    out["holdout_prevalence"] = float(pos.mean()) if len(y_true) else None
+    out["n_holdout_negatives"] = n_neg
+
+    # An observed zero needs a bound, not a victory lap.
+    if fpr is not None:
+        out["holdout_fpr_upper95"] = _wilson_upper(fp, n_neg)
+        if fp == 0:
+            out["holdout_fpr_note"] = (
+                f"Zero false positives in {n_neg} negatives. This is a resolution limit, not a "
+                f"perfect model: the true FPR is only bounded below "
+                f"{(out['holdout_fpr_upper95'] or 0) * 100:.2f}% at 95% confidence."
+            )
+
+    if deployment_prevalence and tpr is not None and fpr is not None:
+        pi = float(deployment_prevalence)
+        out["deployment_prevalence"] = pi
+        # Use the upper bound on FPR, not the point estimate. With fp == 0 the point estimate
+        # implies infinite precision, which is exactly the fantasy this block exists to kill.
+        fpr_planning = out.get("holdout_fpr_upper95") or fpr
+        alerts = pi * tpr + (1 - pi) * fpr_planning
+        out["projected_precision_at_deployment"] = (
+            float(pi * tpr / alerts) if alerts > 0 else None
+        )
+        out["projected_alerts_per_10k_txns"] = float(alerts * 10_000)
+        out["projected_frauds_caught_per_10k_txns"] = float(pi * tpr * 10_000)
+        out["projection_basis"] = (
+            "Precision re-derived at deployment prevalence from holdout TPR and the 95% upper "
+            "bound on holdout FPR. Holdout precision is not transferable: the labelled set is "
+            "fraud-enriched by analyst selection."
+        )
+    return out
+
+
+def _tenant_ids_for_prevalence() -> List[str]:
+    """The same tenant scoping `_load_real_samples` uses, so prevalence is measured over the
+    books the model was actually fitted to rather than the whole platform."""
+    return [t.strip() for t in (os.getenv("FRAUD_TRAIN_TENANT_ID") or "").split(",") if t.strip()]
+
+
+async def _measure_deployment_prevalence(tenant_ids: List[str] | None = None) -> dict:
+    """How much fraud is actually in the stream, as opposed to in the labelled sample.
+
+    Analysts label what looked suspicious, so the labelled set is fraud-enriched by
+    construction — the training rows run 10-21% fraud while a real card book runs nearer 0.1%.
+    Every precision figure computed on the holdout inherits that enrichment and is therefore
+    unquotable to a bank. What survives the shift is TPR and FPR; precision has to be
+    re-derived at the prevalence the model will actually meet, and for that we need to measure
+    it rather than assume it.
+
+    Returns the confirmed-fraud share of ALL transactions in the window, plus the labelled
+    share, so the card can state the gap instead of hiding it. Where too little of the book is
+    labelled to estimate honestly, returns None for the rate and says why — a guessed
+    prevalence would propagate into a projected precision that looks authoritative and is not.
+    """
+    from sqlalchemy import func
+
+    from app.database import admin_engine
+
+    out: dict = {}
+    try:
+        # Drop any pooled connections before using them. `main()` calls asyncio.run() more than
+        # once, and each call builds a fresh event loop — but an asyncpg connection is pinned to
+        # the loop that opened it, so a connection left in the pool by an earlier asyncio.run
+        # raises "attached to a different loop" the moment this one touches it. Disposing costs
+        # a reconnect and is invisible next to the training run it follows.
+        await admin_engine.dispose()
+        async with AsyncSessionLocal() as db:
+            tx_q = select(func.count()).select_from(Transaction)
+            lbl_q = (
+                select(func.count())
+                .select_from(Transaction)
+                .join(FraudOutcome, FraudOutcome.transaction_id == Transaction.id)
+            )
+            fraud_q = lbl_q.where(FraudOutcome.classification == "CONFIRMED_FRAUD")
+            if tenant_ids:
+                tx_q = tx_q.where(Transaction.tenant_id.in_(tenant_ids))
+                lbl_q = lbl_q.where(Transaction.tenant_id.in_(tenant_ids))
+                fraud_q = fraud_q.where(Transaction.tenant_id.in_(tenant_ids))
+
+            n_txns = int((await db.execute(tx_q)).scalar() or 0)
+            n_labelled = int((await db.execute(lbl_q)).scalar() or 0)
+            n_fraud = int((await db.execute(fraud_q)).scalar() or 0)
+
+        out["n_transactions"] = n_txns
+        out["n_labelled"] = n_labelled
+        out["n_confirmed_fraud"] = n_fraud
+        out["labelled_coverage"] = round(n_labelled / n_txns, 6) if n_txns else None
+        out["labelled_set_fraud_rate"] = round(n_fraud / n_labelled, 6) if n_labelled else None
+
+        if n_txns > 0 and n_labelled / n_txns >= 0.98:
+            # Effectively the whole book is labelled, so the observed rate IS the prevalence.
+            out["rate"] = round(n_fraud / n_txns, 6)
+            out["basis"] = "confirmed fraud / all transactions (book is fully labelled)"
+        elif n_txns > 0:
+            # Only a reviewed slice is labelled. Confirmed fraud over ALL transactions is a
+            # lower bound: fraud in the unreviewed remainder is uncounted, never overcounted.
+            out["rate"] = round(n_fraud / n_txns, 6)
+            out["basis"] = (
+                f"confirmed fraud / all transactions — a LOWER BOUND, since only "
+                f"{n_labelled / n_txns:.1%} of the book has been reviewed and fraud in the "
+                f"remainder is uncounted"
+            )
+        else:
+            out["rate"] = None
+            out["basis"] = "no transactions available to measure prevalence"
+    except Exception as exc:
+        out = {"rate": None, "basis": f"prevalence measurement failed: {exc}"}
+    return out
 
 
 async def _load_reject_inference_samples_if_enabled(limit: int = 5000) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -658,6 +846,7 @@ def main():
 
     # ── Load labelled training data ───────────────────────────────────────────
     timestamps: np.ndarray | None = None
+    countries: np.ndarray | None = None
     if mode == "real":
         # Default to every labelled row. The old default of 5,000 took the oldest 5,000 of
         # 16,454 labels, so training saw the first week of a six-month book and validated on
@@ -665,7 +854,7 @@ def main():
         # FRAUD_TRAIN_LIMIT to a positive number to cap it deliberately.
         limit = int(os.getenv("FRAUD_TRAIN_LIMIT", "0")) or None
         print(f"Training fraud model from real data (limit={limit or 'all labelled rows'})")
-        X, y, timestamps = asyncio.run(_load_real_samples(limit=limit))
+        X, y, timestamps, countries = asyncio.run(_load_real_samples(limit=limit))
     else:
         n_total = int(os.getenv("FRAUD_TRAIN_SAMPLES", "200"))
         n_fraud = max(10, n_total // 5)
@@ -686,6 +875,7 @@ def main():
 
     X_train, y_train = X[train_idx], y[train_idx]
     X_val, y_val = X[val_idx], y[val_idx]
+    countries_val = countries[val_idx] if countries is not None else None
     w_train = None
 
     if n_reject_inference_samples > 0:
@@ -732,13 +922,82 @@ def main():
     except Exception as exc:
         print("Warning: calibration fit skipped:", exc)
 
+    # The scores production actually thresholds.
+    #
+    # This distinction is not cosmetic. The raw LightGBM margin and the isotonic-calibrated
+    # probability are different scales, and the 0.80 block threshold is applied to the
+    # calibrated one at serving time. Measuring the operating point on raw scores reported
+    # `holdout_tpr_at_threshold: 0.0` for a model whose real TPR at that threshold is 0.70 —
+    # i.e. "this model blocks nothing", about a model that blocks 8.7% of traffic. The bias
+    # audit below already calibrated for exactly this reason; the metrics did not.
+    #
+    # Brier moves here too: it scores probability quality, and a raw margin is not a
+    # probability, so a Brier computed on one answers no question anybody asked.
+    cal_val = raw_val
+    if raw_val is not None:
+        try:
+            _cal_path = out_dir / "isotonic_calibrator.joblib"
+            if _cal_path.exists():
+                cal_val = joblib.load(_cal_path).predict(raw_val.astype(np.float32))
+        except Exception as exc:  # noqa: BLE001 - fall back to raw and say so
+            print(f"Warning: could not load calibrator for metrics ({exc}); metrics are on RAW scores")
+
     # ── Extended metrics ──────────────────────────────────────────────────────
     metrics = {}
-    if raw_val is not None and len(raw_val) == len(y_val):
-        metrics = _compute_extended_metrics(y_val, raw_val)
+    prevalence = asyncio.run(_measure_deployment_prevalence(_tenant_ids_for_prevalence()))
+    if cal_val is not None and len(cal_val) == len(y_val):
+        metrics = _compute_extended_metrics(
+            y_val, cal_val, deployment_prevalence=prevalence.get("rate")
+        )
+        metrics["deployment_prevalence_measurement"] = prevalence
         print(f"Validation — AUC: {metrics.get('auc')}, Brier: {metrics.get('brier_score')}, "
               f"Precision@Recall80: {metrics.get('precision_at_recall80')}, "
               f"Recall@FPR1pct: {metrics.get('recall_at_fpr1pct')}")
+        # Say the uncomfortable number out loud at train time. The holdout precision is the one
+        # that gets screenshotted into a deck; the projected one is the one the fraud desk lives
+        # with, and they can differ by an order of magnitude.
+        if metrics.get("projected_precision_at_deployment") is not None:
+            print(
+                f"Deployment projection — prevalence {prevalence.get('rate')} "
+                f"({prevalence.get('basis')}): precision "
+                f"{metrics['projected_precision_at_deployment']:.4f}, "
+                f"{metrics['projected_alerts_per_10k_txns']:.1f} alerts per 10k txns "
+                f"catching {metrics['projected_frauds_caught_per_10k_txns']:.1f} frauds"
+            )
+        if metrics.get("holdout_fpr_note"):
+            print("  ! " + metrics["holdout_fpr_note"])
+
+        # What the block threshold should be, given what a mistake costs. The 0.80 default was
+        # never derived from anything; this at least makes the assumption visible and shows how
+        # sensitive the answer is to it. Costs come from env so a bank can supply its own.
+        try:
+            from app.ml.threshold_policy import CostModel, recommend_threshold, sensitivity
+
+            pi = prevalence.get("rate")
+            if pi:
+                avg_fraud_value = float(
+                    np.mean(X_val[y_val == 1, FEATURE_NAMES.index("amount")])
+                ) if "amount" in FEATURE_NAMES and (y_val == 1).any() else 0.0
+                costs = CostModel(
+                    loss_per_missed_fraud=float(
+                        os.getenv("FRAUD_LOSS_PER_MISSED", "") or (avg_fraud_value or 450.0)
+                    ),
+                    cost_per_false_decline=float(os.getenv("FRAUD_COST_PER_FALSE_DECLINE", "12")),
+                    cost_per_review=float(os.getenv("FRAUD_COST_PER_REVIEW", "4")),
+                )
+                rec = recommend_threshold(y_val, cal_val, prevalence=pi, costs=costs)
+                if rec.get("status") == "ok":
+                    rec["sensitivity"] = sensitivity(y_val, cal_val, prevalence=pi, costs=costs)
+                    metrics["threshold_policy"] = rec
+                    r, c = rec["recommended"], rec["current"]
+                    print(
+                        f"Threshold policy — cost-minimising t={r['threshold']:.2f} "
+                        f"(tpr {r['tpr']:.3f}, {r['alerts_per_10k']:.0f} alerts/10k) vs current "
+                        f"t={c['threshold']:.2f} (tpr {c['tpr']:.3f}, "
+                        f"{c['alerts_per_10k']:.0f} alerts/10k)"
+                    )
+        except Exception as exc:  # noqa: BLE001 - advisory only, never blocks a training run
+            print(f"Warning: threshold policy skipped: {exc}")
     else:
         try:
             base_proba = np.full_like(y_val, float(y_train.mean()), dtype=float)
@@ -750,19 +1009,15 @@ def main():
     bias_metrics = None
     if raw_val is not None and len(raw_val) == len(y_val) and len(y_val) >= 30:
         try:
-            # Use calibrated scores if available
-            cal_path = out_dir / "isotonic_calibrator.joblib"
-            if cal_path.exists():
-                cal = joblib.load(cal_path)
-                cal_val = cal.predict(raw_val.astype(np.float32))
-            else:
-                cal_val = raw_val
+            # Same calibrated vector the metrics used, so the two sections of the card can
+            # never disagree about what the model scored.
             bias_report = run_bias_audit(
                 X=X_val,
                 y_true=y_val,
                 y_pred_proba=cal_val,
                 feature_names=FEATURE_NAMES,
                 out_dir=out_dir,
+                countries=countries_val,
             )
             bias_metrics = bias_report
         except Exception as exc:
@@ -792,6 +1047,7 @@ def main():
             training_duration_seconds=training_duration,
             validation_split=validation_split,
             validation_boundary=validation_boundary,
+            deployment_projection=metrics,
         )
     except Exception as exc:
         print(f"Warning: model card generation failed: {exc}")

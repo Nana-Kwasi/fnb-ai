@@ -10,13 +10,15 @@ import unicodedata
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
 import difflib
 
 from jose import jwt
-from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ml.care_rules_loader import load_intent_rules
@@ -32,6 +34,14 @@ from app.models import (
 )
 from app.models.fraud_extra import FraudAlert
 from app.models.care_escalation import CareEscalation
+from app.services import care_feedback
+from app.models.care_feedback import SOURCE_AFTER_CHAT, SOURCE_AFTER_HANDOFF
+from app.models.care_escalation import (
+    PRIORITY_HIGH,
+    PRIORITY_NORMAL,
+    QUEUE_CARE,
+    QUEUE_FRAUD,
+)
 from app.services.care_escalation import (
     create_escalation,
     end_handoff,
@@ -39,6 +49,12 @@ from app.services.care_escalation import (
     find_by_reference,
     handoff_receipt,
     handoff_state,
+    close_escalation,
+    describe_case,
+    touch,
+    end_handoff,
+    find_by_reference,
+    open_escalations_for_customer,
     open_escalations_for_session,
     start_handoff,
     wants_to_leave_handoff,
@@ -62,6 +78,24 @@ from app.services.care_pdf import (
     cache_statement,
     render_statement_pdf,
     statement_cache_key,
+)
+from app.services import (
+    advisor_booking,
+    booking_lookup,
+    care_booking_flow,
+    fraud_incident_flow,
+    care_language,
+    care_translate,
+    card_controls,
+    duplicate_charges,
+    fraud_confirm,
+    fraud_escalation,
+    fraud_explain,
+    fraud_hold,
+    loan_chat,
+    loan_service,
+    locations,
+    topic_follow_up,
 )
 from app.services.care_actions import (
     CARE_ACTION_INTENT,
@@ -123,7 +157,7 @@ def _keyword_intent(text: str) -> str | None:
     t = _normalize_phrase(text)
     if not t:
         return None
-    if "balanc" in t and (
+    if ("balanc" in t or _balance_scoped_fuzzily(t)) and (
         t.strip() == "balance"
         or any(
             p in t
@@ -139,9 +173,45 @@ def _keyword_intent(text: str) -> str | None:
                 "view balance in app", "balance check",
             )
         )
+        # Typed on a phone, in a hurry. "what is myb balance" carries the word "balance"
+        # perfectly well — only the possessive was fat-fingered — and the exact-phrase list
+        # above rejected it, so the customer was told the assistant has no access to a balance
+        # it can read in one query. A near-miss on the scoping word is still a balance question.
+        or _balance_scoped_fuzzily(t)
     ):
         return "BALANCE_INQUIRY"
     return None
+
+
+#: Words that scope "balance" to this customer's account rather than to chemistry or yoga.
+_BALANCE_SCOPES = ("my", "mine", "account", "current", "available", "wallet", "check")
+
+
+def _balance_scoped_fuzzily(t: str) -> bool:
+    """True when a token close to a scoping word sits beside a token close to "balance".
+
+    Deliberately narrow: both halves must be present. Loosening only the scope word keeps
+    "balance a chemical equation" out, which is the case the strict list was protecting.
+    """
+    import difflib
+
+    tokens = [w for w in t.split() if w]
+    bal_idx = [
+        i for i, w in enumerate(tokens)
+        if w.startswith("balanc") or difflib.SequenceMatcher(None, w, "balance").ratio() >= 0.75
+    ]
+    if not bal_idx:
+        return False
+    for i in bal_idx:
+        for j in (i - 2, i - 1, i + 1):
+            if 0 <= j < len(tokens):
+                w = tokens[j]
+                if any(
+                    w == sc or difflib.SequenceMatcher(None, w, sc).ratio() >= 0.7
+                    for sc in _BALANCE_SCOPES
+                ):
+                    return True
+    return False
 
 
 # "Tell me about my account" questions. The assistant holds a full profile snapshot
@@ -413,6 +483,161 @@ _SMALLTALK_SHAPES = (
 )
 
 
+# A message that closes a topic rather than opening one. "Done", "ok", "got it", "that's fine".
+#
+# These carry no question, so every question-answering path is wrong for them — and the one that
+# actually caught them was the knowledge-base fallback, which fires on any retrieved chunk when
+# nothing else matched. A customer who typed "Done" to acknowledge an escalation was handed a
+# quoted article on how to transfer money, because that is what the retriever ranked first for a
+# four-letter word. The right answer is short and human.
+#: Answers to "shall I raise a dispute?". Kept tight — this opens a case against a merchant,
+#: so an ambiguous reply should re-ask rather than act.
+_DISPUTE_YES = {"yes", "y", "yeah", "yep", "please", "yes please", "go ahead", "do it",
+                "raise it", "dispute it", "raise a dispute", "open a dispute", "ok", "okay"}
+_DISPUTE_NO = {"no", "nope", "no thanks", "leave it", "its fine", "it's fine", "cancel",
+               "never mind", "nevermind", "dont", "don't"}
+
+_ACKNOWLEDGEMENTS = {
+    "done", "ok", "okay", "k", "kk", "alright", "all right", "right", "sure", "fine",
+    "good", "great", "cool", "nice", "noted", "understood", "got it", "gotcha", "i see",
+    "sounds good", "perfect", "lovely", "excellent", "yep", "yeah ok", "fair enough",
+    "no problem", "np", "cheers", "thats fine", "that's fine", "thats all", "that's all",
+    "im done", "i'm done", "i am done", "we're done", "were done", "we are done",
+    "all done", "finished", "thank you done", "ok thanks", "okay thanks", "thanks done",
+}
+_MAX_ACK_WORDS = 3
+
+
+def _is_bare_acknowledgement(user_message: str) -> bool:
+    """True only when the whole message is an acknowledgement and nothing else.
+
+    Deliberately strict on both length and exact match. "ok" is an acknowledgement; "ok so how
+    do I transfer money" is a question that happens to start with one, and treating it as a
+    sign-off would drop a real request on the floor — a far worse failure than the one this
+    fixes.
+    """
+    t = _normalize_phrase(user_message)
+    if not t or len(t.split()) > _MAX_ACK_WORDS:
+        return False
+    return t.rstrip(" .!") in _ACKNOWLEDGEMENTS
+
+
+# Questions about money arriving. The platform's Transaction table records outflows only —
+# there is no direction column, every amount is positive, and all 461,268 rows for the live
+# tenant are spending. So "how much came in this month" and "when was my last salary paid" are
+# not hard questions here, they are unanswerable ones.
+#
+# What made them dangerous is what happened instead. "When was my last salary payment?" was
+# answered with a list of the customer's most recent *payments out* — presented as though it
+# were the answer. A customer skimming that would read their own card spending as a salary
+# credit. An honest "I can't see money coming in" is worth more than a confident wrong list,
+# and it tells the bank exactly which integration is missing.
+_INBOUND_SHAPES = (
+    "salary", "wage", "paycheck", "pay check", "payslip", "got paid", "get paid",
+    "came in", "come in", "coming in", "money in", "paid into", "paid in to",
+    "credited", "credit to my account", "deposited", "deposit into", "received",
+    "receive money", "incoming", "inflow", "who sent me", "sent me money",
+    "refunded", "refund from", "reimburse",
+)
+_OUTBOUND_GUARD = ("spend", "spent", "paid at", "paid for", "charged", "outgoing", "i paid")
+
+
+def _asks_about_money_coming_in(user_message: str) -> bool:
+    """True when the question is about credits rather than spending."""
+    t = _normalize_phrase(user_message)
+    if not t:
+        return False
+    if any(g in t for g in _OUTBOUND_GUARD):
+        return False
+    return any(shape in t for shape in _INBOUND_SHAPES)
+
+
+def _no_inbound_reply(bank_name: str) -> str:
+    """What to say when the feed carries no credits at all for this customer.
+
+    Kept as the fallback rather than the answer. Transactions now record a direction, so a bank
+    whose feed states it gets real answers below; this is for the ones whose feed does not, and
+    for a customer who genuinely has had no money in. Saying "I can't see credits" to somebody
+    whose salary is sitting in the data would be its own kind of wrong.
+    """
+    return (
+        "I can't see any money coming into this account — what I have is payments, card "
+        "transactions and transfers going out. If a credit should be there, it may not be part "
+        "of the feed I can read, so I won't guess at one.\n\n"
+        "You'll see it in the **Accounts** tab against the account it was paid into, and an "
+        "agent can confirm any specific credit for you."
+    )
+
+
+async def _inbound_answer(db, bank, customer, message: str) -> str | None:
+    """Answer a money-in question from the data, or None to fall back to the honest decline."""
+    from datetime import datetime, timezone as _tz
+
+    from sqlalchemy import func as _func
+
+    if customer is None:
+        return None
+    credits_exist = (
+        await db.execute(
+            select(_func.count(Transaction.id)).where(
+                Transaction.tenant_id == bank.id,
+                Transaction.customer_id == customer.id,
+                Transaction.direction == "credit",
+            )
+        )
+    ).scalar() or 0
+    if not credits_exist:
+        return None
+
+    t = _normalize_phrase(message)
+    now = datetime.now(_tz.utc)
+    # "This month" is the only period worth special-casing here; anything more specific is the
+    # transaction handler's job and reaches it through the ordinary route.
+    if "this month" in t or "month" in t:
+        start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        rows = (
+            await db.execute(
+                select(_func.sum(Transaction.amount), _func.count(Transaction.id))
+                .where(
+                    Transaction.tenant_id == bank.id,
+                    Transaction.customer_id == customer.id,
+                    Transaction.direction == "credit",
+                    Transaction.tx_timestamp >= start,
+                )
+            )
+        ).first()
+        total, count = (rows[0] or 0), (rows[1] or 0)
+        if not count:
+            return "Nothing has come into this account so far this month."
+        return (
+            f"**{float(total):,.2f}** has come into your account this month, across "
+            f"{count} credit{'s' if count != 1 else ''}."
+        )
+
+    latest = (
+        await db.execute(
+            select(Transaction)
+            .where(
+                Transaction.tenant_id == bank.id,
+                Transaction.customer_id == customer.id,
+                Transaction.direction == "credit",
+            )
+            .order_by(Transaction.tx_timestamp.desc())
+            .limit(3)
+        )
+    ).scalars().all()
+    if not latest:
+        return None
+    lines = ["Here's the money that has come in most recently:", ""]
+    for tx in latest:
+        who = tx.merchant_name or tx.counterparty_ref or "—"
+        lines.append(
+            f"• **{float(tx.amount):,.2f} {tx.currency or ''}** on "
+            f"{tx.tx_timestamp:%-d %b %Y} · {who}"
+        )
+    return "\n".join(lines)
+
+
 def _is_smalltalk_or_offtopic(user_message: str) -> bool:
     """True when the message is a pleasantry or plainly not about the pending question.
 
@@ -618,6 +843,301 @@ _TURN_ACTIONS: contextvars.ContextVar[List[str] | None] = contextvars.ContextVar
 )
 
 
+_TURN_CLOSING: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "care_turn_closing", default=False
+)
+
+
+def _mark_closing_turn() -> None:
+    """The customer just said they are done. Raised by the rules engine, read by the caller."""
+    _TURN_CLOSING.set(True)
+
+
+def _take_closing_turn() -> bool:
+    value = _TURN_CLOSING.get()
+    _TURN_CLOSING.set(False)
+    return bool(value)
+
+
+# How people actually end a banking chat. Phrases, not single words, wherever a single word would
+# be ambiguous: "bye" is unmistakable, but "later" appears in "later today" and "good" in "good
+# morning", and treating either as a goodbye would close the conversation on someone mid-question.
+_SIGNOFF_PHRASES = (
+    "that's all", "thats all", "that is all", "that's it", "thats it", "that's everything",
+    "thats everything", "nothing else", "no more questions", "nothing further",
+    "i'm good", "im good", "i am good", "all good", "we're done", "were done", "we are done",
+    "i'm done", "im done", "goodbye", "good bye", "bye bye", "see you", "talk to you later",
+    "have a good day", "have a nice day", "enjoy your day",
+)
+# Whole words that end a conversation on their own.
+_SIGNOFF_WORDS = frozenset({"bye", "goodbye", "byee", "cheers"})
+# Long messages are not sign-offs even when they contain one of these — "that's all I wanted to ask
+# about the overdraft charges, can you explain them" is a question, and closing on it would be
+# worse than missing a goodbye.
+_SIGNOFF_MAX_CHARS = 60
+
+
+# ── Complaints about how the customer was treated ────────────────────────────────────────────
+#
+# These are not banking questions and must never be routed as one. "The agent was rude to me" has
+# no intent in the catalogue, so it fell through to the disambiguation path and came back as
+# "That's not something I can help with here… did you mean: talk to a human agent" — offering the
+# customer another agent as the answer to being mistreated by an agent.
+#
+# What is owed here is an apology first, then the actual work: find the case it happened on, say
+# what is being done, and put it somewhere a person will read it.
+_COMPLAINT_CONDUCT = (
+    "rude", "disrespectful", "unprofessional", "impolite", "insulting", "insulted me",
+    "shouted", "shouting", "yelled", "yelling", "hung up", "hanged up", "cut my call",
+    "ignored me", "ignoring me", "dismissive", "condescending", "talked down",
+    "treated me badly", "treated me poorly", "bad attitude", "rough with me", "harassed",
+)
+_COMPLAINT_SERVICE = (
+    "poor service", "bad service", "terrible service", "awful service", "worst service",
+    "horrible service", "unacceptable", "disappointed with", "disgusted",
+)
+_COMPLAINT_EXPLICIT = (
+    "make a complaint", "file a complaint", "lodge a complaint", "want to complain",
+    "like to complain", "raise a complaint", "formal complaint", "report an agent",
+    "report your staff", "report the agent",
+)
+# The complaint is about a person only when a person is named. "Service was poor" is a complaint
+# about the bank; "the agent was rude" is a complaint about a member of staff, and they need
+# different first sentences — apologising on an individual's behalf when the customer never
+# mentioned one reads as the assistant inventing a culprit.
+_COMPLAINT_SUBJECT_PERSON = (
+    "agent", "advisor", "adviser", "representative", "rep ", "staff", "officer", "teller",
+    "person", "guy", "lady", "man ", "woman", "someone", "operator", "consultant",
+)
+
+
+# The assistant offers "Talk to fraud team" as a chip in half a dozen places and, until this
+# existed, nothing handled the answer. Tapping it fell through to intent matching, landed on
+# transaction analytics, and the customer who had just asked to speak to the fraud team was handed
+# a breakdown of their approval decisions instead. A button the assistant itself offers has to be
+# answered by the assistant.
+_FRAUD_TEAM_VERBS = (
+    "talk to", "speak to", "speak with", "connect me", "connect to", "put me through",
+    "transfer me", "escalate to", "refer to", "contact", "reach", "get me",
+)
+_FRAUD_TEAM_NOUNS = ("fraud team", "fraud department", "fraud desk", "fraud unit", "fraud analyst",
+                     "fraud officer", "fraud investigator", "fraud")
+
+
+def _wants_fraud_team(text: str) -> bool:
+    """Is the customer asking to be put through to the fraud team specifically?"""
+    t = " ".join((text or "").lower().split())
+    if not t or "fraud" not in t:
+        return False
+    # The chip text itself, and the ways people rephrase it.
+    if t.strip(" .!?") in {"talk to fraud team", "talk to the fraud team", "fraud team"}:
+        return True
+    if not any(v in t for v in _FRAUD_TEAM_VERBS):
+        return False
+    return any(n in t for n in _FRAUD_TEAM_NOUNS)
+
+
+
+# The general counterpart to _wants_fraud_team, and it was missing entirely.
+#
+# "Can you transfer me to an agent" as an opening message reached no handler at all: it fell
+# through to intent matching, landed on the fraud-case summariser, and the LLM composed a reply
+# that began "I can't transfer you to an agent" — directly above a chip reading "Talk to a human
+# agent". The assistant was refusing, in words, something it was simultaneously offering as a
+# button, and something it is in fact perfectly able to do.
+#
+# Asking for a person is not an intent to be classified alongside "what is my balance". It is a
+# customer telling you the conversation is over. It has to be honoured wherever it appears —
+# first message, tenth message, typed or tapped — and it must never depend on the assistant
+# having offered first, which is what _is_escalation_confirmation required.
+_AGENT_VERBS = (
+    "talk to", "speak to", "speak with", "connect me", "connect to", "put me through",
+    "transfer me", "transfer to", "escalate", "refer me", "hand me", "get me", "chat with",
+    "put me on to", "pass me to",
+)
+_AGENT_NOUNS = (
+    "agent", "human", "person", "someone", "somebody", "adviser", "advisor", "representative",
+    "rep", "operator", "consultant", "customer care", "customer service", "support team",
+    "real person", "staff",
+)
+# Said on their own, these are unambiguous. Chips arrive verbatim, so the chip text is here too.
+_AGENT_STANDALONE = {
+    "agent", "human", "human agent", "talk to agent", "talk to an agent",
+    "talk to a human", "talk to a human agent", "speak to an agent", "speak to a human",
+    "customer care", "customer service", "live agent", "real person", "escalate",
+    "connect me to an agent", "connect me to a human", "transfer me to an agent",
+    "i want an agent", "i need an agent", "i want to speak to someone",
+    # The chip the assistant offers when it cannot answer. It comes back verbatim, so it has to
+    # be here — a chip that reads as a "yes" and is then handled as an unrecognised message is
+    # the assistant not honouring its own offer.
+    "yes put me through", "yes, put me through", "put me through", "put me through please",
+    "yes please put me through", "yes transfer me", "transfer me",
+}
+
+
+def _wants_human_agent(text: str) -> bool:
+    """Is the customer asking to be put through to a person (any desk)?
+
+    Checked *after* _wants_fraud_team, so "transfer me to the fraud team" routes to the fraud
+    desk and only an unqualified request lands in general customer care.
+    """
+    t = " ".join((text or "").lower().split()).strip(" .!?")
+    if not t:
+        return False
+    if t in _AGENT_STANDALONE:
+        return True
+    # A long message is a question that happens to contain the word "someone", not a handoff
+    # request. "Is someone able to tell me why my card was declined" is for the assistant.
+    if len(t.split()) > 12:
+        return False
+    if not any(v in t for v in _AGENT_VERBS):
+        return False
+    return any(n in t for n in _AGENT_NOUNS)
+
+
+
+# ── Choosing between an existing case and a new one ──────────────────────────────────────────
+# The assistant now answers "can I talk to the fraud team" with a list and a question, so the
+# next message is an answer to that question. It is remembered on the session because the reply
+# to "which one?" is typically three words ("the first one", "FNB-7X383", "a new one") and has
+# no meaning without knowing what was asked.
+_CASE_CHOICE_KEY = "pending_case_choice"
+_CASE_CHOICE_TTL_MINUTES = 15
+
+# Split by how much context each phrase needs to mean anything.
+#
+# The standalone ones say "open a new case" on their own, with no preceding question — they are
+# also the labels on the chip the assistant offers, and a chip must keep working for as long as
+# it is on screen. The case-choice state expires after 15 minutes; the button does not disappear
+# with it, so a customer who tapped "Raise a new case" 17 minutes after it appeared had their
+# request parsed as free text, abstained on as too generic, and then answered by the follow-up
+# path with "I don't have the details for a new case" — while the button offering exactly that
+# was still sitting above it.
+_NEW_CASE_WORDS_STANDALONE = (
+    "new case", "raise a new", "new issue", "another issue", "different issue",
+    "different problem", "open a new case", "raise a case",
+)
+# These only mean "a new case" as an answer to "follow up on one of these, or something new?".
+# On their own "something else" is how anyone changes the subject, and forcing a human handoff
+# for it would escalate half the conversations on the platform.
+_NEW_CASE_WORDS_CONTEXTUAL = (
+    "new one", "something else", "something different", "not about",
+)
+_NEW_CASE_WORDS = _NEW_CASE_WORDS_STANDALONE + _NEW_CASE_WORDS_CONTEXTUAL
+_CLOSE_WORDS = (
+    "close", "cancel", "withdraw", "drop it", "never mind", "no longer need",
+    "resolved now", "sorted now",
+)
+
+
+def _remember_case_choice(session: ChatSession, cases, *, queue: str) -> None:
+    meta = dict(session.metadata_ or {})
+    meta[_CASE_CHOICE_KEY] = {
+        "refs": [c.reference_code for c in cases[:5]],
+        "queue": queue,
+        "at": datetime.now(timezone.utc).isoformat(),
+    }
+    session.metadata_ = meta
+    flag_modified(session, "metadata_")
+
+
+def _pending_case_choice(session: ChatSession) -> dict | None:
+    meta = session.metadata_ or {}
+    pending = meta.get(_CASE_CHOICE_KEY)
+    if not isinstance(pending, dict) or not pending.get("refs"):
+        return None
+    try:
+        at = datetime.fromisoformat(str(pending.get("at")))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        if (datetime.now(timezone.utc) - at) > timedelta(minutes=_CASE_CHOICE_TTL_MINUTES):
+            return None
+    except (TypeError, ValueError):
+        return None
+    return pending
+
+
+def _clear_case_choice(session: ChatSession) -> None:
+    meta = dict(session.metadata_ or {})
+    if meta.pop(_CASE_CHOICE_KEY, None) is not None:
+        session.metadata_ = meta
+        flag_modified(session, "metadata_")
+
+
+def _wants_new_case(text: str, *, standalone_only: bool = False) -> bool:
+    """Whether this asks for a new case.
+
+    ``standalone_only`` is for when there is no pending case-choice to interpret the message
+    against — then only the phrases that carry the meaning by themselves count.
+    """
+    t = " ".join((text or "").lower().split())
+    words = _NEW_CASE_WORDS_STANDALONE if standalone_only else _NEW_CASE_WORDS
+    return any(w in t for w in words)
+
+
+def _wants_case_closed(text: str) -> bool:
+    """Asking to close a *case*, not an account.
+
+    "Can you close that ticket for me?" was answered with instructions for closing a bank
+    account: "close" matched the account-closure article and nothing looked at the noun. The
+    noun is the whole meaning of the sentence.
+    """
+    t = " ".join((text or "").lower().split())
+    if not any(w in t for w in _CLOSE_WORDS):
+        return False
+    nouns = ("ticket", "case", "reference", "complaint", "escalation", "report", "claim")
+    if not any(n in t for n in nouns):
+        return False
+    # "close my account" must never reach here even if it also says "case".
+    return "account" not in t or any(f"{v} {n}" in t for v in _CLOSE_WORDS for n in nouns)
+
+
+def _match_reference(text: str, references: Sequence[str]) -> str | None:
+    """Which of these case references the customer just named, if any.
+
+    Matches the whole reference and also the distinctive part after the dash, because people type
+    "28HTA" as often as they type the full code, and a chip that was tapped arrives verbatim.
+    """
+    t = (text or "").upper()
+    for ref in references:
+        ref_u = str(ref).upper()
+        if ref_u in t:
+            return str(ref)
+        tail = ref_u.split("-", 1)[-1]
+        # Guard against a two-character tail matching inside an ordinary word.
+        if len(tail) >= 4 and tail in t:
+            return str(ref)
+    return None
+
+
+def _service_complaint_kind(text: str) -> str | None:
+    """"person", "service", or None — a complaint about being treated badly, not a banking task."""
+    t = " ".join((text or "").lower().split())
+    if not t:
+        return None
+    hit = (
+        any(p in t for p in _COMPLAINT_CONDUCT)
+        or any(p in t for p in _COMPLAINT_SERVICE)
+        or any(p in t for p in _COMPLAINT_EXPLICIT)
+    )
+    if not hit:
+        return None
+    if any(s in t for s in _COMPLAINT_SUBJECT_PERSON):
+        return "person"
+    return "service"
+
+
+def _is_signoff(text: str) -> bool:
+    """Is the customer ending the conversation?"""
+    t = (text or "").strip().lower()
+    if not t or len(t) > _SIGNOFF_MAX_CHARS:
+        return False
+    if any(phrase in t for phrase in _SIGNOFF_PHRASES):
+        return True
+    words = {w.strip(".,!?'\"") for w in t.split()}
+    return bool(words & _SIGNOFF_WORDS)
+
+
 def set_turn_actions(actions: Sequence[str] | None) -> None:
     """Offer these as the tappable chips for the turn being handled."""
     cleaned = [str(a).strip() for a in (actions or []) if str(a).strip()]
@@ -681,7 +1201,19 @@ def _extract_transaction_ref(text: str) -> str | None:
         flags=re.I,
     )
     if m:
-        return m.group(1).strip().rstrip(".,;)")
+        candidate = m.group(1).strip().rstrip(".,;)")
+        # It has to look like a reference, not merely sit after the word "transaction".
+        #
+        # Unguarded, this took the next word whatever it was: "find the transaction where I
+        # paid 450 at Melcom last month" yielded the reference "where", and the customer was
+        # told *"I couldn't find **where** on your account. Double-check the transaction ID."*
+        # for a search they had described perfectly.
+        #
+        # Every reference this system issues mixes letters and digits (cb-tr-32f4680401,
+        # card-704577-177-0274). A word has no digits; an amount has no letters. Requiring both
+        # rejects each without a list of English words to maintain.
+        if any(c.isdigit() for c in candidate) and any(c.isalpha() for c in candidate):
+            return candidate
     # A one-word message may be a bare reference the customer pasted ("cb-tr-40d399bd4a").
     # It must carry a digit to qualify: every reference this system issues does, while plain
     # words ("Hello", "thanks", "balance") do not, and treating those as an id sent greetings
@@ -1160,7 +1692,7 @@ def _wants_balance(user_message: str) -> bool:
     # how "Balance inquiry" — a chip this assistant offers — ended up matching one and not the
     # other, and getting the stale "I don't have access to your balance" script instead of the
     # live figure. One rule, one answer.
-    if "balanc" in t and _keyword_intent(user_message) != "BALANCE_INQUIRY":
+    if ("balanc" in t or _balance_scoped_fuzzily(t)) and _keyword_intent(user_message) != "BALANCE_INQUIRY":
         return False
     return any(p in t for p in _BALANCE_QUESTION_PATTERNS) or _keyword_intent(user_message) == "BALANCE_INQUIRY"
 
@@ -1229,6 +1761,12 @@ def _wants_capability_answer(user_message: str) -> bool:
     # named action. Those handlers own the turn and answer it by doing the thing.
     if _wants_balance(user_message) or detect_card_action(user_message) is not None:
         return False
+    # The same for anything else on the account. "Can you check my last transaction" matched the
+    # pattern "can you check my" and was answered with the capability list — a request for a
+    # transaction is not a question about what the assistant can do.
+    if re.search(r"\b(transactions?|payments?|transfers?|statements?|spend|spent|spending|loans?|"
+                 r"history|fraud|cases?|bookings?|charges?|deposits?|withdrawals?)\b", t):
+        return False
     # The pattern "what are you" is a substring of "what are your <anything>", so every
     # question about the bank's own products matched it: "what are your overdraft charges",
     # "what are your fees", "what are your opening hours" were all answered with the
@@ -1237,7 +1775,64 @@ def _wants_capability_answer(user_message: str) -> bool:
     _possessive = re.match(r"what are your\s+(\w+)", t)
     if _possessive and _possessive.group(1) not in _SELF_REFERRING_NOUNS:
         return False
-    return any(p in t for p in _CAPABILITY_QUESTION_PATTERNS)
+    if any(p in t for p in _CAPABILITY_QUESTION_PATTERNS):
+        return True
+
+    # Nobody phrases this the way the list above expects.
+    #
+    # "list things you can help me with" contains "you can help me with" and the pattern reads
+    # "can you help me with" — one transposed word, and it fell through to the language model,
+    # which improvised a shorter and less accurate list than the real one. Exact phrases will
+    # always lose this race: there are dozens of ways to ask, and a bank cannot enumerate them.
+    #
+    # So the shape is matched instead: a request to be told or shown something, plus a
+    # reference to what *this assistant* is for. Both halves are required, which is what keeps
+    # "show me my transactions" (a request about the account) out of it.
+    _asking = any(
+        w in t
+        for w in ("list", "tell me", "show me", "what", "which", "how", "give me", "name the",
+                  "run me through", "walk me through", "talk me through", "options")
+    )
+    _about_me = any(
+        w in t
+        for w in ("you can", "can you", "you do", "you help", "you assist", "you offer",
+                  "you support", "you able", "your help", "help me with", "help with",
+                  "assist me with", "you handle", "capable of", "capabilities", "abilities",
+                  "features", "functions", "services you", "things you", "stuff you")
+    )
+    return _asking and _about_me
+
+
+def assistant_name(bank: TenantBank) -> str:
+    """What the assistant calls itself — "FNB Assistant", not "your bank's assistant".
+
+    Built from the bank's own short name rather than configured per tenant, because every bank
+    on the platform would otherwise have to remember to set it and the ones that forgot would
+    ship an assistant with no name. `_bank_aliases` already derives the abbreviation customers
+    actually use ("FNB" from "First National Bank Ghana"), which is the half that matters: the
+    full legal name in front of every reply reads as a letterhead, not a person.
+
+    A bank may override it with `tone_config.assistant_name` when its assistant is branded —
+    plenty are, and "Ask Nedbank" is not something to be derived.
+    """
+    tc = bank.tone_config or {}
+    explicit = " ".join(str(tc.get("assistant_name") or "").split())
+    if explicit:
+        return explicit
+
+    # Derivation is the fallback, and it is deliberately dull. Initials look attractive until
+    # you run them: "Accra Trust Microfinance" derives to **ATM Assistant**, which is a cash
+    # machine, and no amount of tuning makes guessing an abbreviation safe across every bank
+    # that will ever be onboarded. Dropping the country word is the one edit that is always
+    # right — "First National Bank Ghana Assistant" is a letterhead, "First National Bank
+    # Assistant" is a name — and anything shorter than that is the bank's call, set above.
+    full = " ".join(str(tc.get("bank_name") or bank.name or "").split())
+    if not full:
+        return "Assistant"
+    parts = [p for p in full.replace(",", " ").split() if p]
+    if len(parts) > 2 and parts[-1].lower() in _COUNTRY_WORDS:
+        parts = parts[:-1]
+    return f"{' '.join(parts)} Assistant"
 
 
 async def _capability_reply(
@@ -1261,49 +1856,100 @@ async def _capability_reply(
     )
     from app.services.card_service import capability_available, get_connector
 
-    bank_name = (bank.tone_config or {}).get("bank_name") or "your bank"
+    me = assistant_name(bank)
     act = profile.get("activity") or {}
     cards = profile.get("cards") or []
 
-    can_see: List[str] = ["your profile with us, and how long you've banked here"]
-    can_do: List[str] = []
+    # Grouped the way a customer thinks about their money, not the way the system is built.
+    # A flat list of fifteen abilities is one nobody reads to the end of; five short headings
+    # let somebody find the thing they came for and stop.
+    groups: List[tuple[str, List[str]]] = []
 
+    money = []
     bal = await get_connector(db, bank.id, CAPABILITY_ACCOUNT_BALANCE)
     if bal is not None and bal.mode == MODE_LIVE:
-        can_see.append("your live account balance")
-
+        money.append("your balance, live from your account")
     if act.get("lifetime_transactions"):
-        can_see.append(f"your transactions — {act['lifetime_transactions']} of them")
-        can_do.append("pull up any period you name, and open a single payment in detail")
+        money.append(
+            f"your transactions — {act['lifetime_transactions']} of them, over any period you name"
+        )
+        money.append("what you spent, broken down by category")
+        money.append("finding one payment by shop, amount or date")
     else:
-        can_see.append("your transaction history (there's nothing on it yet)")
+        money.append("your transactions, once there are some on the account")
+    money.append("a PDF statement for any month")
+    if money:
+        groups.append(("Your money", money))
 
-    can_see.append("what our fraud checks decided on each payment, and why")
-    can_do.append("show you anything the fraud engine flagged or blocked")
-
+    security = ["anything our fraud checks flagged, and why"]
     if cards:
         masked = ", ".join(c["masked"] for c in cards)
-        can_see.append(f"your cards — {masked}")
+        security.append(f"your cards — {masked}")
         if await capability_available(db, bank.id, CAPABILITY_CARD_BLOCK):
-            can_do.append("block or unblock a card — I'll always ask you to confirm first")
-    can_do.append("generate a PDF statement, or hand you to a human agent")
+            security.append("blocking or unblocking a card — I always confirm with you first")
+        security.append("your card settings: limits, online payments, use abroad, contactless")
+    security.append("checking a payment you don't recognise, and raising a dispute")
+    security.append("spotting the same charge taken twice")
+    groups.append(("Cards and fraud", security))
+
+    # Only offered when the bank has actually configured them. Listing a loan product range to
+    # a bank that has not set one up is the confident wrongness this whole function avoids.
+    try:
+        from app.services import loan_service
+
+        if await loan_service.list_products(db, bank.id):
+            groups.append((
+                "Borrowing",
+                [
+                    "what we lend, and the terms",
+                    "what a loan would cost you a month",
+                    "putting an application in, and telling you where it's got to",
+                ],
+            ))
+    except Exception:  # noqa: BLE001 — an optional section must never fail the answer
+        pass
+
+    people = []
+    try:
+        from app.services import advisor_booking
+
+        if await advisor_booking.bookable_products(db, bank.id):
+            people.append("booking you in with the person who handles what you're asking about")
+            people.append("telling you whether that booking reached them")
+    except Exception:  # noqa: BLE001
+        pass
+    people.append("putting you through to a human agent, with our whole conversation attached")
+    groups.append(("Talking to someone", people))
+
+    try:
+        from app.services import locations
+
+        if await locations.has_coordinates(db, bank.id):
+            groups.append((
+                "Finding us",
+                [
+                    "your nearest branch or ATM",
+                    "which of them do cash deposits, forex, or open late",
+                ],
+            ))
+    except Exception:  # noqa: BLE001
+        pass
 
     lines = [
-        f"Yes — I'm {bank_name}'s assistant and I'm signed in as you, so I can see your account. "
-        "Here's exactly what that covers:",
-        "",
-        "**What I can see**",
+        f"I'm {me}. I'm signed in as you, so I can work from your actual account rather than "
+        f"general advice. Here's what I can help with:",
     ]
-    lines += [f"• {x}" for x in can_see]
-    lines += ["", "**What I can do for you**"]
-    lines += [f"• {x}" for x in can_do]
+    for heading, items in groups:
+        lines += ["", f"**{heading}**"]
+        lines += [f"• {x}" for x in items]
+
     lines += [
         "",
-        "What I can't do: I'll never ask for your PIN, password or a one-time code, and I can't "
-        "move money out of your account.",
+        "**What I won't do**",
+        "• move money — transfers stay in the app, behind your own security",
+        "• ask for your PIN, password or a one-time code. Ever.",
         "",
-        "So just ask me plainly — “what's my balance”, “show last month's transactions”, "
-        "“has anything been flagged”, “block my card”.",
+        "Just ask in your own words — you don't need to phrase it any particular way.",
     ]
     _log_care_event(
         {"kind": "care_reply", "source": "capability_answer", "intent": "CAPABILITY_INFO"}
@@ -1917,6 +2563,12 @@ _STATEMENT_PATTERNS = (
     "account record",
     "proof of transactions",
     "transaction report",
+    # "PDF" is what customers actually type — the word "statement" is ours, not theirs.
+    # Without these, "Generate pdf for me" reached no handler and the LLM answered "I can't
+    # generate a PDF", one message before the capability list offered to send one.
+    "pdf",
+    "e statement",
+    "estatement",
 )
 
 
@@ -1927,7 +2579,33 @@ def _wants_statement(user_message: str) -> bool:
     return any(p in t for p in _STATEMENT_PATTERNS)
 
 
-def _statement_pdf_url(bank: TenantBank, customer: Customer, range_key: str) -> str:
+
+#: How customers name the four kinds of statement, including the chip text we hand them.
+_STATEMENT_CONTENT_WORDS = {
+    "fraud": ("flagged", "fraud", "suspicious", "blocked", "stopped", "declined",
+              "manual review", "queried"),
+    "otp": ("one time code", "one-time code", "otp", "code", "verification", "step up",
+            "step-up"),
+    "normal": ("approved", "normal", "clean", "successful", "went through", "ordinary"),
+    "all": ("all", "everything", "every transaction", "full", "complete", "whole"),
+}
+
+
+def _statement_content_from(message: str) -> str | None:
+    """Which kind of statement the customer named, or None if they named none."""
+    t = " ".join((message or "").lower().split())
+    if not t:
+        return None
+    # Most specific first: "all flagged transactions" is a flagged statement, not a full one.
+    for key in ("otp", "fraud", "normal", "all"):
+        if any(w in t for w in _STATEMENT_CONTENT_WORDS[key]):
+            return key
+    return None
+
+
+def _statement_pdf_url(
+    bank: TenantBank, customer: Customer, range_key: str, content: str = "all"
+) -> str:
     """Short-lived signed link to the statement PDF for ``range_key``.
 
     The range travels inside the signed token rather than as a query parameter, so a customer
@@ -1941,6 +2619,9 @@ def _statement_pdf_url(bank: TenantBank, customer: Customer, range_key: str) -> 
             "tenant_id": str(bank.id),
             "customer_external_id": customer.external_id,
             "range": str(range_key),
+            # Inside the signature for the same reason as the range: a customer must not be able
+            # to widen a filtered statement by editing the URL.
+            "content": str(content or "all"),
             "iat": now,
             "exp": now + 60 * 5,
         },
@@ -2322,12 +3003,56 @@ async def _maybe_statement_reply(
     Periods longer than STATEMENT_MAX_DAYS are referred to a branch rather than truncated; see
     that constant for why there is a limit at all.
     """
+    ctx = dict(session.metadata_ or {})
+
+    # ---- They are answering "what should the statement include?" ------------------------
+    # Checked before _wants_statement, because "just the flagged ones" is an answer to our own
+    # question and says nothing about statements.
+    _content_pending = ctx.get("pdf_content_pending")
+    if _pending_is_fresh(_content_pending, _TX_RANGE_PENDING_TTL_SECONDS):
+        _chosen = _statement_content_from(user_message)
+        if _chosen is not None:
+            ctx.pop("pdf_content_pending", None)
+            ctx["pdf_content"] = _chosen
+            session.metadata_ = ctx
+            flag_modified(session, "metadata_")
+            await db.flush()
+            # Fall through with the choice recorded; the period question below runs next.
+            user_message = f"{user_message} statement"
+        # Not an answer we recognised — fall through and let the usual routing have it.
+
     if not _wants_statement(user_message):
         return None
 
+    # ---- Ask what it should contain, once, before asking about dates --------------------
+    # "Generate a PDF for my transactions" is not specific enough to act on: a statement of
+    # everything and a statement of the flagged payments are different documents, and the
+    # customer asking is usually after one of them in particular. Ask once; the answer is
+    # remembered for the rest of the flow.
+    if not ctx.get("pdf_content") and _statement_content_from(user_message) is None:
+        ctx["pdf_content_pending"] = {"asked_at": datetime.now(timezone.utc).isoformat()}
+        session.metadata_ = ctx
+        flag_modified(session, "metadata_")
+        await db.flush()
+        set_turn_actions(
+            ["All transactions", "Flagged transactions", "One-time-code transactions",
+             "Approved transactions"]
+        )
+        return (
+            "Happy to. What should the statement cover?\n\n"
+            "• **All transactions**\n"
+            "• **Flagged** — anything our checks stopped or queried\n"
+            "• **One-time code** — payments that needed a code\n"
+            "• **Approved only** — the ones that went through cleanly\n\n"
+            "Tell me which, and then the period you want.",
+            None,
+        )
+    if not ctx.get("pdf_content"):
+        ctx["pdf_content"] = _statement_content_from(user_message) or "all"
+        session.metadata_ = ctx
+
     tz_name = ((bank.tone_config or {}).get("timezone") or "Africa/Accra").strip()
     parsed = parse_natural_range(user_message, tz_name=tz_name)
-    ctx = dict(session.metadata_ or {})
 
     if parsed is None:
         # Ask which period, and reuse the existing pending machinery so the answer lands back
@@ -2338,6 +3063,7 @@ async def _maybe_statement_reply(
         }
         ctx["pdf_offer_pending"] = False
         session.metadata_ = ctx
+        flag_modified(session, "metadata_")
         await db.flush()
         months = STATEMENT_MAX_DAYS // 30
         return (
@@ -2382,6 +3108,11 @@ async def _emit_statement(
         db=db, bank=bank, customer=customer, time_range=parsed.range, limit=200
     )
     new_ctx.update({"last_range": parsed.key, "pdf_range": parsed.key, "pdf_offer_pending": False})
+    # Consumed. A later "send me a statement" is a fresh request and must ask again — carrying
+    # a filter forward silently would hand someone a flagged-only statement they thought was
+    # complete.
+    new_ctx.pop("pdf_content", None)
+    new_ctx.pop("pdf_content_pending", None)
     session.metadata_ = new_ctx
     await db.flush()
 
@@ -2393,7 +3124,9 @@ async def _emit_statement(
             None,
         )
 
-    url = _statement_pdf_url(bank, customer, parsed.key)
+    url = _statement_pdf_url(
+        bank, customer, parsed.key, (ctx.get("pdf_content") or "all")
+    )
     _log_care_event(
         {"kind": "care_reply", "source": "statement_generated", "range": parsed.key, "rows": len(txs)}
     )
@@ -2744,12 +3477,22 @@ async def _fraud_history_reply(
         # rather than waiting to be asked one it used to fail on.
         actions.insert(1, "Which case is under review?")
     set_turn_actions(actions)
+    # A count on its own leaves somebody alarmed with nothing to act on, which is the opposite
+    # of what a fraud alert is for. The question behind "why so many" is "am I safe, and what
+    # should I change" — so answer that too, in the same breath.
+    advice = fraud_explain.protection_advice(
+        open_cases=int(fraud.get("open_alerts") or 0),
+        blocked=int(fraud.get("blocked") or 0),
+        otp=int(fraud.get("otp_challenged") or 0),
+    )
     return (
         f"Yes — over {label} our fraud engine stepped in on {len(txs)} of your transactions "
         f"({summary}):\n\n"
         + _format_tx_list_for_pick(txs, bank)
         + tail
-        + closing,
+        + closing
+        + "\n"
+        + advice,
         None,
     )
 
@@ -3496,7 +4239,11 @@ async def _maybe_tx_analytics_reply(
     wants_count = any(k in t for k in ("how many", "count", "number of", "total"))
     wants_list = any(k in t for k in ("show", "list", "recent", "latest", "last ", "today", "yesterday"))
     mentions_tx = "transaction" in t or "transactions" in t or "txn" in t
-    mentions_decision = any(k in t for k in ("approved", "approve", "otp", "limited", "block", "blocked", "decision"))
+    # Word-boundary on the block words: "block" as a substring also matches "unblock", so an
+    # unblock request read as a request for a breakdown of blocked transactions.
+    mentions_decision = any(
+        k in t for k in ("approved", "approve", "otp", "limited", "decision")
+    ) or re.search(r"\b(?:block|blocked)\b", t) is not None
     mentions_fraud = "fraud" in t or "fraudulent" in t or "scam" in t
 
     # SECURITY vs TRANSACTION-analytics disambiguation:
@@ -3858,6 +4605,393 @@ async def _maybe_tx_analytics_reply(
     return None
 
 
+async def _handle_fraud_team_request(
+    db: AsyncSession,
+    bank: TenantBank,
+    *,
+    session: ChatSession,
+    customer: Customer | None,
+    customer_id: str | None,
+    session_id: str,
+    message: str,
+    channel: str | None,
+    history: List[Dict[str, str]] | None,
+    profile: Dict[str, Any] | None,
+    #: The customer has already been shown their open cases and said this is something new.
+    #: Skips the listing, which would otherwise loop them back to the same question.
+    force_new: bool = False,
+) -> tuple[str, list[str], bool]:
+    """Put the customer through to the fraud desk. Returns ``(reply, actions, escalated)``.
+
+    Deliberately the same shape as a care handoff — a reference the customer can quote, the bot
+    standing down, the case appearing on a screen someone is watching — because a customer who
+    suspects fraud should not get a *different, worse* version of the handoff they would get for a
+    billing question. The only difference is which desk it lands on, and that fraud cases start at
+    high priority: by the time someone asks for the fraud team, money may still be moving.
+    """
+    # An open case is not a reason to refuse. It used to be: the assistant answered "you're
+    # already through, I haven't raised a second case" and stopped, which reads as a locked door
+    # to anyone whose new problem has nothing to do with the old one. It also named one case out
+    # of several, picked by recency, so asking three times produced three different references
+    # and looked broken.
+    #
+    # So show them all and let the customer say which. Following up on an existing case and
+    # raising a new one are both legitimate, and only they know which they meant.
+    existing = await open_escalations_for_customer(
+        db, bank, customer_id, queue=QUEUE_FRAUD
+    ) if customer_id else [e for e in await open_escalations_for_session(db, bank, str(session_id))
+                           if e.queue == QUEUE_FRAUD]
+    if existing and not force_new:
+        _remember_case_choice(session, existing, queue=QUEUE_FRAUD)
+        lines = "\n".join(f"• {describe_case(c)}" for c in existing[:5])
+        plural = "case" if len(existing) == 1 else "cases"
+        return (
+            f"You already have {len(existing)} open {plural} with our fraud team:\n\n{lines}\n\n"
+            "Do you want me to follow up on one of these — tell me the reference — or raise a "
+            "new case about something different?",
+            [f"Follow up {c.reference_code}" for c in existing[:2]] + ["Raise a new case"],
+            False,
+        )
+
+    row = await create_escalation(
+        db,
+        bank,
+        session_id=str(session_id),
+        chat_session_id=session.id,
+        customer=customer,
+        customer_external_id=customer_id,
+        reason_intent="FRAUD_TEAM_REQUEST",
+        trigger_message=message,
+        channel=channel,
+        history=history,
+        profile=profile,
+        queue=QUEUE_FRAUD,
+        priority=PRIORITY_HIGH,
+    )
+    if row is None:
+        # The write failed. Say so plainly and give the number, rather than reporting a queue
+        # position that does not exist.
+        contact = (bank.tone_config or {}).get("support_phone_24h") or (
+            bank.tone_config or {}
+        ).get("support_phone")
+        return (
+            "I wasn't able to raise this with our fraud team just now — I don't want to tell you "
+            "it's in hand when it isn't."
+            + (f" Please call us on {contact} and we'll deal with it straight away." if contact else ""),
+            ["Try again", "Block my card"],
+            False,
+        )
+
+    start_handoff(session, row, bank)
+    return (
+        f"I've put you through to our fraud team. Your reference is **{row.reference_code}**.\n\n"
+        "They can see this conversation and your account, so you won't have to start again. "
+        "Anything you type from here goes straight to them.",
+        [],
+        True,
+    )
+
+
+
+async def _handle_human_agent_request(
+    db: AsyncSession,
+    bank: TenantBank,
+    *,
+    session: ChatSession,
+    customer: Customer | None,
+    customer_id: str | None,
+    session_id: str,
+    message: str,
+    channel: str | None,
+    history: List[Dict[str, str]] | None,
+    profile: Dict[str, Any] | None,
+    #: The customer has already been shown their open cases and said this is something new.
+    #: Skips the listing, which would otherwise loop them back to the same question.
+    force_new: bool = False,
+) -> tuple[str, list[str], bool]:
+    """Put the customer through to general customer care. ``(reply, actions, escalated)``.
+
+    The sibling of _handle_fraud_team_request, and written to the same rule: never claim a handoff
+    that has not been written. The old general path returned "I've escalated this to a human
+    agent" as a bare string with no row behind it, so the customer waited on a queue that did not
+    exist and no agent ever saw them. Here the reply is composed *after* the write, and says so
+    only if it succeeded.
+
+    An unqualified request lands here rather than at the fraud desk. Guessing fraud would put
+    routine billing questions in front of analysts who freeze cards, and a customer who does mean
+    fraud can say so — the reply offers it as a one-tap correction.
+    """
+    # Same rule as the fraud desk: an open case is context, never a refusal. See the note there.
+    existing = await open_escalations_for_customer(db, bank, customer_id) if customer_id else \
+        await open_escalations_for_session(db, bank, str(session_id))
+    if existing and not force_new:
+        _remember_case_choice(session, existing, queue=QUEUE_CARE)
+        lines = "\n".join(f"• {describe_case(c)}" for c in existing[:5])
+        plural = "case" if len(existing) == 1 else "cases"
+        return (
+            f"You already have {len(existing)} open {plural}:\n\n{lines}\n\n"
+            "Do you want me to follow up on one of these — tell me the reference — or put you "
+            "through to an agent about something new?",
+            [f"Follow up {c.reference_code}" for c in existing[:2]] + ["Raise a new case"],
+            False,
+        )
+
+    row = await create_escalation(
+        db,
+        bank,
+        session_id=str(session_id),
+        chat_session_id=session.id,
+        customer=customer,
+        customer_external_id=customer_id,
+        reason_intent="HUMAN_ESCALATION",
+        trigger_message=message,
+        channel=channel,
+        history=history,
+        profile=profile,
+        queue=QUEUE_CARE,
+        priority=PRIORITY_NORMAL,
+    )
+    if row is None:
+        contact = (bank.tone_config or {}).get("support_phone_24h") or (
+            bank.tone_config or {}
+        ).get("support_phone")
+        return (
+            "I wasn't able to put you through just now — I don't want to tell you someone is "
+            "coming when they aren't."
+            + (f" Please call us on {contact} and we'll help you straight away." if contact else ""),
+            ["Try again"],
+            False,
+        )
+
+    start_handoff(session, row, bank)
+    return (
+        f"I've put you through to one of our agents. Your reference is **{row.reference_code}**.\n\n"
+        "They can see this conversation and your account, so you won't have to explain it again. "
+        "Anything you type from here goes straight to them.\n\n"
+        "If this is about fraud on your account, say so and I'll move you to the fraud team "
+        "instead — they're a different desk.",
+        [],
+        True,
+    )
+
+
+def _agent_display_name(assigned_to: str | None) -> str | None:
+    """A colleague's name for the customer, or nothing.
+
+    ``assigned_to`` is an email when a person took the case and an opaque id when the platform
+    assigned it. Splitting on "@" regardless produced "opened 10 Sep by
+    b728a3da-584e-4de8-b629-0bafca9d14cc" in an apology for poor service, which reads as a
+    system talking to itself. No name is better than a UUID, so anything that is not an address
+    returns None and the sentence simply omits the clause.
+    """
+    raw = (assigned_to or "").strip()
+    if "@" not in raw:
+        return None
+    local = raw.split("@")[0]
+    return local or None
+
+
+_CASE_REF_RE = re.compile(r"\b([A-Z]{2,5}-[A-Z0-9]{4,8})\b", re.I)
+
+
+def _only_a_case_reference(message: str) -> str | None:
+    """The reference, when the message is basically nothing but a reference.
+
+    Deliberately strict. A reference appearing inside a real request ("refund FNB-ZJ6QF") must
+    still reach the handler for that request, so anything with more than a couple of extra
+    words is left alone.
+    """
+    text = " ".join(str(message or "").strip().split())
+    if not text:
+        return None
+    m = _CASE_REF_RE.search(text)
+    if not m:
+        return None
+    rest = _CASE_REF_RE.sub(" ", text)
+    leftover = [w for w in re.sub(r"[^\w\s]", " ", rest).split() if w]
+    _FILLER = {"my", "case", "the", "ref", "reference", "about", "this", "is", "it",
+               "what", "status", "of", "on", "check", "please", "and", "a"}
+    if any(w.lower() not in _FILLER for w in leftover):
+        return None
+    return m.group(1).upper()
+
+
+async def _handle_service_complaint(
+    db: AsyncSession,
+    bank: TenantBank,
+    *,
+    session: ChatSession,
+    customer: Customer | None,
+    customer_id: str | None,
+    session_id: str,
+    message: str,
+    kind: str,
+) -> tuple[str, list[str], str | None]:
+    """Apologise, find the case it happened on, record it, and say what happens next.
+
+    Returns ``(reply, suggested_actions, linked_reference)``.
+
+    The shape of this answer is the point. A complaint answered with "I don't have details about
+    your conversation with the agent" is technically true and completely useless: the assistant
+    *can* see which cases the customer has had, who handled them and when, and a customer who has
+    just been treated badly should not have to prove the interaction happened.
+
+    What it will not do is take the customer's side on the facts. It never says the agent was rude
+    — it says the customer said so, and that a person will read it. The assistant did not witness
+    the conversation, and a bank that pre-judges its own staff on one account is a bank with a
+    different problem.
+    """
+    cases: list[CareEscalation] = []
+    if customer_id:
+        since = datetime.now(timezone.utc) - timedelta(days=45)
+        cases = list(
+            (
+                await db.execute(
+                    select(CareEscalation)
+                    .where(
+                        CareEscalation.tenant_id == bank.id,
+                        CareEscalation.customer_external_id == customer_id,
+                        CareEscalation.created_at >= since,
+                    )
+                    .order_by(CareEscalation.created_at.desc())
+                    .limit(5)
+                )
+            ).scalars().all()
+        )
+
+    # Only cases a person actually handled can be the one being complained about.
+    handled = [c for c in cases if c.assigned_to]
+    subject = "the way you were spoken to" if kind == "person" else "the service you received"
+
+    opening = (
+        f"I'm sorry — that's not the experience {bank.name} should be giving you, and I'm glad you "
+        "told me.\n\n"
+    )
+
+    linked: CareEscalation | None = None
+    if len(handled) == 1:
+        linked = handled[0]
+    elif not handled and len(cases) == 1:
+        linked = cases[0]
+
+    if linked is not None:
+        when = linked.created_at.strftime("%d %b") if linked.created_at else "recently"
+        _who_name = _agent_display_name(linked.assigned_to)
+        who = f" by {_who_name}" if _who_name else ""
+        body = (
+            f"Let me look into it. Your most recent case is **{linked.reference_code}**, opened "
+            f"{when}{who} — I'm assuming that's the one. Give me a moment while I pull the "
+            "conversation together for the care team.\n\n"
+            f"I've logged your account of {subject} against that case and flagged it to the "
+            "customer care team, who will read the full exchange and come back to you. If it was "
+            "a different conversation, tell me and I'll correct it."
+        )
+        actions = ["That's the right case", "It was a different case", "Talk to a human agent"]
+    elif len(handled) > 1:
+        listed = "\n".join(
+            f"• **{c.reference_code}** — {c.created_at.strftime('%d %b') if c.created_at else 'recently'}"
+            + (f", handled by {_agent_display_name(c.assigned_to)}"
+               if _agent_display_name(c.assigned_to) else "")
+            for c in handled[:3]
+        )
+        body = (
+            "Let me look into it properly. You've had more than one case with us recently, and I "
+            "want to pull up the right conversation rather than guess:\n\n"
+            f"{listed}\n\n"
+            "Which one was it? Tell me the reference and I'll put your account of what happened "
+            "on that case for the care team to review."
+        )
+        actions = [c.reference_code for c in handled[:3]] + ["Talk to a human agent"]
+    else:
+        body = (
+            "I want to get this to the right people with the full picture. I can't see a recent "
+            "case on your account that a colleague handled, so tell me what happened and roughly "
+            "when — I'll write it up and pass it to the customer care team, who will look into it "
+            "and come back to you."
+        )
+        actions = ["Talk to a human agent", "What's my balance?"]
+
+    # Recorded twice, because the two records do different jobs.
+    #
+    # The feedback row is the satisfaction record: rating, comment, which agent. It has no
+    # status, no assignee and no resolution, which is correct for measuring a channel and
+    # useless for working a case. On its own it meant "the customer care team will review that
+    # conversation and come back to you" was a promise nothing in the system would keep — the
+    # row landed on a metrics tab and no work item ever existed. The customer checked the agent
+    # inbox after being told this and found nothing, which is exactly what was there.
+    #
+    # So a complaint also opens a real escalation on the care queue. That is the thing with a
+    # status somebody closes, and the thing the promise is actually about.
+    row = await care_feedback.record(
+        db,
+        bank,
+        customer=customer,
+        customer_external_id=customer_id,
+        session_id=str(session_id),
+        chat_session_id=session.id,
+        comment=message,
+        escalation_id=linked.id if linked is not None else None,
+        agent=linked.assigned_to if linked is not None else None,
+        source=SOURCE_AFTER_HANDOFF if linked is not None else SOURCE_AFTER_CHAT,
+    )
+    # If the assistant had to ask which case, remember that it asked — otherwise the customer's
+    # answer arrives as a bare reference code with nothing waiting for it.
+    if row is not None and linked is None and len(handled) > 1:
+        care_feedback.mark_complaint_pending(
+            session,
+            feedback_id=row.id,
+            references=[c.reference_code for c in handled[:3]],
+            comment=message,
+        )
+    complaint_case = await create_escalation(
+        db,
+        bank,
+        session_id=str(session_id),
+        chat_session_id=session.id,
+        customer=customer,
+        customer_external_id=customer_id,
+        reason_intent="COMPLAINT",
+        trigger_message=message,
+        channel="care_chat",
+        history=None,
+        profile=None,
+        # A complaint about how somebody was treated belongs to customer care, whatever desk
+        # the original case sat on. Reopening a closed fraud case for a service complaint would
+        # put it in front of a team that cannot action it.
+        queue=QUEUE_CARE,
+    )
+    if complaint_case is not None and linked is not None:
+        try:
+            ctx = dict(complaint_case.context or {})
+            ctx["complaint_about_case"] = {
+                "reference": linked.reference_code,
+                "handled_by": linked.assigned_to,
+                "status": linked.status,
+            }
+            complaint_case.context = ctx
+            flag_modified(complaint_case, "context")
+        except Exception:  # noqa: BLE001
+            logger.warning("complaint_context_write_failed", exc_info=True)
+
+    await db.flush()
+
+    if complaint_case is not None:
+        body += (
+            f"\n\nI have opened **{complaint_case.reference_code}** for this so it is tracked "
+            "rather than just noted. Quote that reference if you call us."
+        )
+    else:
+        # The row could not be written, so there is no case. Saying one exists would leave the
+        # customer waiting on something nobody can look up.
+        body += (
+            "\n\nI could not open a case for this from here, and I will not tell you it is "
+            "logged when it is not. Please ask for a human agent so somebody picks it up."
+        )
+        actions = ["Talk to a human agent"] + [a for a in actions if a != "Talk to a human agent"]
+
+    return opening + body, actions, (linked.reference_code if linked is not None else None)
+
+
 async def _get_or_create_session(
     db: AsyncSession,
     bank: TenantBank,
@@ -3890,7 +5024,25 @@ async def _resolve_customer(
     db: AsyncSession,
     bank: TenantBank,
     external_id: str | None,
+    *,
+    create_if_missing: bool = False,
 ) -> Customer | None:
+    """The customer behind an account id, optionally provisioning them on first contact.
+
+    ``create_if_missing`` exists because the platform's customer list and the bank's are two
+    different populations. Ours is filled by import; the bank's grows every time somebody signs
+    up in the app. Somebody who registered after the last import was authenticated, holding a
+    card, talking to us — and unknown here, so no account profile was ever fetched and every
+    grounded answer degraded to the generic one. Asked for their balance they were told "I don't
+    have direct access to your live account balance", which is not a limitation of the assistant
+    but a row that was never created.
+
+    Only ever passed by the chat path, where the account id comes out of a signed JWT the bank
+    itself issued and bound to this tenant. That is what makes creating the row safe: the caller
+    has proved the bank knows them, so the alternative is not "no record" but "the bank's own
+    customer, invisible to their own assistant". Nothing here invents an identity — the name,
+    balance and contact details still come from the bank's API keyed on this id.
+    """
     if not external_id:
         return None
     result = await db.execute(
@@ -3899,7 +5051,36 @@ async def _resolve_customer(
             Customer.external_id == external_id,
         )
     )
-    return result.scalar_one_or_none()
+    customer = result.scalar_one_or_none()
+    if customer is not None or not create_if_missing:
+        return customer
+
+    customer = Customer(
+        tenant_id=bank.id,
+        external_id=external_id,
+        account_count=1,
+        metadata_={
+            "provisioned_by": "care_chat",
+            "provisioned_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+    db.add(customer)
+    try:
+        await db.flush()
+    except IntegrityError:
+        # Two turns of the same conversation can arrive together on a first message. Losing the
+        # race is fine; the row the winner wrote is the one we want.
+        await db.rollback()
+        return (
+            await db.execute(
+                select(Customer).where(
+                    Customer.tenant_id == bank.id,
+                    Customer.external_id == external_id,
+                )
+            )
+        ).scalar_one_or_none()
+    _log_care_event({"kind": "customer_provisioned", "external_id": external_id})
+    return customer
 
 
 async def _recent_transactions(
@@ -4492,7 +5673,14 @@ async def _retrieve_knowledge_chunks(
     # customer said "transact", every document says "transfer" or "payment", and the answer was
     # sitting at 0.312 against a 0.45 threshold. Only on a miss, so the common path — where the
     # first lookup works — pays nothing for it, and only when there is something to search.
-    if not ranked and settings.care_llm_enabled:
+    # …but only when retrieval is capable of matching a rewrite. rank_by_similarity returns []
+    # the moment the query cannot be embedded, and there is no lexical fallback, so with the
+    # encoder disabled or failed *every* rewrite is ranked by a ranker that cannot match and the
+    # LLM round-trip buys nothing. Measured on 2026-09-13 with CARE_KB_ENCODER_ENABLED=false:
+    # ~1s per turn on any question that reached the knowledge base — "hello" took 1.72s — spent
+    # entirely on rephrasings that could not be used. Asked via embedder_status() because
+    # get_embedder() would spend one of the bounded retry attempts just to answer the question.
+    if not ranked and settings.care_llm_enabled and embedder_status() == "loaded":
         from app.services.care_grounding import expand_query
 
         for variant in await asyncio.to_thread(expand_query, message):
@@ -4593,6 +5781,51 @@ _OFFERING_EXCLUSIONS = (
 )
 
 
+# Words that carry no topic in an offering question. Everything here is either the frame of the
+# question, the generic noun for "the things you sell", or filler.
+_OFFERING_GENERIC = {
+    "what", "whats", "which", "who", "tell", "me", "us", "show", "list", "give", "about",
+    "do", "does", "did", "you", "your", "yours", "guys", "have", "has", "offer", "offers",
+    "offering", "offerings", "provide", "provides", "sell", "sells", "the", "a", "an", "any",
+    "some", "all", "of", "for", "on", "in", "at", "to", "is", "are", "can", "could", "would",
+    "please", "there", "here", "and", "or", "other", "others", "else", "more", "different",
+    "kind", "kinds", "type", "types", "sort", "sorts", "range", "available", "currently",
+    "product", "products", "service", "services", "bank", "banks", "banking", "account",
+    "accounts", "thing", "things", "get", "got", "know", "see", "like", "want", "im", "i",
+}
+
+
+def _offering_names_a_topic(user_message: str, bank: TenantBank) -> bool:
+    """Does this offering question name something in particular, or ask for the whole list?
+
+    "do you offer student accounts" names a topic and is answered far better by ranking than by
+    a menu. "tell me the products fnb offers" names nothing, and ranking it returns whichever
+    chunk happens to score highest on the bank's own name — which is how a customer asking for
+    the product range was handed the note explaining that FNB Ghana is not FBNBank Ghana. The
+    same question could return a different arbitrary chunk each time, so the symptom was a bot
+    that answered correctly once and then differently on the next attempt.
+
+    The bank's own aliases are stripped before deciding, because naming the bank you are already
+    talking to is not naming a topic.
+    """
+    t = _normalize_phrase(user_message)
+    if not t:
+        return False
+    for alias in _bank_aliases(bank):
+        t = t.replace(alias, " ")
+    # The aliases cover "first national bank ghana" and "fnb", but a customer who writes
+    # "products fnb ghana offers" leaves "ghana" stranded — and a bare country name is the
+    # bank's own address, not a product they are asking about.
+    return any(
+        w
+        for w in t.split()
+        if len(w) > 2
+        and w not in _OFFERING_GENERIC
+        and w not in _COUNTRY_WORDS
+        and w not in _NAME_NOISE
+    )
+
+
 def _bank_info_question_kind(user_message: str) -> str | None:
     """``"offering"``, ``"identity"``, or None if this isn't a question about the bank.
 
@@ -4612,6 +5845,86 @@ def _bank_info_question_kind(user_message: str) -> str | None:
     if any(p in t for p in _BANK_INFO_QUESTION_PATTERNS):
         return "identity"
     return None
+
+
+# Words that are part of a bank's legal name but not part of what customers call it. Dropping them
+# is what turns "First National Bank Ghana" into the "FNB" people actually type.
+_NAME_NOISE = {"bank", "banking", "limited", "ltd", "plc", "group", "holdings", "the", "of", "and"}
+_COUNTRY_WORDS = {"ghana", "nigeria", "kenya", "sa", "za", "uk", "gh"}
+
+
+def _bank_aliases(bank: TenantBank) -> set[str]:
+    """Every name this bank answers to, including the abbreviation nobody configured.
+
+    Customers do not type their bank's registered name. They write "fnb", and a question about
+    "fnb" was matching nothing — so "what do you know about fnb" was not treated as a question
+    about the bank at all and fell through to the language model, which answered from whatever it
+    had absorbed about a similarly-named institution. Deriving the initials here is what closes
+    that gap without every tenant having to remember to configure it.
+
+    A bank whose short name is not its initials (or which shares initials with someone else —
+    FNB and FBNBank in Ghana are different banks) sets ``tone_config.bank_aliases`` explicitly.
+    """
+    tc = bank.tone_config or {}
+    out: set[str] = set()
+    for raw in (tc.get("bank_name"), bank.name):
+        name = " ".join(str(raw or "").lower().split())
+        if not name:
+            continue
+        out.add(name)
+        parts = [p for p in name.replace(",", " ").split() if p]
+        # "First National Bank Ghana" → also "first national bank"
+        if len(parts) > 2 and parts[-1] in _COUNTRY_WORDS:
+            out.add(" ".join(parts[:-1]))
+        significant = [p for p in parts if p not in _NAME_NOISE]
+        for candidate in (parts, [p for p in parts if p not in _COUNTRY_WORDS]):
+            initials = "".join(p[0] for p in candidate if p and p not in _NAME_NOISE or p == "bank")
+            if 2 <= len(initials) <= 6:
+                out.add(initials)
+        if significant:
+            out.add("".join(p[0] for p in significant))
+    for extra in tc.get("bank_aliases") or []:
+        alias = " ".join(str(extra).lower().split())
+        if alias:
+            out.add(alias)
+    return {a for a in out if len(a) >= 2}
+
+
+# "What do you know about X", "who is X" — asking the assistant to describe its employer.
+_ABOUT_FRAMES = (
+    "what do you know about", "what can you tell me about", "tell me about", "talk to me about",
+    "who is", "who are", "what is", "whats", "describe", "information about", "info about",
+    "info on", "know about", "more about",
+)
+# The same words wrapped around something that is not a request for a description.
+_ABOUT_EXCLUSIONS = (
+    "complain", "complaint", "rude", "my ", "i have", "talk to a", "speak to a", "agent",
+    "balance", "transaction", "card", "loan", "account number",
+)
+
+
+def _asks_about_the_bank(user_message: str, bank: TenantBank) -> bool:
+    """Is the customer asking who this bank is?"""
+    t = _normalize_phrase(user_message)
+    if not t or any(x in t for x in _ABOUT_EXCLUSIONS):
+        return False
+    if not any(f in t for f in _ABOUT_FRAMES):
+        return False
+    words = set(t.replace("?", " ").split())
+    for alias in _bank_aliases(bank):
+        # Multi-word names are matched as substrings; a short alias must be a whole word so "fnb"
+        # does not fire inside an unrelated token.
+        if (" " in alias and alias in t) or alias in words:
+            return True
+    return any(w in t for w in ("the bank", "this bank", "your bank", "you guys"))
+
+
+def _bank_info_kind_for(user_message: str, bank: TenantBank) -> str | None:
+    """The tenant-aware form: knows what this particular bank is called."""
+    kind = _bank_info_question_kind(user_message)
+    if kind is not None:
+        return kind
+    return "identity" if _asks_about_the_bank(user_message, bank) else None
 
 
 def _wants_bank_info(user_message: str) -> bool:
@@ -4643,7 +5956,11 @@ async def _bank_info_reply(
     # thing it is asking about, and ranking answers that far better than a menu does. Tried first,
     # and only for offering questions: an identity question ("tell me about the bank") names no
     # topic, so ranking it returns an arbitrary chunk, which is the mistake documented below.
-    if kind == "offering":
+    #
+    # And only when the question actually names a topic. Without that test this shortcut swallowed
+    # the open-ended case too, where it makes exactly the error the identity branch was written to
+    # avoid — an arbitrary chunk in place of the menu.
+    if kind == "offering" and _offering_names_a_topic(message, bank):
         ranked = await _retrieve_knowledge_chunks(db, bank, message, top_k=2)
         passage = _rag_snippet(ranked)
         if passage:
@@ -4656,6 +5973,37 @@ async def _bank_info_reply(
                 f"Here's what {bank_name} publishes on that:\n\n{passage}\n\n"
                 "If that doesn't cover it, I can connect you with a human agent."
             )
+
+    # "Who is this bank?" deserves an answer about the bank, not a menu of its policies. If the
+    # tenant has published an "about" section, that is the answer — quoted, because a description
+    # of a regulated institution is not something to paraphrase or generate.
+    if kind == "identity":
+        about = (
+            await db.execute(
+                select(KnowledgeChunk)
+                .where(
+                    KnowledgeChunk.tenant_id == bank.id,
+                    func.lower(func.coalesce(KnowledgeChunk.category, "")) == "about",
+                )
+                .order_by(KnowledgeChunk.chunk_index)
+                .limit(2)
+            )
+        ).scalars().all()
+        if about:
+            passage = "\n\n".join(" ".join((c.content or "").split()) for c in about if c.content)
+            if passage:
+                _log_care_event(
+                    {"kind": "care_reply", "source": "bank_info_about",
+                     "intent": "BANK_INFO", "question_kind": kind}
+                )
+                set_turn_actions(
+                    ["What products do you offer?", "Branch opening hours", "Talk to agent"]
+                )
+                return (
+                    f"{passage}\n\n"
+                    "Anything specific you'd like to know — our accounts, cards, loans, or how to "
+                    "reach us?"
+                )
 
     # Deliberately NOT similarity-ranked. This branch only ever sees the open-ended question
     # ("tell me about the bank"), which names no topic, so ranking returns whichever chunk is
@@ -4738,7 +6086,7 @@ async def _bank_info_reply(
                 ]
             else:
                 parts = [
-                    f"I'm {bank_name}'s assistant. I can't describe the bank itself, but we have "
+                    f"I'm {assistant_name(bank)}. I can't describe the bank itself, but we have "
                     "published information on these:",
                     "",
                 ]
@@ -4765,7 +6113,7 @@ async def _bank_info_reply(
         {"kind": "care_reply", "source": "bank_info_no_kb", "intent": "BANK_INFO"}
     )
     return (
-        f"I'm {bank_name}'s assistant, but I can't speak to what the bank is or what it "
+        f"I'm {assistant_name(bank)}, but I can't speak to what the bank is or what it "
         "offers — I'd only be guessing, and I won't do that about your bank.\n\n"
         "What I can do is your account: your balance, transactions for any period, anything "
         "our fraud checks flagged, a PDF statement, or blocking a card. I can also connect "
@@ -4847,6 +6195,10 @@ You MUST:
 - Use only the information given below about the customer and bank.
 - If you do not know something, say you don't know and suggest contacting human support.
 - Never invent account balances, card numbers, or transaction IDs.
+- Never say you cannot transfer the customer to a person. You can: the assistant hands off to
+  general customer care or to the fraud desk, and does it on request. If they want a human,
+  tell them to say "talk to an agent" (or "fraud team" for fraud) and it will happen.
+  Claiming otherwise contradicts a button shown on the same screen.
 
 Customer context:
 {customer_text}
@@ -4900,6 +6252,39 @@ def _tx_context_line(customer_ctx: Dict[str, Any], max_items: int = 2) -> str:
     return "Your recent activity includes: " + "; ".join(lines) + ". "
 
 
+
+def _phrase_for_exact_label(message: str) -> str | None:
+    """When the whole message is a chip label, the intent's own phrasing for it.
+
+    A suggestion chip is not free text. It is the assistant's own words being handed back, so
+    "Phone update" means the intent that produced that label and nothing else — yet it went
+    into the router as a two-word message, scored as too generic to act on, and was then
+    claimed by the case-follow-up path, which answered "I can't see any phone update requests
+    in your account". The customer had not asked about requests; they had tapped the button
+    offering to make one.
+
+    Rewriting to the intent's canonical phrase rather than short-circuiting to its response
+    keeps every downstream handler in play — an intent backed by live data still fetches it,
+    and one with a canned answer still gets it.
+    """
+    t = " ".join(str(message or "").lower().split()).strip(" ?.!")
+    if not t or len(t) > 40:
+        return None
+    # Driven off _CARE_INTENTS, not _INTENT_LABELS: most intents have no entry in that dict and
+    # take the de-underscored fallback label, so iterating the dict missed exactly the chips
+    # that were failing — "Phone update" and "Credit limit" among them.
+    for row in _CARE_INTENTS:
+        intent_id = (row.get("id") or "").strip()
+        if not intent_id:
+            continue
+        label = " ".join(_intent_label(intent_id).lower().split()).strip(" ?.!")
+        if t != label:
+            continue
+        phrases = [p for p in (row.get("phrases") or []) if str(p).strip()]
+        return str(phrases[0]) if phrases else None
+    return None
+
+
 def _rule_based_reply(
     user_message: str,
     customer_ctx: Dict[str, Any],
@@ -4910,6 +6295,11 @@ def _rule_based_reply(
     max_suggestions: int = 5,
     model_artifact_uri: str | None = None,
 ) -> Tuple[str, str, List[str], bool]:
+    # Resolve a tapped suggestion chip before anything else looks at the message.
+    _from_chip = _phrase_for_exact_label(user_message)
+    if _from_chip:
+        user_message = _from_chip
+
     text = user_message.lower().strip()
     has_customer = customer_ctx.get("has_customer", False)
     recent = customer_ctx.get("recent_transactions") or []
@@ -4944,7 +6334,15 @@ def _rule_based_reply(
             )
 
     if _is_escalation_confirmation(user_message, last_assistant):
-        reply = "I've escalated this to a human agent. Please stay on this channel; someone will be with you shortly."
+        # Reached only if the main flow did not already hand off — so no escalation row exists
+        # and none can be written from here (this function is synchronous and has no session).
+        # It must therefore not claim one. Saying a human is coming when nothing was queued is
+        # the exact failure this wording caused before.
+        reply = (
+            "I can put you through to an agent — say \u201ctalk to an agent\u201d and I'll do it "
+            "now. If it's about fraud on your account, say \u201cfraud team\u201d instead and "
+            "I'll take you straight there."
+        )
         actions = INTENT_ACTIONS.get("HUMAN_ESCALATION", OUT_OF_SCOPE_ACTIONS)
         _log_care_event(
             {
@@ -4959,6 +6357,27 @@ def _rule_based_reply(
         return reply, "HUMAN_ESCALATION", actions, True
 
     # Short acknowledgements and closing
+    #
+    # Sign-offs are checked before the bare "thanks" branch below. A sign-off nearly always carries
+    # a thank-you with it — "thanks, that's all" — and the thanks branch answers anything short
+    # containing "thank" with "anything else?", so it swallowed every goodbye of that shape and the
+    # conversation never actually closed. Nothing downstream ever saw a closing turn, which is why
+    # the customer was never asked how it went.
+    if _is_signoff(text):
+        msg = (closing_message or "").strip() or "Thank you for banking with us, hopefully to see you soon."
+        _mark_closing_turn()
+        _log_care_event(
+            {
+                "kind": "care_reply",
+                "source": "closing_signoff",
+                "intent": "GENERAL_SUPPORT",
+                "escalate": False,
+                "user_message": user_message,
+                "has_customer": has_customer,
+            }
+        )
+        return msg, "GENERAL_SUPPORT", INTENT_ACTIONS["GENERAL_SUPPORT"], False
+
     if len(text) <= 25 and "thank" in text:
         reply = "You're welcome! Is there anything else I can help you with?"
         _log_care_event(
@@ -4977,6 +6396,9 @@ def _rule_based_reply(
         decline = text in ("no", "nope", "nah", "nothing", "that's all", "that's it", "no thanks", "no thank you", "im good", "i'm good", "all good", "we're good", "we are good")
         if decline:
             msg = (closing_message or "").strip() or "Thank you for banking with First National Bank, hopefully to see you soon."
+            # The end of a conversation is the one moment the customer still remembers it. Flagged
+            # rather than asked here, because this function has no database to record an answer in.
+            _mark_closing_turn()
             _log_care_event(
                 {
                     "kind": "care_reply",
@@ -5451,14 +6873,24 @@ def _abstain_reply(
         can.append("Block or unblock one of your cards")
     can.append("Send you a PDF statement, or put you through to a human agent")
 
+    # Ends by offering a person, and the offer is a question rather than a mention.
+    #
+    # "Ask me any of those in your own words" left a customer whose question was not on the list
+    # with nowhere to go: the assistant had said what it cannot do and then waited. If it cannot
+    # help, the next thing said should be an offer of somebody who can.
     reply = (
         f"{ABSTAIN_OPENING} — I'm your bank's assistant, so I can only help with things to do "
         "with your account.\n\n"
         "Here's what I can do for you:\n"
         + "\n".join(f"• {c}" for c in can)
-        + "\n\nAsk me any of those in your own words and I'll take it from there."
+        + "\n\nIf what you need isn't there, would you like me to put you through to a human "
+        "agent? They can pick this up with everything we've said already in front of them."
     )
-    actions = [_intent_label(i) for i in _DEFAULT_ABSTAIN_INTENTS[: max(3, min(max_suggestions, 5))]]
+    actions = ["Yes, put me through"] + [
+        _intent_label(i)
+        for i in _DEFAULT_ABSTAIN_INTENTS[: max(2, min(max_suggestions - 1, 4))]
+        if i != "HUMAN_ESCALATION"
+    ]
     return reply, actions
 
 
@@ -5513,7 +6945,616 @@ def _should_humanize(response: str, intent: str) -> bool:
     return True
 
 
+async def _maybe_ask_fraud_confirmation(
+    db, bank, session_id: str, customer_id: str, result: dict
+) -> dict:
+    """Append "did you make this payment?" to whatever the assistant just said.
+
+    Applied to the finished result rather than inside any one handler. Every high-priority
+    intent — balance, transactions, card actions — returns from the deterministic pass
+    directly, so a check placed among them attaches to some replies and not others, and the
+    ones it missed were exactly the replies customers open the chat for.
+
+    Raised at the *end* of what they came in for, never instead of it. Interrupting "what's my
+    balance" with a fraud question answers neither, and a customer who gets interrogated for
+    asking something stops opening the chat at all.
+    """
+    # A goodbye already carries its own one-line note that something is unanswered, written to
+    # be read on the way out. Appending the full "did you make this payment?" block underneath
+    # it turns a farewell into an interrogation, which is what a customer saw when "have a great
+    # day" came back with a payment challenge attached.
+    if (result or {}).get("intent") == "FAREWELL":
+        return result
+
+    from app.models.chat import ChatSession as _CS
+
+    try:
+        session = (
+            await db.execute(
+                select(_CS).where(
+                    _CS.tenant_id == bank.id,
+                    _CS.metadata_["external_session_id"].as_string() == str(session_id),
+                )
+            )
+        ).scalars().first()
+        if session is None:
+            return result
+        meta = session.metadata_ or {}
+        # Only when nothing else is waiting on a yes or no: two open questions in one message
+        # means the next "yes" answers whichever handler checks first.
+        if any(
+            meta.get(k)
+            for k in (
+                "pending_booking", "pending_action", "pending_duplicate_dispute",
+                "pending_loan_application", "pending_fraud_confirm", "pdf_offer_pending",
+            )
+        ):
+            return result
+        if result.get("escalate_to_human") or result.get("intent") in (
+            "FRAUD_CONFIRM", "HUMAN_ESCALATION", "HUMAN_HANDOFF", "FRAUD_DISPUTE",
+        ):
+            return result
+        # A reply that is itself a question waiting on a specific answer. Appending a second
+        # question to it replaces its chips with these ones, so the customer is shown "Yes, it
+        # was me / No, report fraud" under "shall I use your location?" — two questions, one
+        # pair of buttons, and neither answerable.
+        if result.get("client_action") or result.get("_awaiting_reply"):
+            return result
+        customer = await _resolve_customer(db, bank, customer_id)
+        if customer is None:
+            return result
+        found = await fraud_confirm.pending_alert(db, tenant_id=bank.id, customer=customer)
+        if found is None:
+            return result
+        alert, tx = found
+        question = fraud_confirm.question_for(tx, bank)
+        result["response"] = (
+            (result.get("response") or "").rstrip() + "\n\n---\n\n" + question
+        )
+        result["suggested_actions"] = ["Yes, it was me", "No, report fraud"]
+        # Persist it as its own message, not only in the response.
+        #
+        # The question was appended to the API payload and nowhere else: the transcript held
+        # the reply without it, so reopening the app showed an answer to something and no
+        # question — while the session sat waiting for a "yes" or "no" about a payment the
+        # customer could no longer see. The separate intent is also what tells the app to put
+        # the two buttons under it when it arrives outside a reply.
+        db.add(
+            ChatMessage(
+                session_id=session.id,
+                role="assistant",
+                content=question,
+                intent=fraud_escalation.INTENT_FRAUD_CONFIRM_REQUEST,
+                confidence=None,
+            )
+        )
+        new_meta = dict(meta)
+        new_meta["pending_fraud_confirm"] = {
+            "alert_id": str(alert.id),
+            "transaction_id": str(tx.id),
+            "asked_at": datetime.now(timezone.utc).isoformat(),
+        }
+        session.metadata_ = new_meta
+        flag_modified(session, "metadata_")
+        await db.flush()
+    except Exception:  # noqa: BLE001 — a safety prompt is a bonus; never fail the answer
+        return result
+    return result
+
+
+# How much of a long answer to say first.
+#
+# Set against the reveal rate rather than picked for its own sake: at 50 tokens a second, 700
+# characters is about three and a half seconds of typing, which is the outer edge of what
+# somebody will sit and watch in a chat bubble before it stops feeling like an answer and
+# starts feeling like a document.
+#
+# Only one intent in thirty currently exceeds it — the security guide, at 3,902 characters, or
+# twenty seconds of reveal. The rest average under 320. So this is a guard against the outlier
+# and against future ones, not a trimmer that fires on ordinary traffic.
+_CHAT_LEAD_MAX_CHARS = 700
+
+#: Replies that are never split, however long they run.
+#
+#  Trimming is a courtesy on an explanatory answer and a hazard on an operational one. A fraud
+#  emergency ends with a case reference, what was done to the card, and what not to approve
+#  while the team investigates; holding any of that behind "say full guide" would be withholding
+#  safety instructions from somebody who has just been robbed. The same goes for a confirmed
+#  card block and a booking — the customer needs the whole thing, now, in one piece.
+#
+#  The incident closing message currently measures 682 characters against a 700 limit. It fits
+#  by eighteen characters, which is not a margin anybody should be relying on.
+_NEVER_SHORTEN = {
+    "FRAUD_INCIDENT",
+    "FRAUD_ALERT",
+    "FRAUD_CONFIRM_REQUEST",
+    "FRAUD_DISPUTE",
+    "CARE_ACTION",
+    "ADVISOR_BOOKING",
+    "HUMAN_ESCALATION",
+}
+
+#: Asking for the part that was held back.
+_WANTS_REST = (
+    "full guide", "the full guide", "show me the full guide", "full list", "everything",
+    "show me everything", "tell me everything", "the rest", "show the rest", "more detail",
+    "more details", "the whole thing", "full version", "read it all", "all of it",
+)
+
+
+def _lead_and_rest(text: str, max_chars: int = _CHAT_LEAD_MAX_CHARS) -> tuple[str, str]:
+    """Split a long reply into what to say now and what to keep for if they ask.
+
+    Split on blank lines, so the cut lands between blocks and never inside a numbered section
+    or half way through a bullet. A reply trimmed to a character count reads as though the
+    connection dropped; one trimmed to a section boundary reads as though it was written that
+    way. If the first block alone is already over the limit there is nothing safe to cut, so
+    the whole thing is sent rather than mangled.
+    """
+    if not text or len(text) <= max_chars:
+        return text, ""
+    blocks = re.split(r"\n\s*\n", text.strip())
+    if len(blocks) < 2:
+        return text, ""
+    lead: list[str] = []
+    used = 0
+    for i, b in enumerate(blocks):
+        cost = len(b) + (2 if lead else 0)
+        if lead and used + cost > max_chars:
+            # The lead so far is thin — typically a heading — and the next block is a long
+            # list. Cutting at the block boundary sent "Here's what I have for your full
+            # history:" with every transaction parked behind "full guide". Take as many whole
+            # items of the list as fit instead; each item keeps its indented detail lines.
+            if used < max_chars * 0.4:
+                items = _list_items(b)
+                if len(items) > 1:
+                    taken, room = [], max_chars - used - 2
+                    for item in items:
+                        if taken and len(item) + 1 > room:
+                            break
+                        taken.append(item)
+                        room -= len(item) + 1
+                    if len(taken) < len(items):
+                        rest = "\n".join(items[len(taken):])
+                        rest_blocks = [rest] + blocks[i + 1:]
+                        return "\n\n".join(lead + ["\n".join(taken)]), "\n\n".join(rest_blocks)
+            return "\n\n".join(lead), "\n\n".join(blocks[i:])
+        lead.append(b)
+        used += cost
+    return text, ""
+
+
+_ITEM_START = re.compile(r"^\s{0,2}(?:\d+[.)]|[•\-*])\s")
+
+
+def _list_items(block: str) -> list[str]:
+    """A list block as items: each starts at a numbered/bulleted line and keeps what follows it."""
+    items: list[str] = []
+    for line in block.split("\n"):
+        if _ITEM_START.match(line) or not items:
+            items.append(line)
+        else:
+            items[-1] += "\n" + line
+    return items
+
+
+def _shorten_for_chat(result: Dict[str, Any], session: Any) -> Dict[str, Any]:
+    """Lead with the useful part of a long answer and offer the rest.
+
+    The alternative — pacing all of it — means a customer asking a one-line question watches
+    text arrive for twenty seconds. Cutting it without saying so is worse still. So the reply
+    says plainly that there is more and how to get it, and the remainder is parked on the
+    session so the follow-up is a lookup rather than a second trip through the engine.
+    """
+    # Internal: popped whatever happens so it never reaches the client.
+    if result.pop("_keep_whole", False):
+        return result
+    if (result.get("intent") or "") in _NEVER_SHORTEN:
+        return result
+    text = (result.get("response") or "").strip()
+    lead, rest = _lead_and_rest(text)
+    if not rest:
+        return result
+
+    result["response"] = (
+        lead
+        + "\n\nThat is the part that matters most. Say \u201cfull guide\u201d and I will send "
+          "the rest."
+    )
+    existing = [a for a in (result.get("suggested_actions") or []) if a != "Full guide"]
+    result["suggested_actions"] = ["Full guide"] + existing[:2]
+    try:
+        from sqlalchemy.orm.attributes import flag_modified
+
+        meta = dict(getattr(session, "metadata_", None) or {})
+        meta["held_back_reply"] = {"rest": rest, "intent": result.get("intent")}
+        session.metadata_ = meta
+        flag_modified(session, "metadata_")
+    except Exception:  # noqa: BLE001 - the offer still stands even if it cannot be stored
+        logger.warning("held_back_reply_store_failed", exc_info=True)
+    return result
+
+
+def _take_held_back(session: Any, message: str) -> str | None:
+    """The remainder, if the customer just asked for it. Consumed, so it is offered once."""
+    meta = getattr(session, "metadata_", None) or {}
+    held = meta.get("held_back_reply")
+    if not isinstance(held, dict) or not held.get("rest"):
+        return None
+    t = " ".join(str(message or "").lower().strip(" .!?,").split())
+    if t not in _WANTS_REST and not any(p == t for p in _WANTS_REST):
+        return None
+    try:
+        from sqlalchemy.orm.attributes import flag_modified
+
+        m = dict(meta)
+        m.pop("held_back_reply", None)
+        session.metadata_ = m
+        flag_modified(session, "metadata_")
+    except Exception:  # noqa: BLE001
+        pass
+    return str(held.get("rest"))
+
+
+# ── Voice may ask, never consent ───────────────────────────────────────────────────────────
+#
+# A microphone hears the room. On the first device test it turned a stretch of background
+# noise into "I'm going to go to the next one." and sent it as the customer's turn. A sentence
+# like that asks a question at worst; a stray "yes" overheard while a held payment, a card block
+# or a fraud confirmation is waiting would move money or lock a card on words the customer never
+# said. So a turn that arrived by voice is never taken as consent: the customer is shown the
+# buttons and taps one, which arrives as an ordinary typed turn and passes the usual gate.
+
+VOICE_CHANNEL = "voice"
+
+
+async def _voice_consent_block(db: AsyncSession, session: ChatSession, channel: str | None,
+                               message: str) -> Dict[str, Any] | None:
+    if (channel or "") != VOICE_CHANNEL:
+        return None
+    from app.services import care_actions, fraud_confirm, fraud_hold, fraud_incident_flow
+
+    # Each flow's own expiry-aware reader, so a proposal that has lapsed does not lock voice.
+    meta = session.metadata_ or {}
+    card = care_actions._pending(session)
+    held = meta.get(fraud_hold.PENDING_HELD_PAYMENT)
+    held_fresh = False
+    if isinstance(held, dict):
+        try:
+            held_fresh = (datetime.now(timezone.utc)
+                          - datetime.fromisoformat(held.get("at") or "")).total_seconds() <= 1800
+        except ValueError:
+            held_fresh = not held.get("at")
+    waiting: str | None = None
+    # Only the step that asks yes/no. Choosing *which* card is a question, not consent.
+    if card and card.get("stage") == "confirm":
+        waiting = "card"
+    elif held_fresh:
+        waiting = "held"
+    elif fraud_incident_flow._state(session):
+        waiting = "incident"
+    else:
+        last = (
+            await db.execute(
+                select(ChatMessage.intent)
+                .where(ChatMessage.session_id == session.id, ChatMessage.role == "assistant")
+                .order_by(ChatMessage.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if last == "FRAUD_CONFIRM_REQUEST":
+            waiting = "fraud_confirm"
+    if waiting is None:
+        return None
+
+    sounds_like_yes = (
+        care_actions._is_affirmative(message)
+        or fraud_hold.reads_as_confirmation(message)
+        or fraud_confirm.reads_as_yes(message)
+        or fraud_incident_flow._affirmative(message)
+    )
+    if not sounds_like_yes:
+        return None
+
+    chips = (["Yes, it was me", "No, report fraud"] if waiting in ("fraud_confirm", "held")
+             else ["Yes, confirm", "No"])
+    reply = (
+        "To keep your account safe, I don't take confirmations by voice — the microphone can "
+        "pick up other people. Please tap a button below to confirm."
+    )
+    db.add(ChatMessage(session_id=session.id, role="user", content=message, intent=None))
+    db.add(ChatMessage(session_id=session.id, role="assistant", content=reply,
+                       intent="VOICE_CONFIRM_BLOCKED"))
+    await db.flush()
+    return {
+        "session_id": None,  # set by the caller, which holds the client-facing id
+        "intent": "VOICE_CONFIRM_BLOCKED",
+        "response": reply,
+        "escalate_to_human": False,
+        "suggested_actions": chips,
+        "confidence": None,
+        "processing_time_ms": 0,
+    }
+
+
+# ── Questions about the reply just given ───────────────────────────────────────────────────
+#
+# A person cut off mid-answer — "wait, which one is the closest?" — wants that part of the
+# answer, not the whole task again. Routed afresh, "closest" matched the ATM search and the
+# customer was asked for their location a second time. These run before the deterministic
+# engine so that no handler can start a new task on a question about the last one.
+
+_REFERS_BACK = re.compile(
+    r"\b(which (one|ones|of (them|those|these))|which (atm|branch|option|card|account|loan|"
+    r"payment|transaction|product)s?\b|that one|this one|the (first|second|third|last|"
+    r"closest|nearest|cheapest|other|same)\b|what did you (say|mean)|say (that|it) again|"
+    r"repeat|come again|pardon|you said|he said|she said|it said|how far|where is (it|that)|"
+    r"what was (the|that)|tell me again|the name of|"
+    # "When was that?", "how much was it?", "where was that one?"
+    r"^(when|where|what|who|how much|how long) (was|is|did|does) (that|it|this|that one)\b|"
+    # A pronoun for the thing just named: "is it open 24 hours?", "does it take deposits?"
+    r"^(is|does|can|will|when does|where is|how far is|what time does) (it|that|this|that one)\b)"
+)
+
+# A flow waiting on a specific answer owns the next message: a booking time, a card choice,
+# a transaction number. Those handle their own follow-ups.
+_FLOW_KEYS = (
+    "pending_action", "pending_booking", "pending_case_choice", "pending_duplicate_dispute",
+    "pending_fraud_confirm", "pending_loan_application", "pending_location", "tx_pick_pending",
+    "tx_range_pending", "pending_incident", "pending_held_payment",
+)
+
+
+# "Stop", "never mind", "it's okay, it's okay, stop" — said to an assistant that is not in the
+# middle of anything, it means "that's enough". It was answered with a capability list ("I'm
+# sorry, I can't assist with that. I can help with…"), which is the opposite of stopping.
+_DISMISS_WORDS = {"stop", "never", "mind", "nevermind", "forget", "it", "its", "it's", "okay", "ok",
+                  "fine", "that", "thats", "that's", "enough", "leave", "please", "no", "wait",
+                  "cancel", "alright", "all", "right", "just"}
+_DISMISS_CORE = re.compile(r"\b(stop|never ?mind|forget it|leave it|that's enough|thats enough)\b")
+
+
+# "No" to "Is there anything else I can help you with?" is goodbye. With nothing matching a bare
+# "no", it fell through to the conversation's old topic and the customer was read their fraud
+# cases — the assistant ignoring the question it had just asked.
+_DONE_ANSWERS = re.compile(
+    r"^(no|nope|nah|no thanks|no thank you|no that's all|no thats all|nothing|nothing else|"
+    r"that's all|thats all|that's it|thats it|i'm good|im good|i am good|i'm fine|im fine|"
+    r"all good|no i'm good|no im good|not now|no that's it|no thats it|that will be all)$"
+)
+
+
+async def _closing(db: AsyncSession, session: ChatSession, message: str) -> Dict[str, Any] | None:
+    t = " ".join(re.sub(r"[^a-z' ]", " ", (message or "").lower()).split())
+    if not t or not _DONE_ANSWERS.match(t):
+        return None
+    last = (
+        await db.execute(
+            select(ChatMessage.content)
+            .where(ChatMessage.session_id == session.id, ChatMessage.role == "assistant")
+            .order_by(ChatMessage.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if not last or not re.search(r"anything else", last, re.I):
+        return None
+    return {
+        "session_id": None,
+        "intent": "FAREWELL",
+        "response": "Alright. Thanks for banking with us — have a great day!",
+        "escalate_to_human": False,
+        "suggested_actions": [],
+        "confidence": None,
+        "processing_time_ms": 0,
+    }
+
+
+_FILLERS_ONLY = re.compile(r"^((um+|uh+m*|er+m*|ah+|hmm+|mm+|hm+|so|well|wait|like)\s*)+$")
+
+
+def _dismissal(session: ChatSession, message: str) -> Dict[str, Any] | None:
+    t = " ".join(re.sub(r"[^a-z' ]", " ", (message or "").lower()).split())
+    # Only "um" — someone thinking, mostly by voice. It was answered "I don't have the details
+    # to help with that. Let me connect you to a human agent", which is the wrong thing to say to
+    # a person still finding their words.
+    if t and _FILLERS_ONLY.match(t):
+        return {
+            "session_id": None,
+            "intent": "ACKNOWLEDGEMENT",
+            "response": "Take your time — I'm listening.",
+            "escalate_to_human": False,
+            "suggested_actions": [],
+            "confidence": None,
+            "processing_time_ms": 0,
+        }
+    if not t or not _DISMISS_CORE.search(t) or len(t.split()) > 8:
+        return None
+    if not set(t.split()) <= _DISMISS_WORDS:
+        return None
+    meta = dict(session.metadata_ or {})
+    if _flow_pending(meta):
+        # A waiting question about periods, picks or places is not worth holding someone to:
+        # after the fraud history asked "roughly when?", "it's okay, stop" was answered "I
+        # didn't catch a period there". Those are dropped. Anything that could move money or a
+        # card (a card proposal, a held payment, a booking, an incident) keeps its own handling.
+        soft = {"tx_range_pending", "tx_pick_pending", "pending_location", "pending_case_choice",
+                "awaiting_location_area"}
+        live = [k for k in _FLOW_KEYS if meta.get(k)]
+        if any(k not in soft for k in live if _flow_pending({k: meta[k]})):
+            return None
+        for k in soft:
+            meta.pop(k, None)
+        session.metadata_ = meta
+        flag_modified(session, "metadata_")
+    return {
+        "session_id": None,
+        "intent": "ACKNOWLEDGEMENT",
+        "response": "Okay, I'll stop there. Just say if you need anything.",
+        "escalate_to_human": False,
+        "suggested_actions": [],
+        "confidence": None,
+        "processing_time_ms": 0,
+    }
+
+
+_FLOW_STALE_SECONDS = 20 * 60
+
+
+def _flow_pending(meta: dict) -> bool:
+    """Is any flow genuinely waiting on the customer's next message?
+
+    Presence of the key is not enough. Flows that were abandoned leave their state behind — a
+    session carried a booking asked two days earlier, a loan application and a case choice — and
+    counting those as "waiting" made every follow-up and every "stop" stand aside for a question
+    nobody had been asked in days. A flow counts while its own timestamp is recent.
+    """
+    now = datetime.now(timezone.utc)
+    for key in _FLOW_KEYS:
+        value = meta.get(key)
+        if not value:
+            continue
+        stamp = value.get("asked_at") or value.get("at") if isinstance(value, dict) else None
+        if not stamp:
+            return True  # no clock on it: assume live
+        try:
+            when = datetime.fromisoformat(str(stamp))
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return True
+        if (now - when).total_seconds() <= _FLOW_STALE_SECONDS:
+            return True
+    return False
+
+
+async def _reply_followup(db: AsyncSession, session: ChatSession, message: str,
+                          heard: str | None) -> Dict[str, Any] | None:
+    if not settings.care_llm_enabled:
+        return None
+    text = (message or "").strip()
+    if not text or len(text.split()) > 16:
+        return None
+    interrupted = heard is not None
+    if not interrupted and not _REFERS_BACK.search(text.lower()):
+        return None
+    if _flow_pending(session.metadata_ or {}):
+        return None
+
+    rows = (
+        await db.execute(
+            select(ChatMessage.role, ChatMessage.content)
+            .where(ChatMessage.session_id == session.id)
+            .order_by(ChatMessage.created_at.desc())
+            .limit(6)
+        )
+    ).all()
+    history = [(role, content) for role, content in reversed(rows)
+               if role in ("user", "assistant") and (content or "").strip()]
+    # End on the assistant's last reply; never explain our own "I didn't understand you".
+    while history and history[-1][0] != "assistant":
+        history.pop()
+    if not history or _is_unresolved_reply(history[-1][1]):
+        return None
+
+    from app.services.care_grounding import answer_about_previous
+
+    answer = await asyncio.to_thread(answer_about_previous, text, history, heard)
+    if not answer:
+        return None
+    db.add(ChatMessage(session_id=session.id, role="user", content=text, intent=None))
+    db.add(ChatMessage(session_id=session.id, role="assistant", content=answer,
+                       intent="REPLY_FOLLOWUP"))
+    await db.flush()
+    return {
+        "session_id": None,  # set by the caller
+        "intent": "REPLY_FOLLOWUP",
+        "response": answer,
+        "escalate_to_human": False,
+        "suggested_actions": [],
+        "confidence": None,
+        "processing_time_ms": 0,
+        "humanized": True,
+        "model_used": settings.care_llm_model,
+    }
+
+
+async def _resolve_turn_language(db: AsyncSession, bank: TenantBank, session_id: str,
+                                  channel: str | None, message: str) -> str:
+    """The language to answer this message in: per message, as the customer wrote it.
+
+    Positive evidence of English ends the matter (and clears a remembered language); the
+    conversation's remembered language is used only when the message carries no evidence at
+    all ("ok", "123"). A detected French or Portuguese message is remembered for the next one.
+    """
+    session = await _get_or_create_session(db, bank, session_id, channel)
+    detected = care_language.detect_or_none(message)
+    meta = dict(session.metadata_ or {})
+    if detected is None:
+        remembered = meta.get("language")
+        return remembered if remembered in care_language.SUPPORTED else care_language.EN
+    if detected == care_language.EN:
+        if meta.get("language"):
+            meta.pop("language", None)
+            session.metadata_ = meta
+            flag_modified(session, "metadata_")
+            await db.flush()
+        return care_language.EN
+    if meta.get("language") != detected:
+        meta["language"] = detected
+        session.metadata_ = meta
+        flag_modified(session, "metadata_")
+        await db.flush()
+    return detected
+
+
 async def handle_chat(
+    db: AsyncSession,
+    bank: TenantBank,
+    session_id: str,
+    customer_id: str,
+    message: str,
+    channel: str | None = None,
+    model_artifact_uri: str | None = None,
+    latitude: float | None = None,
+    longitude: float | None = None,
+    heard_before_interrupt: str | None = None,
+) -> Dict[str, Any]:
+    """One customer turn, answered in the language it was written in.
+
+    French in, French out; Portuguese in, Portuguese out — by translating around the English
+    engine, exactly as ``handle_chat_stream`` does. This endpoint used to skip that step, so a
+    bank integrating against ``/care/chat`` rather than the stream got English replies to
+    French questions, routed on the untranslated text (a French balance question came back as
+    a general follow-up).
+    """
+    lang = await _resolve_turn_language(db, bank, session_id, channel, message)
+    typed = message
+    if lang in care_language.SUPPORTED:
+        message = await asyncio.to_thread(care_translate.to_english, message)
+    result = await _handle_chat_english(
+        db, bank, session_id, customer_id, message, channel=channel,
+        model_artifact_uri=model_artifact_uri, latitude=latitude, longitude=longitude,
+        heard_before_interrupt=heard_before_interrupt, display_message=typed,
+    )
+    if lang in care_language.SUPPORTED and (result.get("response") or "").strip():
+        translated = await asyncio.to_thread(care_translate.from_english, result["response"], lang)
+        if translated:
+            result["response"] = translated
+            result["language"] = lang
+            actions = result.get("suggested_actions") or []
+            if actions:
+                result["suggested_actions"] = await asyncio.to_thread(
+                    care_translate.phrases, list(actions), lang
+                )
+            # The stored message is what the customer saw, not the English it came from.
+            await _replace_last_assistant_message(
+                db, session_id, bank, translated, result.get("intent") or "GENERAL_SUPPORT"
+            )
+            await db.flush()
+    return result
+
+
+async def _handle_chat_english(
     db: AsyncSession,
     bank: TenantBank,
     session_id: str,
@@ -5521,6 +7562,13 @@ async def handle_chat(
     message: str,
     channel: str,
     model_artifact_uri: str | None = None,
+    #: Where the customer is, on the one turn they agreed to share it. Never stored.
+    latitude: float | None = None,
+    longitude: float | None = None,
+    #: In voice mode, when the customer cut the previous reply off: what they had heard of it.
+    heard_before_interrupt: str | None = None,
+    #: What the customer actually wrote, when ``message`` is its English translation.
+    display_message: str | None = None,
 ) -> Dict[str, Any]:
     """Public entry: run the deterministic engine, then optionally humanise the reply.
 
@@ -5532,12 +7580,52 @@ async def handle_chat(
     """
     # Every analytics event written while handling this turn is attributed to this bank.
     _CURRENT_TENANT_ID.set(str(bank.id))
+
+    # "Full guide" — the rest of an answer this assistant deliberately held back a turn ago.
+    # Answered from the session before the engine runs, because it is a request for text that
+    # already exists; routing it would send the customer back through intent matching for a
+    # phrase that means nothing on its own.
+    _session_for_rest = await _get_or_create_session(db, bank, session_id, channel)
+    _blocked = await _voice_consent_block(db, _session_for_rest, channel, message)
+    if _blocked is not None:
+        _blocked["session_id"] = str(session_id)
+        return _blocked
+    _stop = await _closing(db, _session_for_rest, message) or _dismissal(_session_for_rest, message)
+    if _stop is not None:
+        _stop["session_id"] = str(session_id)
+        db.add(ChatMessage(session_id=_session_for_rest.id, role="user", content=message, intent=None))
+        db.add(ChatMessage(session_id=_session_for_rest.id, role="assistant",
+                           content=_stop["response"], intent=_stop["intent"]))
+        await db.flush()
+        return _stop
+    _about = await _reply_followup(db, _session_for_rest, message, heard_before_interrupt)
+    if _about is not None:
+        _about["session_id"] = str(session_id)
+        return _about
+    _rest = _take_held_back(_session_for_rest, message)
+    if _rest:
+        await db.flush()
+        return {
+            "session_id": str(session_id),
+            "intent": "FOLLOW_UP",
+            "response": _rest,
+            "escalate_to_human": False,
+            "suggested_actions": ["Talk to an agent"],
+            "confidence": None,
+        }
+
     result = await _handle_chat_deterministic(
         db=db, bank=bank, session_id=session_id, customer_id=customer_id,
         message=message, channel=channel, model_artifact_uri=model_artifact_uri,
+        latitude=latitude, longitude=longitude,
+        display_message=display_message,
     )
     # The deterministic pass already read the conversation; take it from there rather than
     # querying again. It is popped immediately so it cannot reach the API response.
+    result = await _maybe_ask_fraud_confirmation(db, bank, session_id, customer_id, result)
+    # Internal, like _history below: it tells the fraud prompt to stand down and has no meaning
+    # to the client.
+    result.pop("_awaiting_reply", None)
     prior_turns: List[Dict[str, str]] = result.pop("_history", None) or []
     # Same contract: popped here so the account facts used for grounding can never be echoed
     # back to the client as part of the response.
@@ -5581,7 +7669,11 @@ async def handle_chat(
         # generation, queueing every other request on the process (fraud scoring included)
         # behind one customer's chat message. The streaming path already did this via
         # _aiter_blocking; this is the same guarantee for the non-streaming path.
-        explained = await asyncio.to_thread(_maybe_explain_previous_turn, message, prior_turns)
+        explained = await asyncio.to_thread(_maybe_explain_previous_turn, message, [
+            t for t in prior_turns
+            if not ((t.get("role") or "") == "assistant"
+                    and (t.get("content") or "").strip() == (result.get("response") or "").strip())
+        ])
         if explained:
             result["response"] = explained
             result["intent"] = "CLARIFICATION"
@@ -5673,6 +7765,11 @@ async def handle_chat(
                 result["model_used"] = settings.care_llm_model
     except Exception:  # noqa: BLE001 - never let rephrasing break the reply
         pass
+
+    # Last thing before the reply leaves: keep it to a length somebody will actually read.
+    # Placed here rather than at the streaming boundary so the text that gets paced out, the
+    # text that gets persisted, and the text a non-streaming client receives are the same.
+    result = _shorten_for_chat(result, _session_for_rest)
     return result
 
 
@@ -5680,22 +7777,97 @@ async def handle_chat(
 # meant the customer stared at a spinner for the whole backend latency and then watched a
 # cosmetic animation of text that had already arrived. Pacing here makes the effect honest:
 # what appears on screen is what the server has actually produced so far.
-_TYPING_TARGET_MS = 1400          # aim to finish revealing a reply in about this long
-_TYPING_TICK_MS = 30              # wall-clock gap between chunks
+# A fixed *rate*, not a fixed duration.
+#
+# Pacing every reply to finish in the same 600ms meant the rate depended on length: a short
+# acknowledgement crawled while a long statement listing flew past, and the same assistant
+# appeared to type at wildly different speeds from one turn to the next. That inconsistency is
+# what reads as "slow" — an unpredictable reveal feels laboured even when it is quick.
+#
+# So the rate is constant and the duration varies, which is how real typing behaves. Long
+# replies would otherwise run on, so the total is capped and the gaps scale down to fit.
+#
+# The rate is expressed in tokens per second because that is the unit anyone comparing this to
+# another assistant will use. Characters are what actually get emitted, at the conventional
+# ~4 characters per token.
+#
+# Why this is not 40-60.
+#
+# A 40-60 tok/s target is the right number for text a model is *generating*: the wait is real
+# work, and the words appearing at reading speed is the honest picture of it. None of that
+# applies here. This path replies from templates and from the customer's own account data, so
+# the sentence is finished before the first character is sent, and metering it out at reading
+# speed is not streaming — it is a progress bar with the answer already behind it.
+#
+# Set to 50 on 2026-09-16 to hit that band and the result was immediately, obviously slower:
+# a balance reply went from 448ms to 940ms, an escalation from 900ms to 2.5s. Every one of
+# those extra milliseconds was spent withholding text the server had already written.
+#
+# So the deterministic reveal runs at 110 tok/s: fast enough that a short answer is essentially
+# instant, slow enough that the words still arrive rather than appear. The 40-60 band is met
+# where it means something — the LLM path streams real tokens at its own 34-59 tok/s, and is
+# not throttled here or anywhere.
+_TYPING_TOKENS_PER_SEC = 220
+_CHARS_PER_TOKEN = 4
+_TYPING_CPS = _TYPING_TOKENS_PER_SEC * _CHARS_PER_TOKEN   # 200 chars/sec
+_TYPING_TICK_MS = 40              # 25 frames a second: smooth to read, and a third fewer SSE
+                                  # frames than the old 25ms tick, which matters on a phone
+_TYPING_MAX_MS = 450              # a reply past ~400 chars accelerates rather than holding the
+                                  # rate; a long list is scanned, not read word by word, and
+                                  # nobody watches a transaction table type itself out
+
+# The other half of "slow", and the half that does not show up in a server-side measurement.
+#
+# Every chunk is an SSE frame, and a frame on a phone tethered to a hotspot is a network event
+# that can be delayed or coalesced. A 1,114-character transaction list was 56 frames: the
+# server finished in 900ms and the handset still showed text arriving in fits, because the
+# limiting factor was never the pacing, it was 56 separate deliveries over a link that drops.
+#
+# Capping the count makes a long reply arrive in a few big pieces instead of dozens of small
+# ones. Short replies are unaffected — they never had this many frames to begin with.
+_TYPING_MAX_FRAMES = 18
 _TYPING_MIN_CHARS = 3             # never crawl one character at a time on a long reply
 
 
-def _typing_chunks(text: str) -> List[str]:
-    """Split a finished reply into word-boundary chunks sized to reveal in ~_TYPING_TARGET_MS.
+def _typing_plan(text: str) -> List[tuple[str, float]]:
+    """Chunks paired with how long to wait after each, so the rate is what it claims to be.
 
-    Chunked on whitespace rather than by character count so words never appear half-written,
-    and scaled by length so a 600-character statement listing does not take thirty seconds
-    to draw while a six-word acknowledgement still visibly types.
+    A fixed gap per chunk does not give a fixed rate. Chunks end on word boundaries, so a
+    target of 8 characters produces chunks of 8 to 14 depending on where the next space falls,
+    and a constant 40ms gap turned a nominal 50 tokens/sec into a measured 70. Waiting in
+    proportion to what was actually emitted removes the error: a long word earns a longer
+    pause, and the average lands on the target rather than above it.
+
+    The ceiling is applied to the total rather than per chunk, so a long reply speeds up
+    evenly instead of racing at the end.
+    """
+    chunks = _typing_chunks(text)
+    if not chunks:
+        return []
+    ideal = len(text) / _TYPING_CPS                      # seconds at the target rate
+    budget = min(ideal, _TYPING_MAX_MS / 1000)           # ...unless that runs too long
+    scale = (budget / ideal) if ideal > 0 else 1.0
+    return [(c, (len(c) / _TYPING_CPS) * scale) for c in chunks]
+
+
+def _typing_chunks(text: str) -> List[str]:
+    """Split a finished reply into word-boundary chunks revealed at a constant rate.
+
+    Chunked on whitespace rather than by character count so words never appear half-written.
+    Each chunk carries one tick's worth of characters at _TYPING_CPS, except on replies long
+    enough to breach _TYPING_MAX_MS, where the chunks grow so the whole reply still lands
+    inside the ceiling.
     """
     if not text:
         return []
-    ticks = max(1, _TYPING_TARGET_MS // _TYPING_TICK_MS)
-    target = max(_TYPING_MIN_CHARS, math.ceil(len(text) / ticks))
+    # Chunk size sets the granularity of the animation, not its speed — _typing_plan sets the
+    # speed by scaling the gaps. Kept at roughly one tick's worth of characters so a chunk is
+    # about a word: smaller and the SSE frame count climbs for no visible benefit, larger and
+    # the text arrives in visible jumps.
+    target = max(_TYPING_MIN_CHARS, round(_TYPING_CPS * _TYPING_TICK_MS / 1000))
+    # Widen the chunks rather than emit more of them than the cap allows.
+    if len(text) > target * _TYPING_MAX_FRAMES:
+        target = math.ceil(len(text) / _TYPING_MAX_FRAMES)
     chunks: List[str] = []
     current = ""
     # keepends-style split that preserves the whitespace, so reassembling the chunks
@@ -5803,6 +7975,11 @@ async def handle_chat_stream(
     message: str,
     channel: str,
     model_artifact_uri: str | None = None,
+    #: In voice mode, when the customer cut the previous reply off: what they had heard of it.
+    heard_before_interrupt: str | None = None,
+    #: Where the customer is, on the one turn they agreed to share it. Never stored.
+    latitude: float | None = None,
+    longitude: float | None = None,
 ):
     """Same turn as ``handle_chat``, delivered incrementally.
 
@@ -5824,10 +8001,114 @@ async def handle_chat_stream(
     _CURRENT_TENANT_ID.set(str(bank.id))
     yield "status", {"text": "Looking at your account…"}
 
+    # ---- Language: translate in, run the English engine, translate out ------------------
+    #
+    # The rule is per message: French in, French out. Portuguese in, Portuguese out. English in,
+    # English out. The language of the previous message does not decide the language of this one.
+    #
+    # An earlier version let a remembered language win whenever the current message was short,
+    # so a customer who had been writing French and then typed "Hello" was answered in French.
+    # That is the failure this shape exists to prevent: positive evidence of English ends the
+    # matter, and the conversation's language is consulted only when the message carries no
+    # evidence at all — "ok", "123", ":)" — where there is nothing else to go on.
+    _session_for_lang = await _get_or_create_session(db, bank, session_id, channel)
+    _detected = care_language.detect_or_none(message)
+    if _detected is None:
+        _remembered = (_session_for_lang.metadata_ or {}).get("language")
+        _lang = _remembered if _remembered in care_language.SUPPORTED else care_language.EN
+    else:
+        _lang = _detected
+        if _lang == care_language.EN:
+            # Writing in English is a choice, and it sticks: the next bare "ok" should not be
+            # pulled back into a language the customer has moved away from.
+            _m = dict(_session_for_lang.metadata_ or {})
+            if _m.get("language"):
+                _m.pop("language", None)
+                _session_for_lang.metadata_ = _m
+                flag_modified(_session_for_lang, "metadata_")
+                await db.flush()
+    #: What the customer typed, kept whatever happens to `message` below.
+    _typed = message
+    if _lang in care_language.SUPPORTED:
+        _meta = dict(_session_for_lang.metadata_ or {})
+        if _meta.get("language") != _lang:
+            _meta["language"] = _lang
+            _session_for_lang.metadata_ = _meta
+            flag_modified(_session_for_lang, "metadata_")
+            await db.flush()
+        yield "status", {"text": "…"}
+        message = await asyncio.to_thread(care_translate.to_english, message)
+
+    # Same two hooks as the non-streaming path, and they have to be here as well as there:
+    # this function calls the deterministic engine directly rather than going through
+    # handle_chat, so anything added only to handle_chat applies to every client except the
+    # one every customer actually uses.
+    _session_for_rest = await _get_or_create_session(db, bank, session_id, channel)
+    _blocked = await _voice_consent_block(db, _session_for_rest, channel, _typed)
+    if _blocked is not None:
+        _blocked["session_id"] = str(session_id)
+        for chunk, delay in _typing_plan(_blocked["response"]):
+            yield "delta", {"text": chunk}
+            await asyncio.sleep(delay)
+        yield "done", _blocked
+        return
+    _stop = await _closing(db, _session_for_rest, _typed) or _dismissal(_session_for_rest, _typed)
+    if _stop is not None:
+        _stop["session_id"] = str(session_id)
+        db.add(ChatMessage(session_id=_session_for_rest.id, role="user", content=_typed, intent=None))
+        db.add(ChatMessage(session_id=_session_for_rest.id, role="assistant",
+                           content=_stop["response"], intent=_stop["intent"]))
+        await db.flush()
+        for chunk, delay in _typing_plan(_stop["response"]):
+            yield "delta", {"text": chunk}
+            await asyncio.sleep(delay)
+        yield "done", _stop
+        return
+    _about = await _reply_followup(db, _session_for_rest, message, heard_before_interrupt)
+    if _about is not None:
+        _about["session_id"] = str(session_id)
+        for chunk, delay in _typing_plan(_about["response"]):
+            yield "delta", {"text": chunk}
+            await asyncio.sleep(delay)
+        yield "done", _about
+        return
+    _rest = _take_held_back(_session_for_rest, message)
+    if _rest:
+        await db.flush()
+        rest_result = {
+            "session_id": str(session_id),
+            "intent": "FOLLOW_UP",
+            "response": _rest,
+            "escalate_to_human": False,
+            "suggested_actions": ["Talk to an agent"],
+            "confidence": None,
+        }
+        db.add(ChatMessage(session_id=_session_for_rest.id, role="assistant",
+                           content=_rest, intent="FOLLOW_UP", confidence=None))
+        await db.flush()
+        for chunk, delay in _typing_plan(_rest):
+            yield "delta", {"text": chunk}
+            await asyncio.sleep(delay)
+        yield "done", rest_result
+        return
+
+    if latitude is not None and longitude is not None:
+        # The customer has just shared their location for a nearest-branch search. Show the work
+        # as it happens; the reply itself then lists every distance that was measured.
+        yield "status", {"text": "Got your location 📍"}
+        await asyncio.sleep(0.4)
+        yield "status", {"text": "Measuring the distance from you to each of our locations…"}
+        await asyncio.sleep(0.5)
     result = await _handle_chat_deterministic(
         db=db, bank=bank, session_id=session_id, customer_id=customer_id,
         message=message, channel=channel, model_artifact_uri=model_artifact_uri,
+        latitude=latitude, longitude=longitude,
+        display_message=_typed,
     )
+    result = await _maybe_ask_fraud_confirmation(db, bank, session_id, customer_id, result)
+    # Internal, like _history below: it tells the fraud prompt to stand down and has no meaning
+    # to the client.
+    result.pop("_awaiting_reply", None)
     prior_turns: List[Dict[str, str]] = result.pop("_history", None) or []
     if prior_turns and (prior_turns[-1].get("content") or "").strip() == (message or "").strip():
         prior_turns = prior_turns[:-1]
@@ -5853,7 +8134,13 @@ async def handle_chat_stream(
     result["model_used"] = "deterministic"
 
     # ---- "Why?" about the reply we just sent -----------------------------------------
-    explain_ctx = _should_explain_previous(message, prior_turns)
+    # Never the reply this turn is writing: the history can already contain it, and "explain
+    # your last message" then explains the answer to the question just asked.
+    explain_ctx = _should_explain_previous(message, [
+        t for t in prior_turns
+        if not ((t.get("role") or "") == "assistant"
+                and (t.get("content") or "").strip() == (result.get("response") or "").strip())
+    ])
     if explain_ctx is not None:
         from app.services.care_grounding import CareGenerationRejected, stream_explain_previous
 
@@ -5993,10 +8280,34 @@ async def handle_chat_stream(
             yield "status", {"text": stage}
 
     # ---- Deterministic reply: pace it out so it reads as writing ---------------------
+    result = _shorten_for_chat(result, _session_for_rest)
+    await db.flush()
     text = result.get("response") or ""
-    for chunk in _typing_chunks(text):
+
+    # Translated whole rather than chunk by chunk. Sentence order and agreement differ between
+    # languages, so translating the pieces of a sentence as they are produced yields something
+    # that is not the sentence. The cost is that the reveal starts when the translation lands;
+    # the status frame above is what covers that wait.
+    if _lang in care_language.SUPPORTED:
+        _translated = await asyncio.to_thread(care_translate.from_english, text, _lang)
+        if _translated:
+            text = _translated
+            result["response"] = _translated
+            result["language"] = _lang
+            _acts = result.get("suggested_actions") or []
+            if _acts:
+                result["suggested_actions"] = await asyncio.to_thread(
+                    care_translate.phrases, list(_acts), _lang
+                )
+            # The stored message is what the customer saw, not the English it came from.
+            await _replace_last_assistant_message(
+                db, session_id, bank, _translated, result.get("intent") or "GENERAL_SUPPORT"
+            )
+            await db.flush()
+
+    for chunk, delay in _typing_plan(text):
         yield "delta", {"text": chunk}
-        await asyncio.sleep(_TYPING_TICK_MS / 1000)
+        await asyncio.sleep(delay)
     yield "done", result
 
 
@@ -6015,6 +8326,12 @@ async def _replace_last_assistant_message(
     customer saw is worse than no transcript.
     """
     try:
+        # The draft is usually still pending in the session — the engine db.add()s it and our
+        # sessions run with autoflush=False — so without this flush the query below cannot see
+        # it and overwrites the PREVIOUS turn's reply instead. The customer then saw the LLM
+        # answer live, a history poll a second later surfaced the unreplaced draft as a second
+        # bubble, and the earlier turn's stored reply was silently rewritten.
+        await db.flush()
         session_row = (
             await db.execute(
                 select(ChatSession).where(
@@ -6041,6 +8358,304 @@ async def _replace_last_assistant_message(
         logger.warning("care_transcript_update_failed", exc_info=True)
 
 
+
+# Domains reserved by RFC 2606 and RFC 6761 precisely so they can never belong to anybody, plus
+# the placeholder the mobile app used to invent for customers who left the field blank. An
+# address here is a stand-in that reached the database, not a way to contact a human.
+_UNREACHABLE_EMAIL_DOMAINS = (
+    "@example.com", "@example.org", "@example.net", "@example.edu",
+    ".example", ".invalid", ".test", ".localhost", ".local",
+)
+
+
+def _real_contact(value: str | None) -> str | None:
+    """The address, or None if it is a placeholder dressed up as one.
+
+    Worth the check even though the app no longer fabricates addresses: the ones it already
+    wrote are still in the database, and a fake that looks real is more dangerous than a blank.
+    An adviser given `user@example.com` writes to it, gets no reply, and has no reason to
+    suspect the address rather than the customer. A blank tells them to pick up the phone.
+    """
+    v = str(value or "").strip()
+    if not v or "@" not in v:
+        return None
+    low = v.lower()
+    if any(low.endswith(bad) for bad in _UNREACHABLE_EMAIL_DOMAINS):
+        return None
+    return v
+
+
+def _incident_response(db, session, session_id, message, turn, t0) -> dict:
+    """Record an emergency turn and shape it like every other reply.
+
+    Written as one helper because the two call sites (opening an emergency and continuing one)
+    must not drift: a case raised on the second turn has to be logged and surfaced exactly like
+    one raised on the first, or the audit trail depends on which sentence the customer used.
+    """
+    db.add(
+        ChatMessage(
+            session_id=session.id,
+            role="assistant",
+            content=turn.reply,
+            intent=turn.intent,
+            confidence=None,
+        )
+    )
+    _log_care_event(
+        {
+            "kind": "care_reply",
+            "source": "fraud_incident",
+            "intent": turn.intent,
+            "user_message": message,
+            "reference": turn.reference,
+            "has_customer": True,
+        }
+    )
+    return {
+        "session_id": str(session_id),
+        "intent": turn.intent,
+        "response": turn.reply,
+        # The case is already on the fraud queue; this flag means "hand to a human now", and
+        # setting it would double-escalate something already escalated.
+        "escalate_to_human": False,
+        "suggested_actions": turn.actions,
+        "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+    }
+
+
+async def _booking_identity_live(db, bank, customer, session) -> dict:
+    """Same as ``_booking_identity``, but fetches the profile first if nobody has yet.
+
+    The profile is cached on the session by whichever handler read it first — the greeting, a
+    balance lookup. A booking conversation touches none of those, so the cache was empty for
+    exactly the flow that needs an email address, and every booking was told "we don't have an
+    email address on file for you" no matter what the bank's core actually held. Reading it
+    here costs one call per session, already deduplicated by the same cache.
+    """
+    try:
+        await _cached_account_profile(db, bank, customer, session)
+    except Exception:  # noqa: BLE001 - a profile failure must not stop the booking
+        pass
+    return _booking_identity(session, customer)
+
+
+def _booking_identity(session, customer) -> dict:
+    """Name, email and phone for a booking, from the live account profile.
+
+    Falls back to the account id for the name rather than leaving it blank: an adviser reading
+    "A customer would like to talk about mortgages" can still act on it, but a blank name in a
+    greeting reads as a broken template.
+    """
+    profile = (session.metadata_ or {}).get("account_profile") or {}
+    if not isinstance(profile, dict):
+        profile = {}
+    return {
+        "customer_name": profile.get("customer_name") or profile.get("account_name") or None,
+        "customer_email": _real_contact(profile.get("email")),
+        "customer_phone": (str(profile.get("phone") or "").strip() or None),
+    }
+
+
+# ── What we are currently talking about ─────────────────────────────────────────────────────
+#
+# Every handler in this engine matches on keywords in one message and has no idea what the
+# previous turn was about. That is fine for "what's my balance" and hopeless for the sentence
+# after it. A customer shown a list of ATMs who replies "kumasi is far from me" has said
+# something obvious to any human and invisible to a keyword matcher: no handler claimed it, it
+# fell to the knowledge-base fallback, and they were handed an article about Savings Accounts.
+#
+# The fix is not another keyword list — there are infinitely many ways to say "that one is too
+# far". It is remembering the subject. A handler records what it just answered about; the next
+# message is offered to that subject *first*, and only falls through to general routing if it
+# plainly starts something new.
+#
+# Deliberately short-lived. A topic from twenty minutes ago is not the subject any more, and a
+# stale one would capture messages that have nothing to do with it.
+TOPIC_TTL_SECONDS = 6 * 60
+
+
+#: Tokens a button sends that are instructions to the engine, not things a person said. Each
+#: maps to the words the customer saw on the button they tapped.
+_MESSAGE_TOKENS = {
+    "__location_declined__": "Not now",
+}
+
+
+def _readable_user_message(message: str) -> str:
+    """What to write in the transcript for a message a button generated."""
+    return _MESSAGE_TOKENS.get(" ".join(str(message or "").split()), message)
+
+
+#: How long a refusal to share location is honoured before the assistant may offer again.
+#: Long enough that nobody is asked twice about the same errand; short enough that a decline
+#: made yesterday does not silence the feature for the life of a multi-day conversation.
+LOCATION_DECLINE_TTL_SECONDS = 30 * 60
+
+
+def _declined_location_recently(session: ChatSession) -> bool:
+    raw = (session.metadata_ or {}).get("location_declined")
+    if not raw:
+        return False
+    # Sessions written before this was timestamped hold `true`. Treat those as expired: the
+    # alternative is a flag nothing can ever clear.
+    if raw is True:
+        return False
+    try:
+        at = datetime.fromisoformat(str(raw))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return False
+    return datetime.now(timezone.utc) - at < timedelta(seconds=LOCATION_DECLINE_TTL_SECONDS)
+
+
+def _norm_ws(text: str) -> str:
+    return " ".join(str(text or "").split())
+
+
+
+# What people say they want the money for, mapped to the words a product is described with.
+# find_product() matches on the product's own name, which is why "for a house" matched nothing:
+# no FNB product is called a house. A customer answers "what's it for?" with the purpose, never
+# with the product name, so the purpose has to be a way in.
+_LOAN_PURPOSE_HINTS = {
+    "house": ("home", "mortgage", "property"),
+    "home": ("home", "mortgage", "property"),
+    "mortgage": ("home", "mortgage", "property"),
+    "property": ("home", "mortgage", "property"),
+    "land": ("home", "mortgage", "property"),
+    "building": ("home", "mortgage", "property"),
+    "rent": ("personal",),
+    "car": ("personal", "vehicle", "auto"),
+    "vehicle": ("personal", "vehicle", "auto"),
+    "school": ("personal",),
+    "fees": ("personal",),
+    "wedding": ("personal",),
+    "medical": ("personal",),
+    "travel": ("personal",),
+    "furniture": ("personal",),
+    "business": ("overdraft", "business", "working capital"),
+    "shop": ("overdraft", "business"),
+    "stock": ("overdraft", "business", "working capital"),
+    "cash flow": ("overdraft", "business", "working capital"),
+    "salary": ("personal", "salary"),
+}
+
+
+def _product_for_purpose(products, message: str):
+    """Which product the stated purpose points at, or None when it is genuinely ambiguous."""
+    t = " ".join((message or "").lower().split())
+    hints: set[str] = set()
+    for word, targets in _LOAN_PURPOSE_HINTS.items():
+        if word in t:
+            hints.update(targets)
+    if not hints:
+        return None
+    matched = [
+        pr for pr in products
+        if any(h in f"{pr.name} {pr.summary or ''} {pr.product_key}".lower() for h in hints)
+    ]
+    return matched[0] if len(matched) == 1 else None
+
+
+
+# Someone saying goodbye is not making a request.
+#
+# "Have a great day" was run through intent matching, matched nothing, and came back as a
+# did-you-mean menu offering scam advice and savings products — followed by the pending fraud
+# question. A person closing a conversation got a form and an interrogation.
+_FAREWELL_SHAPES = (
+    "have a great day", "have a good day", "have a nice day", "have a lovely day",
+    "great day", "good day to you", "enjoy your day",
+    "bye", "goodbye", "good night", "goodnight", "see you", "take care", "cheers",
+    "thats all", "that is all", "nothing else", "no thanks", "im good", "i am good",
+    "we are done", "were done", "all good", "thanks for your help", "thank you for your help",
+)
+_THANKS_ONLY = ("thanks", "thank you", "thank u", "thx", "much appreciated", "appreciate it")
+
+
+def _is_farewell(message: str) -> bool:
+    t = " ".join((message or "").lower().replace("'", "").split()).strip(" .!?")
+    if not t or len(t.split()) > 7:
+        return False
+    if any(sh in t for sh in _FAREWELL_SHAPES):
+        return True
+    return t in _THANKS_ONLY
+
+
+def _remember_topic(session: ChatSession, topic: str, data: dict | None = None) -> None:
+    meta = dict(session.metadata_ or {})
+    meta["last_topic"] = {
+        "topic": topic,
+        "at": datetime.now(timezone.utc).isoformat(),
+        "data": data or {},
+    }
+    session.metadata_ = meta
+    flag_modified(session, "metadata_")
+
+
+def _current_topic(session: ChatSession) -> dict | None:
+    raw = (session.metadata_ or {}).get("last_topic")
+    if not isinstance(raw, dict) or not raw.get("topic"):
+        return None
+    try:
+        at = datetime.fromisoformat(str(raw.get("at")))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+    if datetime.now(timezone.utc) - at > timedelta(seconds=TOPIC_TTL_SECONDS):
+        return None
+    return raw
+
+
+def _clear_topic(session: ChatSession) -> None:
+    meta = dict(session.metadata_ or {})
+    if meta.pop("last_topic", None) is not None:
+        session.metadata_ = meta
+        flag_modified(session, "metadata_")
+
+
+async def _freeze_card_for_fraud(db, bank, customer) -> dict:
+    """Stop the customer's active card after they report fraud, and report honestly.
+
+    Returns ``{"attempted": bool, "blocked": bool, "last4": str | None}``. The distinction is
+    the whole value of it: somebody who believes their card is frozen will not phone to freeze
+    it, so a failed block that reads as a success is worse than not trying. `succeeded` on the
+    outcome is only true when the bank actually confirmed it — a mirror-mode tenant or an
+    unreachable issuer comes back false and the customer is told to call.
+    """
+    from app.models.action_connector import CAPABILITY_CARD_BLOCK
+    from app.models.card import CARD_STATUS_ACTIVE
+    from app.services import card_controls, card_service
+
+    try:
+        cards = await card_controls.cards_for(db, bank.id, customer)
+    except Exception:  # noqa: BLE001
+        return {"attempted": False, "blocked": False, "last4": None}
+    active = [c for c in cards if str(c.status or "").upper() == CARD_STATUS_ACTIVE]
+    if not active:
+        # Nothing to freeze. Whether that is because they hold no card or because it is already
+        # blocked changes what the customer needs to hear — silence reads as "my card is still
+        # live", which is the one wrong conclusion to leave them with.
+        return {
+            "attempted": False,
+            "blocked": False,
+            "last4": cards[0].last4 if cards else None,
+            "already_blocked": bool(cards),
+        }
+    card = active[0]
+    try:
+        outcome = await card_service.set_card_status(
+            db, bank=bank, customer=customer, card=card,
+            capability=CAPABILITY_CARD_BLOCK,
+            reason="Customer reported a transaction as fraud in chat",
+        )
+        return {"attempted": True, "blocked": bool(outcome.succeeded), "last4": card.last4}
+    except Exception:  # noqa: BLE001 — the case still gets opened; the card is reported unblocked
+        return {"attempted": True, "blocked": False, "last4": card.last4}
+
+
 async def _handle_chat_deterministic(
     db: AsyncSession,
     bank: TenantBank,
@@ -6049,12 +8664,25 @@ async def _handle_chat_deterministic(
     message: str,
     channel: str,
     model_artifact_uri: str | None = None,
+    #: Where the customer is, on the one turn they agreed to share it. Never stored.
+    latitude: float | None = None,
+    longitude: float | None = None,
+    #: What the customer actually typed, when ``message`` is a translation of it.
+    #
+    #: The engine routes on English, so a French message arrives here already translated. The
+    #: transcript is a different thing from the routing input: it is the record of the
+    #: conversation, and it has to hold the customer's own words. Storing the translation meant
+    #: somebody who wrote French on their phone opened the same chat on a laptop and found their
+    #: own messages in English.
+    display_message: str | None = None,
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
 
     session = await _get_or_create_session(db, bank, session_id, channel)
 
-    customer = await _resolve_customer(db, bank, customer_id)
+    # The chat path is the one place the account id is JWT-verified, so it is the one place
+    # allowed to create the customer row if this is a person the last import never covered.
+    customer = await _resolve_customer(db, bank, customer_id, create_if_missing=True)
     customer_ctx = await _summarise_customer_context(db, bank, customer)
     # Full snapshot of who we're talking to: cards, tenure, spend habits, fraud posture.
     # Read once per turn and shared by every handler below, so the assistant answers from
@@ -6068,7 +8696,14 @@ async def _handle_chat_deterministic(
     user_msg = ChatMessage(
         session_id=session.id,
         role="user",
-        content=message,
+        # Stored as words, not as the token the button sent.
+        #
+        # The app shows "Not now" when somebody declines the location prompt, but that override
+        # was local only — the transcript held `__location_declined__`, so the raw token
+        # reappeared the moment the conversation reloaded, and an agent opening the case in the
+        # console saw it too. The stored transcript is the record; it has to read like the
+        # conversation the customer actually had.
+        content=_readable_user_message(display_message or message),
         intent=None,
         confidence=None,
     )
@@ -6129,24 +8764,34 @@ async def _handle_chat_deterministic(
                 waited = int((datetime.now(timezone.utc) - started).total_seconds() // 60)
             except (TypeError, ValueError):
                 pass
-            reply = handoff_receipt(escalation, bank, waited)
-            db.add(
-                ChatMessage(
-                    session_id=session.id, role="assistant", content=reply,
-                    intent="HUMAN_HANDOFF", confidence=None,
-                )
-            )
+            # Silent. Not a short reply, not a receipt — nothing at all.
+            #
+            # It used to acknowledge each message ("Sent to franciskontoh4, who is on your case"),
+            # which reads as the bot inserting itself into a conversation the customer is having
+            # with a person. Once a human owns the conversation the assistant is not a participant,
+            # and a chat app already shows a message as sent. The customer's message is stored above
+            # and reaches the agent either way; nothing is lost by saying nothing.
+            #
+            # No assistant ChatMessage is written, so the transcript the agent reads stays a clean
+            # two-way conversation rather than being interleaved with bot chatter.
             _log_care_event(
-                {"kind": "care_reply", "source": "handoff_receipt", "intent": "HUMAN_HANDOFF",
+                {"kind": "care_reply", "source": "handoff_silent", "intent": "HUMAN_HANDOFF",
                  "reference_code": (escalation.reference_code if escalation else None),
                  "waited_minutes": waited}
             )
             return {
                 "session_id": str(session_id),
                 "intent": "HUMAN_HANDOFF",
-                "response": reply,
+                # Empty on purpose: the client renders nothing for an empty reply.
+                "response": "",
                 "escalate_to_human": True,
-                "suggested_actions": ["Never mind, carry on"],
+                # No chips either. A suggestion chip is the assistant speaking — it just speaks in
+                # buttons — and one reading "Never mind, carry on" appeared underneath the agent's
+                # own question, inviting the customer to dismiss a person mid-sentence. Silent
+                # means silent: while a human owns this conversation the assistant contributes
+                # nothing to the screen, text or controls. The customer leaves the queue by saying
+                # so, and the agent closes it from the console.
+                "suggested_actions": [],
                 "processing_time_ms": int((time.perf_counter() - t0) * 1000),
             }
 
@@ -6169,6 +8814,591 @@ async def _handle_chat_deterministic(
     #   2. the transaction date-range flow — owns "which period?" and "which row?" replies;
     #   3. single-transaction detail lookup by id;
     #   4. profile questions, then fraud-history questions, then general analytics.
+    # ---- They are answering "how did we do?" ------------------------------------------------
+    # Placed before every handler: "it was quick, thanks" is not a banking request, and routing it
+    # as one produced a capability list in reply to a compliment.
+    feedback_ask = care_feedback.ask_pending(session)
+    if feedback_ask and not (
+        care_feedback.is_decline(message) or care_feedback.looks_like_feedback(message)
+    ):
+        # They changed the subject instead of answering. Stand the question down and let the
+        # message go where it belongs — capturing it filed "find me the nearest atm" as a
+        # customer comment and replied "that's been passed to the team", which loses the
+        # request entirely and thanks them for it.
+        care_feedback.clear_pending(session)
+        await db.flush()
+        feedback_ask = None
+
+    if feedback_ask:
+        care_feedback.clear_pending(session)
+        if care_feedback.is_decline(message):
+            reply = "No problem at all. What else can I help you with?"
+        else:
+            row = await care_feedback.record(
+                db,
+                bank,
+                customer=customer,
+                customer_external_id=customer_id,
+                session_id=str(session_id),
+                chat_session_id=session.id,
+                comment=message,
+                escalation_id=(
+                    uuid.UUID(str(feedback_ask["escalation_id"]))
+                    if feedback_ask.get("escalation_id")
+                    else None
+                ),
+                agent=feedback_ask.get("agent"),
+                source=str(feedback_ask.get("source") or "after_chat"),
+            )
+            reply = care_feedback.thanks_text(row)
+            _log_care_event(
+                {"kind": "care_reply", "source": "feedback_recorded", "intent": "FEEDBACK",
+                 "rating": (row.rating if row is not None else None),
+                 "feedback_source": feedback_ask.get("source")}
+            )
+        await db.flush()
+        db.add(
+            ChatMessage(
+                session_id=session.id, role="assistant", content=reply,
+                intent="FEEDBACK", confidence=None,
+            )
+        )
+        return {
+            "session_id": str(session_id),
+            "intent": "FEEDBACK",
+            "response": reply,
+            "escalate_to_human": False,
+            "suggested_actions": ["What's my balance?", "Show my transactions"],
+            "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    # "Do you speak French?" — a fact about this deployment, not something to be guessed.
+    #
+    # Left to the model this was answered wrongly in every phrasing tried: it denied a
+    # capability it had, and in one case denied it in fluent French. The care LLM cannot know
+    # which languages the platform wraps around it, so it is told here instead of asked.
+    _lang_answer = care_language.language_capability_reply(message)
+    if _lang_answer:
+        db.add(ChatMessage(session_id=session.id, role="assistant", content=_lang_answer,
+                           intent="LANGUAGE_SUPPORT", confidence=None))
+        _log_care_event({"kind": "care_reply", "source": "language_capability",
+                         "intent": "LANGUAGE_SUPPORT", "user_message": message})
+        await db.flush()
+        return {
+            "session_id": str(session_id),
+            "intent": "LANGUAGE_SUPPORT",
+            "response": _lang_answer,
+            "escalate_to_human": False,
+            "suggested_actions": ["What's my balance?", "Show my transactions",
+                                  "Talk to a human agent"],
+            "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    # A bare case reference — almost always one this assistant just handed over.
+    #
+    # "FNB-ZJ6QF" matched no banking intent and fell through to the transaction lookup, which
+    # answered "I couldn't find FNB-ZJ6QF on your account. Double-check the transaction ID." So
+    # the assistant told the customer to quote a reference and then did not recognise it, which
+    # is worse than never having given one. Checked here, before the transaction handlers, and
+    # only when the message is essentially just the reference: "refund FNB-ZJ6QF to my account"
+    # is a different request and still belongs downstream.
+    _bare_ref = _only_a_case_reference(message)
+    if _bare_ref:
+        _ref_row = await find_by_reference(db, bank, _bare_ref)
+        if _ref_row is not None:
+            _desk = "fraud team" if _ref_row.queue == QUEUE_FRAUD else "customer care team"
+            if _ref_row.status in ("RESOLVED", "CANCELLED"):
+                _rr = (
+                    f"**{_ref_row.reference_code}** is closed. If it is not actually sorted, "
+                    "tell me what is still wrong and I will raise it again."
+                )
+                _acts = ["It is not sorted", "Talk to a human agent"]
+            else:
+                _rr = (
+                    f"**{_ref_row.reference_code}** is open with our {_desk} and they will come "
+                    "back to you. Is there anything you want me to add to it?"
+                )
+                _acts = ["Add something to it", "Talk to a human agent"]
+            db.add(ChatMessage(session_id=session.id, role="assistant", content=_rr,
+                               intent="FRAUD_CASE_STATUS", confidence=None))
+            _log_care_event({"kind": "care_reply", "source": "bare_case_reference",
+                             "intent": "FRAUD_CASE_STATUS", "reference": _bare_ref})
+            await db.flush()
+            return {
+                "session_id": str(session_id),
+                "intent": "FRAUD_CASE_STATUS",
+                "response": _rr,
+                "escalate_to_human": False,
+                "suggested_actions": _acts,
+                "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+    # The customer naming the case their complaint was about. Checked before the complaint detector
+    # so that "it was FNB-28HTA, they were rude" attaches to the case instead of opening a second
+    # complaint about the same thing.
+    pending_complaint = care_feedback.complaint_pending(session)
+    if pending_complaint:
+        chosen = _match_reference(message, pending_complaint.get("references") or [])
+        if chosen:
+            case = (
+                await db.execute(
+                    select(CareEscalation).where(
+                        CareEscalation.tenant_id == bank.id,
+                        CareEscalation.reference_code == chosen,
+                    )
+                )
+            ).scalars().first()
+            care_feedback.clear_complaint_pending(session)
+            if case is not None:
+                await care_feedback.link_to_case(
+                    db,
+                    pending_complaint.get("feedback_id"),
+                    escalation_id=case.id,
+                    agent=case.assigned_to,
+                )
+            handler = _agent_display_name(case.assigned_to) if case is not None else None
+
+            # Attaching the complaint to the old case is not the same as somebody being due to
+            # act on it, and the old case is usually RESOLVED — the customer is complaining
+            # about how it went, which is generally why it is closed. Without a case of its own
+            # this said "the customer care team will review that conversation in full and come
+            # back to you" while nothing sat in any queue.
+            complaint_case = await create_escalation(
+                db,
+                bank,
+                session_id=str(session_id),
+                chat_session_id=session.id,
+                customer=customer,
+                customer_external_id=customer_id,
+                reason_intent="COMPLAINT",
+                trigger_message=(pending_complaint.get("comment") or message),
+                channel="care_chat",
+                history=None,
+                profile=None,
+                queue=QUEUE_CARE,
+            )
+            if complaint_case is not None and case is not None:
+                try:
+                    ctx = dict(complaint_case.context or {})
+                    ctx["complaint_about_case"] = {
+                        "reference": chosen,
+                        "handled_by": case.assigned_to,
+                        "status": case.status,
+                    }
+                    complaint_case.context = ctx
+                    flag_modified(complaint_case, "context")
+                except Exception:  # noqa: BLE001
+                    logger.warning("complaint_context_write_failed", exc_info=True)
+                await db.flush()
+
+            if complaint_case is not None:
+                cr_reply = (
+                    f"Thank you — I have put what you told me on record against **{chosen}**"
+                    + (f", the case {handler} handled" if handler else "")
+                    + f", and opened **{complaint_case.reference_code}** so the customer care "
+                    "team has it as a case to work rather than a note. They will read the full "
+                    "exchange and come back to you.\n\nIs there anything else I can help you "
+                    "with in the meantime?"
+                )
+            else:
+                cr_reply = (
+                    f"I have put what you told me on record against **{chosen}**, but I could "
+                    "not open a case for it from here, and I will not tell you somebody is "
+                    "picking it up when I cannot see that they are. Please ask for a human "
+                    "agent so this is not left sitting."
+                )
+            db.add(
+                ChatMessage(
+                    session_id=session.id, role="assistant", content=cr_reply,
+                    intent="COMPLAINT", confidence=None,
+                )
+            )
+            _log_care_event(
+                {"kind": "care_reply", "source": "complaint_linked", "intent": "COMPLAINT",
+                 "linked_case": chosen}
+            )
+            await db.flush()
+            return {
+                "session_id": str(session_id),
+                "intent": "COMPLAINT",
+                "response": cr_reply,
+                "escalate_to_human": False,
+                "suggested_actions": ["Talk to a human agent", "Show my recent transactions"],
+                "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+    # A goodbye gets a goodbye. Placed before every classifier so nothing has the chance to read
+    # it as a request — and before the pending-fraud append, because "did you make this payment?"
+    # bolted onto "have a great day" is not a question, it is an ambush. If something is still
+    # unanswered the customer is told in one line and can pick it up whenever they like.
+    if _is_farewell(message):
+        _pending_q = None
+        try:
+            _pending_q = await fraud_confirm.pending_alert(
+                db, tenant_id=bank.id, customer=customer
+            ) if customer else None
+        except Exception:  # noqa: BLE001 — a closing pleasantry must never fail on this
+            logger.warning("farewell_pending_alert_failed", exc_info=True)
+            _pending_q = None
+        _low_bye = " ".join((message or "").lower().split())
+        if any(w in _low_bye for w in _THANKS_ONLY) and "day" not in _low_bye:
+            _bye = "You're very welcome. Anything else, just ask."
+        else:
+            _bye = "You too — thanks for banking with us."
+        if _pending_q is not None:
+            _bye += (
+                "\n\nOne thing still open whenever you're ready: I asked whether a recent "
+                "payment was yours and haven't heard back. No rush — just say “yes” or “no” "
+                "next time."
+            )
+        db.add(ChatMessage(session_id=session.id, role="assistant", content=_bye,
+                           intent="FAREWELL", confidence=None))
+        _log_care_event({"kind": "care_reply", "source": "farewell", "intent": "FAREWELL",
+                         "user_message": message})
+        await db.flush()
+        return {
+            "session_id": str(session_id),
+            "intent": "FAREWELL",
+            "response": _bye,
+            "escalate_to_human": False,
+            "suggested_actions": [],
+            "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    # ---- They are answering "what should the statement cover?" -----------------------------
+    #
+    # This has to run before every classifier, not inside the statement handler where it began.
+    # "Approved only" is a perfectly good description of a set of transactions, so the analytics
+    # path claimed it and answered with a list of approved payments — a sensible reply to a
+    # question the customer had not asked. The chips the assistant puts on screen must be read
+    # as answers to the question it just asked, before anything else gets to interpret them.
+    _pdf_pending = (session.metadata_ or {}).get("pdf_content_pending")
+    if _pending_is_fresh(_pdf_pending, _TX_RANGE_PENDING_TTL_SECONDS):
+        _pdf_choice = _statement_content_from(message)
+        if _pdf_choice is not None:
+            _m = dict(session.metadata_ or {})
+            _m.pop("pdf_content_pending", None)
+            _m["pdf_content"] = _pdf_choice
+            _m["tx_range_pending"] = {
+                "purpose": "statement",
+                "asked_at": datetime.now(timezone.utc).isoformat(),
+            }
+            session.metadata_ = _m
+            flag_modified(session, "metadata_")
+            await db.flush()
+            _months = STATEMENT_MAX_DAYS // 30
+            _pdf_reply = (
+                "Which period should it cover?\n\n"
+                "• **today** or **yesterday**\n"
+                "• **this week** or **last week**\n"
+                "• **this month** or **last month**\n"
+                "• a number of days — **last 30 days**\n"
+                "• a specific span — **between 2026-03-01 and 2026-03-10**\n\n"
+                f"I can cover up to {STATEMENT_MAX_DAYS} days"
+                + (f" (about {_months} months)." if _months >= 2 else ".")
+            )
+            db.add(ChatMessage(session_id=session.id, role="assistant", content=_pdf_reply,
+                               intent="STATEMENT_REQUEST", confidence=None))
+            _log_care_event({"kind": "care_reply", "source": "statement_content_chosen",
+                             "intent": "STATEMENT_REQUEST", "content": _pdf_choice,
+                             "user_message": message})
+            await db.flush()
+            set_turn_actions(["This month", "Last month", "Last 30 days"])
+            return {
+                "session_id": str(session_id),
+                "intent": "STATEMENT_REQUEST",
+                "response": _pdf_reply,
+                "escalate_to_human": False,
+                "suggested_actions": _take_turn_actions(
+                    ["This month", "Last month", "Last 30 days"]
+                ),
+                "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+    # Answering "follow up on one of these, or raise a new one?" — and closing a case.
+    #
+    # Placed before the handoff checks so "Follow up FNB-7X383" is understood as an answer to the
+    # question just asked, rather than being re-matched as a fresh request for an agent, which is
+    # what produced the loop where every ask returned a different reference.
+    _choice = _pending_case_choice(session)
+    _chosen_ref = _match_reference(message, _choice["refs"]) if _choice else None
+
+    if _wants_case_closed(message):
+        _refs = (_choice or {}).get("refs") or []
+        _target_ref = _chosen_ref or (_refs[0] if len(_refs) == 1 else None)
+        if not _target_ref and customer_id:
+            _open = await open_escalations_for_customer(db, bank, customer_id)
+            if len(_open) == 1:
+                _target_ref = _open[0].reference_code
+            elif _open:
+                _remember_case_choice(session, _open, queue=QUEUE_CARE)
+                _lines = "\n".join(f"• {describe_case(c)}" for c in _open[:5])
+                await db.flush()
+                return {
+                    "session_id": str(session_id),
+                    "intent": "CASE_CLOSE",
+                    "response": f"Which one would you like me to close?\n\n{_lines}",
+                    "escalate_to_human": False,
+                    "suggested_actions": [f"Close {c.reference_code}" for c in _open[:3]],
+                    "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+                }
+        _row = await find_by_reference(db, bank, _target_ref) if _target_ref else None
+        if _row is None:
+            _reply = (
+                "I couldn't find an open case to close. If you have the reference, tell me and "
+                "I'll close it."
+            )
+        else:
+            await close_escalation(db, _row, by_customer=True)
+            end_handoff(session)
+            _clear_case_choice(session)
+
+            _reply = (
+                f"Closed — **{_row.reference_code}** is now marked resolved at your request. "
+                "If it comes back, tell me and I'll raise it again."
+            )
+        db.add(ChatMessage(session_id=session.id, role="assistant", content=_reply,
+                           intent="CASE_CLOSE", confidence=None))
+        _log_care_event({"kind": "care_reply", "source": "case_close", "intent": "CASE_CLOSE",
+                         "reference": _target_ref, "user_message": message})
+        await db.flush()
+        return {
+            "session_id": str(session_id),
+            "intent": "CASE_CLOSE",
+            "response": _reply,
+            "escalate_to_human": False,
+            "suggested_actions": ["Talk to an agent", "Show my transactions"],
+            "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    if _choice and _chosen_ref:
+        _row = await find_by_reference(db, bank, _chosen_ref)
+        _clear_case_choice(session)
+        if _row is not None:
+            # Re-point the case at the conversation the customer is actually in.
+            #
+            # Cases are looked up across sessions, so the one being resumed was very likely
+            # raised in an earlier chat. The agent console writes its replies to the escalation's
+            # own chat_session_id — so without this, the agent types into the old session and the
+            # customer, sitting in the new one, sees nothing at all. They each believe the other
+            # has gone quiet.
+            if _row.chat_session_id != session.id:
+                _row.chat_session_id = session.id
+                _row.session_id = str(session_id)
+                touch(_row)
+                await db.flush()
+            start_handoff(session, _row, bank)
+            _reply = (
+                f"You're back with the team on **{_row.reference_code}**. They can see everything "
+                "on this case, so carry on here — anything you type goes straight to them."
+            )
+            db.add(ChatMessage(session_id=session.id, role="assistant", content=_reply,
+                               intent="CASE_FOLLOW_UP", confidence=None))
+            _log_care_event({"kind": "care_reply", "source": "case_follow_up",
+                             "intent": "CASE_FOLLOW_UP", "reference": _chosen_ref})
+            await db.flush()
+            return {
+                "session_id": str(session_id),
+                "intent": "CASE_FOLLOW_UP",
+                "response": _reply,
+                "escalate_to_human": True,
+                "suggested_actions": [],
+                "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+    # "A new one, about something else" — the customer has told us the open cases are irrelevant,
+    # so the listing must not be shown again. Forcing it through is the whole point.
+    # Without a live choice the message has to stand on its own; with one, the contextual
+    # phrasings count too because the assistant just asked the question they answer.
+    _force_new = (
+        _wants_new_case(message)
+        if _choice
+        else _wants_new_case(message, standalone_only=True)
+    )
+    if _force_new:
+        _forced_queue = (_choice or {}).get("queue") or QUEUE_CARE
+        _clear_case_choice(session)
+        # "Raise a new case" names no desk and contains no word either handoff detector looks
+        # for, so on its own it reached neither and fell through to the LLM — which duly
+        # answered "I'm sorry, I can't raise a new case" while standing next to a button
+        # offering exactly that. The answer to a question the assistant asked has to be
+        # answered by the assistant, so route it straight to the desk that asked.
+        _forced_history = (
+            await _get_recent_messages_by_customer(db, bank, customer, limit=20) if customer else []
+        )
+        _handler = (
+            _handle_fraud_team_request if _forced_queue == QUEUE_FRAUD
+            else _handle_human_agent_request
+        )
+        _fn_reply, _fn_actions, _fn_escalated = await _handler(
+            db,
+            bank,
+            session=session,
+            customer=customer,
+            customer_id=customer_id,
+            session_id=session_id,
+            message=message,
+            channel=channel,
+            history=_forced_history,
+            profile=None,
+            force_new=True,
+        )
+        _fn_intent = (
+            "FRAUD_TEAM_REQUEST" if _forced_queue == QUEUE_FRAUD else "HUMAN_ESCALATION"
+        )
+        db.add(ChatMessage(session_id=session.id, role="assistant", content=_fn_reply,
+                           intent=_fn_intent, confidence=None))
+        _log_care_event({"kind": "care_reply", "source": "new_case_forced",
+                         "intent": _fn_intent, "escalate": _fn_escalated,
+                         "user_message": message})
+        await db.flush()
+        return {
+            "session_id": str(session_id),
+            "intent": _fn_intent,
+            "response": _fn_reply,
+            "escalate_to_human": _fn_escalated,
+            "suggested_actions": _fn_actions,
+            "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    # "Talk to fraud team" — a chip the assistant offers itself, so it must answer it.
+    if _wants_fraud_team(message):
+        ft_history = (
+            await _get_recent_messages_by_customer(db, bank, customer, limit=20) if customer else []
+        )
+        ft_reply, ft_actions, ft_escalated = await _handle_fraud_team_request(
+            db,
+            bank,
+            session=session,
+            customer=customer,
+            customer_id=customer_id,
+            session_id=session_id,
+            message=message,
+            channel=channel,
+            history=ft_history,
+            profile=None,
+            force_new=_force_new,
+        )
+        db.add(
+            ChatMessage(
+                session_id=session.id, role="assistant", content=ft_reply,
+                intent="FRAUD_TEAM_REQUEST", confidence=None,
+            )
+        )
+        _log_care_event(
+            {"kind": "care_reply", "source": "fraud_team_request", "intent": "FRAUD_TEAM_REQUEST",
+             "escalate": ft_escalated, "user_message": message}
+        )
+        await db.flush()
+        return {
+            "session_id": str(session_id),
+            "intent": "FRAUD_TEAM_REQUEST",
+            "response": ft_reply,
+            "escalate_to_human": ft_escalated,
+            "suggested_actions": ft_actions,
+            "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    # "Put me through to someone" — checked immediately after the fraud desk, so naming fraud
+    # still wins and only an unqualified request lands in general customer care.
+    #
+    # This runs before every other handler on purpose. A customer asking for a person is not
+    # asking a question, and answering it with anything other than a handoff — however accurate
+    # the answer — is ignoring what they said. It previously required the assistant to have
+    # offered first, which meant the one phrasing customers reach for unprompted was the one
+    # phrasing that did not work.
+    # A bare "yes" to "shall I connect you to an agent?" means the same thing as asking outright,
+    # and used to be answered by a canned line in _rule_based_reply that wrote no escalation at
+    # all — the customer was told someone was coming and nobody was ever queued. Routing it
+    # through the same handler is what makes the promise true.
+    _agent_confirmation = False
+    if not _wants_human_agent(message):
+        _recent = await _get_recent_messages(db, session.id, limit=4)
+        _last_bot = ""
+        for _m in reversed(_recent):
+            if _m.get("role") == "assistant" and (_m.get("content") or "").strip():
+                _last_bot = _m["content"]
+                break
+        _agent_confirmation = _is_escalation_confirmation(message, _last_bot)
+
+    if _wants_human_agent(message) or _agent_confirmation:
+        ha_history = (
+            await _get_recent_messages_by_customer(db, bank, customer, limit=20) if customer else []
+        )
+        ha_reply, ha_actions, ha_escalated = await _handle_human_agent_request(
+            db,
+            bank,
+            session=session,
+            customer=customer,
+            customer_id=customer_id,
+            session_id=session_id,
+            message=message,
+            channel=channel,
+            history=ha_history,
+            profile=None,
+            force_new=_force_new,
+        )
+        db.add(
+            ChatMessage(
+                session_id=session.id, role="assistant", content=ha_reply,
+                intent="HUMAN_ESCALATION", confidence=None,
+            )
+        )
+        _log_care_event(
+            {"kind": "care_reply", "source": "human_agent_request", "intent": "HUMAN_ESCALATION",
+             "escalate": ha_escalated, "user_message": message}
+        )
+        await db.flush()
+        return {
+            "session_id": str(session_id),
+            "intent": "HUMAN_ESCALATION",
+            "response": ha_reply,
+            "escalate_to_human": ha_escalated,
+            "suggested_actions": ha_actions,
+            "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    # Before any banking routing: a complaint about how someone was treated is not a request for
+    # a balance, and running it through intent matching is what produced "did you mean: talk to a
+    # human agent" in answer to "the agent was rude to me".
+    complaint_kind = _service_complaint_kind(message)
+    if complaint_kind:
+        reply, complaint_actions, linked_case = await _handle_service_complaint(
+            db,
+            bank,
+            session=session,
+            customer=customer,
+            customer_id=customer_id,
+            session_id=session_id,
+            message=message,
+            kind=complaint_kind,
+        )
+        db.add(
+            ChatMessage(
+                session_id=session.id, role="assistant", content=reply,
+                intent="COMPLAINT", confidence=None,
+            )
+        )
+        _log_care_event(
+            {
+                "kind": "care_reply",
+                "source": "service_complaint",
+                "intent": "COMPLAINT",
+                "complaint_kind": complaint_kind,
+                "linked_case": linked_case,
+                "escalate": False,
+                "user_message": message,
+            }
+        )
+        return {
+            "session_id": str(session_id),
+            "intent": "COMPLAINT",
+            "response": reply,
+            "escalate_to_human": False,
+            "suggested_actions": complaint_actions,
+            "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
     if customer:
         # Immediately after card actions, and before anything that reads the word "account".
         # We cannot block an account, so this says so and offers the two things that are real:
@@ -6208,6 +9438,1500 @@ async def _handle_chat_deterministic(
                 "suggested_actions": ["Block my card", "Talk to agent"],
                 "processing_time_ms": int((time.perf_counter() - t0) * 1000),
             }
+
+        # ---- Emergencies come first, before every other handler -------------------------
+        #
+        # A customer reporting fraud used to fall through to the transaction-analytics path and
+        # receive a breakdown of their fraud-like decision counts and an offer of a PDF. Every
+        # figure in that reply was correct and none of it was a response to what had happened.
+        #
+        # This runs ahead of the booking and card handlers for the same reason a bank would: the
+        # card gets secured before anybody discusses anything. An open emergency also owns its
+        # own turn, so "yes" means "yes, block it" and cannot be read by another handler.
+        if fraud_incident_flow.has_pending_incident(session):
+            _inc_ident = await _booking_identity_live(db, bank, customer, session)
+            incident_turn = await fraud_incident_flow.handle(
+                db, bank,
+                session=session,
+                session_id=str(session_id),
+                customer=customer,
+                message=message,
+                channel=channel,
+                history=(
+                    await _get_recent_messages_by_customer(db, bank, customer, limit=20)
+                    if customer else []
+                ),
+                profile=(session.metadata_ or {}).get("account_profile"),
+                customer_name=_inc_ident.get("customer_name"),
+                customer_email=_inc_ident.get("customer_email"),
+                customer_phone=_inc_ident.get("customer_phone"),
+                customer_external_id=customer.external_id if customer else None,
+            )
+            if incident_turn is not None:
+                return _incident_response(
+                    db, session, session_id, message, incident_turn, t0
+                )
+
+        _incident_kind = fraud_incident_flow.detect_emergency(message)
+        if _incident_kind is not None and not fraud_incident_flow.has_pending_incident(session):
+            incident_turn = await fraud_incident_flow.start(
+                db, bank,
+                session=session,
+                customer=customer,
+                message=message,
+                kind=_incident_kind,
+            )
+            return _incident_response(db, session, session_id, message, incident_turn, t0)
+
+        # An open booking question owns the turn — it must run before the card handler, or a
+        # "yes" meant for "shall I book you in?" gets read as consent to block a card. Only
+        # answers it recognises are consumed; anything else falls through so a customer can
+        # change the subject mid-flow instead of being trapped in it.
+        booking_turn = None
+        if care_booking_flow.has_pending_booking(session):
+            booking_turn = await care_booking_flow.handle(
+                db,
+                session=session,
+                bank=bank,
+                message=message,
+                customer_external_id=customer.external_id,
+                # From the profile the assistant already read live from the bank's own core —
+                # the platform stores no customer names (Customer holds name_encrypted and no
+                # plain field), so reading `customer.full_name` silently produced None and the
+                # adviser's email said "Customer acc-06704577" twice.
+                **(await _booking_identity_live(db, bank, customer, session)),
+            )
+        if booking_turn is not None:
+            bk_reply, bk_actions = booking_turn
+            db.add(
+                ChatMessage(
+                    session_id=session.id,
+                    role="assistant",
+                    content=bk_reply,
+                    intent="ADVISOR_BOOKING",
+                    confidence=None,
+                )
+            )
+            _log_care_event(
+                {
+                    "kind": "care_reply",
+                    "source": "advisor_booking",
+                    "intent": "ADVISOR_BOOKING",
+                    "user_message": message,
+                    "has_customer": True,
+                }
+            )
+            return {
+                "session_id": str(session_id),
+                "intent": "ADVISOR_BOOKING",
+                "response": bk_reply,
+                "escalate_to_human": False,
+                "suggested_actions": bk_actions,
+                "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        # "Did that email actually go?" — asked about a booking this assistant made, and
+        # answerable from the booking row. Placed after the booking flow (an open flow still
+        # owns its own turn) and before the card and transaction handlers, because it was the
+        # transaction handler that used to swallow it and reply with a menu of date ranges.
+        # "Yes" to the dispute offer above. Checked first, because the confirmation carries no
+        # duplicate wording of its own and would otherwise fall through to the general router.
+        _dup_pending = (session.metadata_ or {}).get("pending_duplicate_dispute")
+        if isinstance(_dup_pending, dict) and _dup_pending.get("refs"):
+            _low = " ".join(str(message or "").lower().split())
+            _yes = _low in _DISPUTE_YES or any(y in _low for y in ("raise a dispute", "yes please", "open a dispute", "dispute it"))
+            _no = _low in _DISPUTE_NO or "thats fine" in _low or "that's fine" in _low
+            if _yes or _no:
+                meta = dict(session.metadata_ or {})
+                meta.pop("pending_duplicate_dispute", None)
+                session.metadata_ = meta
+                flag_modified(session, "metadata_")
+                if _no:
+                    dup_reply = "No problem — I'll leave it. Tell me if it turns out to be wrong."
+                    dup_actions = ["Show my transactions", "Talk to an agent"]
+                else:
+                    case = await create_escalation(
+                        db, bank,
+                        session_id=str(session_id),
+                        chat_session_id=session.id,
+                        customer=customer,
+                        customer_external_id=customer.external_id,
+                        reason_intent="DUPLICATE_CHARGE",
+                        trigger_message=f"Possible duplicate charges: {', '.join(_dup_pending['refs'])}",
+                        channel=channel,
+                        history=None,
+                        profile=None,
+                        queue=QUEUE_FRAUD,
+                        priority=PRIORITY_HIGH,
+                    )
+                    if case is None:
+                        # The row could not be written, so there is no case. Saying there is one
+                        # would leave the customer waiting on a reference nobody can look up.
+                        dup_reply = (
+                            "I couldn't open the dispute just now, and I don't want to tell you "
+                            "it's raised when it isn't. Let me put you through to an agent who "
+                            "can do it directly."
+                        )
+                        dup_actions = ["Talk to an agent"]
+                    else:
+                        dup_reply = (
+                            f"Done — I've raised a dispute on those charges.\n\n"
+                            f"Your reference is **{case.reference_code}**. The team will check "
+                            f"them against the merchant's records and come back to you. You can "
+                            f"ask me what's happening with it any time."
+                        )
+                        dup_actions = ["What's happening with my dispute?", "Talk to an agent"]
+                db.add(
+                    ChatMessage(session_id=session.id, role="assistant", content=dup_reply,
+                                intent="DUPLICATE_CHARGE", confidence=None)
+                )
+                _log_care_event(
+                    {"kind": "care_reply", "source": "duplicate_dispute",
+                     "intent": "DUPLICATE_CHARGE", "confirmed": bool(_yes), "has_customer": True}
+                )
+                set_turn_actions(dup_actions)
+                return {
+                    "session_id": str(session_id),
+                    "intent": "DUPLICATE_CHARGE",
+                    "response": dup_reply,
+                    "escalate_to_human": False,
+                    "suggested_actions": dup_actions,
+                    "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+                }
+
+        # ── Missing email: the customer answers "shall I tell customer care?" ─────────────
+        # Asked by fraud_hold when a security notice could not be emailed. Anything that is not
+        # an answer drops the question and is handled normally — it was an offer, not a gate.
+        _me_pending = (session.metadata_ or {}).get(fraud_hold.PENDING_MISSING_EMAIL)
+        if isinstance(_me_pending, dict) and customer is not None:
+            _t = " ".join(message.lower().split()).rstrip(" .!")
+            _me_yes = _t in {"yes", "yes please", "yeah", "yep", "sure", "ok", "okay", "please",
+                             "yes, let them know", "let them know", "go ahead", "do it"}
+            _me_no = _t in {"no", "not now", "no thanks", "nope", "later", "maybe later"}
+            meta = dict(session.metadata_ or {})
+            meta.pop(fraud_hold.PENDING_MISSING_EMAIL, None)
+            session.metadata_ = meta
+            flag_modified(session, "metadata_")
+            if _me_yes or _me_no:
+                if _me_yes:
+                    me_reply = await fraud_hold.flag_missing_email(
+                        db, bank, session=session, customer=customer,
+                        session_id=str(session_id), channel=channel,
+                        refused=bool(_me_pending.get("refused")),
+                    )
+                else:
+                    me_reply = ("No problem. If you change your mind, just ask me to help add an "
+                                "email and I'll pass it on.")
+                me_actions = ["Show my transactions", "Ask something else"]
+                db.add(ChatMessage(session_id=session.id, role="assistant", content=me_reply,
+                                   intent="MISSING_EMAIL", confidence=None))
+                _log_care_event({"kind": "care_reply", "source": "missing_email",
+                                 "intent": "MISSING_EMAIL", "flagged": _me_yes})
+                set_turn_actions(me_actions)
+                return {
+                    "session_id": str(session_id), "intent": "MISSING_EMAIL",
+                    "response": me_reply, "escalate_to_human": False,
+                    "suggested_actions": me_actions,
+                    "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+                }
+
+        # ── Held payment: the customer says it was them ───────────────────────────────────
+        # "It was me, reference cb-tr-…" or a plain "it was me" after being told a payment was
+        # held. The bank sends it and checks the payment belongs to this person, so a reference
+        # from another customer simply is not found. A "was this you?" question with buttons is
+        # answered by the fraud confirmation block below, which releases the payment too.
+        _held_pending = (session.metadata_ or {}).get(fraud_hold.PENDING_HELD_PAYMENT)
+        if not isinstance(_held_pending, dict):
+            _held_pending = None
+        elif _held_pending.get("at"):
+            try:
+                if (datetime.now(timezone.utc) - datetime.fromisoformat(_held_pending["at"])).total_seconds() > 1800:
+                    _held_pending = None
+            except ValueError:
+                _held_pending = None
+        _held_refs = fraud_hold.references_in(message)
+        if (
+            customer is not None
+            and not (session.metadata_ or {}).get("pending_fraud_confirm")
+            and fraud_hold.reads_as_confirmation(message)
+            and (_held_refs or _held_pending)
+        ):
+            candidates = list(_held_refs)
+            if _held_pending and _held_pending.get("transaction_id") and not candidates:
+                candidates = [str(_held_pending["transaction_id"])]
+            outcome = None
+            for ref in candidates:
+                outcome = await fraud_hold.release_held_payment(
+                    db, bank, customer=customer, transaction_id=ref
+                )
+                if outcome.status != "not_found":
+                    break
+            # A reference we can't find, with nothing pending, may not be a held payment at all —
+            # let the rest of the engine have it. With something pending, say so plainly.
+            if outcome is not None and outcome.status != "not_configured" and (
+                outcome.status != "not_found" or _held_pending
+            ):
+                meta = dict(session.metadata_ or {})
+                meta.pop(fraud_hold.PENDING_HELD_PAYMENT, None)
+                session.metadata_ = meta
+                flag_modified(session, "metadata_")
+                hp_reply = fraud_hold.release_reply(
+                    outcome, amount_text=(_held_pending or {}).get("amount_text")
+                )
+                hp_actions = ["Show my transactions", "Ask something else"]
+                _due = fraud_hold.take_due_missing_email(session)
+                if _due:
+                    hp_reply = f"{hp_reply}\n\nOne more thing: {_due}"
+                    hp_actions = list(fraud_hold.MISSING_EMAIL_ACTIONS)
+                db.add(ChatMessage(session_id=session.id, role="assistant", content=hp_reply,
+                                   intent="HELD_PAYMENT_CONFIRM", confidence=None))
+                _log_care_event({"kind": "care_reply", "source": "held_payment_confirm",
+                                 "intent": "HELD_PAYMENT_CONFIRM", "outcome": outcome.status})
+                set_turn_actions(hp_actions)
+                return {
+                    "session_id": str(session_id), "intent": "HELD_PAYMENT_CONFIRM",
+                    "response": hp_reply, "escalate_to_human": False,
+                    "suggested_actions": hp_actions,
+                    "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+                }
+
+        # ── Fraud confirmation ─────────────────────────────────────────────────────────────
+        # An answer to "did you make this payment?" carries no fraud wording of its own, so it
+        # is checked before anything that might claim a bare "yes" or "no".
+        _fc_pending = (session.metadata_ or {}).get("pending_fraud_confirm")
+        if isinstance(_fc_pending, dict) and _fc_pending.get("alert_id"):
+            _is_mine = fraud_confirm.reads_as_yes(message)
+            _is_fraud = fraud_confirm.reads_as_fraud(message)
+            if _is_mine or _is_fraud:
+                meta = dict(session.metadata_ or {})
+                meta.pop("pending_fraud_confirm", None)
+                session.metadata_ = meta
+                flag_modified(session, "metadata_")
+                # Resolve the exact alert the question was asked about.
+                #
+                # This used to re-run the "what should I ask about next?" search, which applies
+                # a guard that refuses to raise anything while a case is open — so a customer
+                # who tapped **No, report fraud** on a 70,000,000 payment was told "that one
+                # has already been dealt with, nothing more to do". It had not been dealt with;
+                # the lookup was simply the wrong question. The pending state already names the
+                # alert, so use it.
+                found = await fraud_confirm.load_pending(
+                    db, tenant_id=bank.id, customer=customer, pending=_fc_pending
+                )
+                if found is None:
+                    fc_reply = ("That one has already been dealt with — nothing more to do.")
+                    fc_actions = ["Show my transactions", "Talk to agent"]
+                elif _is_mine:
+                    alert, tx = found
+                    fc_reply = await fraud_confirm.confirm_legitimate(
+                        db, tenant_id=bank.id, alert=alert, tx=tx
+                    )
+                    # If the bank is holding this payment for the customer's word, their yes
+                    # sends it. Clearing the flag alone left the money unsent while the screen
+                    # had promised "confirm it was you and it can go through".
+                    released = await fraud_hold.release_held_payment(
+                        db, bank, customer=customer, transaction_id=tx.external_tx_id
+                    )
+                    if released.status not in ("not_found", "not_configured"):
+                        fc_reply = fraud_hold.release_reply(released)
+                        meta = dict(session.metadata_ or {})
+                        meta.pop(fraud_hold.PENDING_HELD_PAYMENT, None)
+                        session.metadata_ = meta
+                        flag_modified(session, "metadata_")
+                    fc_actions = ["Show my transactions", "Ask something else"]
+                else:
+                    alert, tx = found
+                    # Freeze first. Everything else can wait a minute; another payment cannot.
+                    card_action = await _freeze_card_for_fraud(db, bank, customer)
+                    case = await create_escalation(
+                        db, bank,
+                        session_id=str(session_id), chat_session_id=session.id,
+                        customer=customer, customer_external_id=customer.external_id,
+                        reason_intent="FRAUD_CONFIRMED",
+                        trigger_message=f"Customer reported {tx.external_tx_id} as fraud",
+                        channel=channel, history=None, profile=None,
+                        queue=QUEUE_FRAUD, priority=PRIORITY_HIGH,
+                    )
+                    # Freeze the transaction and the fraud check onto the case. Without this
+                    # the analyst opens "customer reported fraud" with the conversation and
+                    # nothing else — no amount, no merchant, no device, no score, not even a
+                    # transaction id to look it up with — and their first move is to go and ask
+                    # the customer, which is the work this is supposed to remove.
+                    if case is not None:
+                        try:
+                            merged = dict(case.context or {})
+                            merged.update(
+                                await fraud_confirm.case_context(
+                                    db, tenant_id=bank.id, alert=alert, tx=tx
+                                )
+                            )
+                            case.context = merged
+                            await db.flush()
+                        except Exception:  # noqa: BLE001 — never lose the case over its detail
+                            pass
+                    fc_reply = await fraud_confirm.report_fraud(
+                        db, bank=bank, customer=customer, alert=alert, tx=tx,
+                        card_action=card_action,
+                        case_reference=case.reference_code if case is not None else None,
+                    )
+                    fc_actions = ["Talk to an agent", "Show my transactions"]
+                # Said now rather than earlier so it did not bury the fraud question.
+                _due = fraud_hold.take_due_missing_email(session)
+                if _due:
+                    fc_reply = f"{fc_reply}\n\nOne more thing: {_due}"
+                    fc_actions = list(fraud_hold.MISSING_EMAIL_ACTIONS)
+                db.add(ChatMessage(session_id=session.id, role="assistant", content=fc_reply,
+                                   intent="FRAUD_CONFIRM", confidence=None))
+                _log_care_event({"kind": "care_reply", "source": "fraud_confirm",
+                                 "intent": "FRAUD_CONFIRM", "confirmed_fraud": bool(_is_fraud),
+                                 "has_customer": True})
+                set_turn_actions(fc_actions)
+                return {
+                    "session_id": str(session_id), "intent": "FRAUD_CONFIRM",
+                    "response": fc_reply, "escalate_to_human": False,
+                    "suggested_actions": fc_actions,
+                    "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+                }
+
+        # ── "Is my card blocked?" ──────────────────────────────────────────────────────────
+        #
+        # A yes/no question, answered yes or no, against what the bank says right now.
+        #
+        # Two things were wrong with sending this to the general controls handler below. It
+        # replied with a settings block and four lines of "not shown here" when the customer had
+        # asked about one thing; and it ended with "I can't change these myself yet", which is
+        # false — blocking and unblocking a card is the one card action this assistant does
+        # perform, end to end, through the bank's own API.
+        if card_controls.asks_card_status(message) and customer is not None:
+            # The only read that goes to the bank on a chat turn, and it earns it: the question
+            # *is* "what does the bank say". Everywhere else the local mirror is the read model,
+            # because a third-party call on every turn would make a bank outage look like an
+            # assistant outage. Here, a failure degrades to the mirror and says so rather than
+            # presenting a possibly-stale status as current.
+            from app.models.card import CARD_STATUS_ACTIVE
+            from app.services import card_service
+
+            _live = False
+            try:
+                _seen, _err = await card_service.sync_cards_from_bank(
+                    db, bank=bank, customer=customer
+                )
+                _live = _err is None and _seen > 0
+            except Exception:  # noqa: BLE001 — never fail the turn over a refresh
+                logger.warning("card_status_sync_failed", exc_info=True)
+
+            _cards = await card_controls.cards_for(db, bank.id, customer)
+            if not _cards:
+                _cs_reply = (
+                    "I can't see a card on your account from here. If you are expecting one, an "
+                    "agent can check where it is."
+                )
+                _cs_actions = ["Talk to an agent"]
+            else:
+                _blocked = [c for c in _cards
+                            if str(c.status or "").upper() != CARD_STATUS_ACTIVE]
+                _active = [c for c in _cards
+                           if str(c.status or "").upper() == CARD_STATUS_ACTIVE]
+                _as_of = "" if _live else (
+                    "\n\nThat is what we last saw — I could not reach the bank just now to "
+                    "re-check it."
+                )
+                if _blocked:
+                    _names = ", ".join(card_controls.short_name(c) for c in _blocked)
+                    _why = next((c.status_reason for c in _blocked if c.status_reason), None)
+                    _cs_reply = (
+                        f"Yes — {_names} {'is' if len(_blocked) == 1 else 'are'} blocked, so "
+                        "nothing can be spent on "
+                        f"{'it' if len(_blocked) == 1 else 'them'}."
+                        + (f"\n\nReason on file: {_why}" if _why else "")
+                        + _as_of
+                        + "\n\nWould you like me to unblock "
+                        f"{'it' if len(_blocked) == 1 else 'them'} now?"
+                    )
+                    # Not "Yes, unblock it": tapping it does not unblock anything. It opens the
+                    # consent step, which names the card and spells out that payments will work
+                    # again — and that step asks for the actual yes. A chip that says "Yes" and
+                    # is then asked "are you sure?" reads as the assistant not having heard.
+                    _cs_actions = ["Unblock my card", "Leave it blocked", "Talk to an agent"]
+                else:
+                    _names = ", ".join(card_controls.short_name(c) for c in _active)
+                    _cs_reply = (
+                        f"No — {_names} {'is' if len(_active) == 1 else 'are'} active and working "
+                        "normally." + _as_of
+                        + "\n\nIf something was declined, tell me roughly when and I will look "
+                        "at what happened. I can also block "
+                        f"{'it' if len(_active) == 1 else 'them'} if you need me to."
+                    )
+                    _cs_actions = ["Block my card", "Show my transactions", "Talk to an agent"]
+
+            db.add(ChatMessage(session_id=session.id, role="assistant", content=_cs_reply,
+                               intent="CARD_STATUS", confidence=None))
+            _log_care_event({"kind": "care_reply", "source": "card_status",
+                             "intent": "CARD_STATUS", "live": _live})
+            set_turn_actions(_cs_actions)
+            await db.flush()
+            return {
+                "session_id": str(session_id), "intent": "CARD_STATUS",
+                "response": _cs_reply, "escalate_to_human": False,
+                "suggested_actions": _cs_actions,
+                "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        # ── Card controls ──────────────────────────────────────────────────────────────────
+        if card_controls.mentions_card_controls(message):
+            cards = await card_controls.cards_for(db, bank.id, customer)
+            if cards:
+                cc_lines = ["Here's where your card settings stand:", ""]
+                cc_lines += [card_controls.describe_card(c) for c in cards]
+                # Blocking and unblocking is the one card action this assistant performs
+                # itself, through the bank's API, with the customer's consent. Saying it cannot
+                # change "these" lumped that in with the limits and toggles it genuinely cannot
+                # set, and told the customer to ask an agent for something it had just been
+                # asked to do.
+                cc_lines += [
+                    "",
+                    "I can block or unblock a card for you here. Daily limits, online payments, "
+                    "use abroad and contactless still need an agent — tell me which you want and "
+                    "I will pass it on while you are on the chat.",
+                ]
+                cc_reply = "\n".join(cc_lines)
+            else:
+                cc_reply = (
+                    "I can't see a card on your account from here. If you're expecting one, an "
+                    "agent can check where it is."
+                )
+            cc_actions = ["Talk to an agent", "Block my card"]
+            db.add(ChatMessage(session_id=session.id, role="assistant", content=cc_reply,
+                               intent="CARD_CONTROLS", confidence=None))
+            _log_care_event({"kind": "care_reply", "source": "card_controls",
+                             "intent": "CARD_CONTROLS", "user_message": message,
+                             "has_customer": True})
+            set_turn_actions(cc_actions)
+            return {
+                "session_id": str(session_id), "intent": "CARD_CONTROLS",
+                "response": cc_reply, "escalate_to_human": False,
+                "suggested_actions": cc_actions,
+                "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        # ── Still talking about the last answer ────────────────────────────────────────────
+        # The same problem the locations block below solves, for the other subjects that
+        # produce a list somebody then wants to narrow. Sits ahead of the handlers because a
+        # continuation almost never repeats the noun: "what about 50,000" says nothing about
+        # loans, "and last month" says nothing about transactions, and every one of them used
+        # to fall through to the knowledge base.
+        #
+        # `is_continuation` is what keeps this safe — it requires the message to be short and
+        # referential, so a real question asked inside a live subject still reaches its own
+        # handler.
+        _topic_now = _current_topic(session)
+        _tf_out: tuple[str, str, list[str]] | None = None
+        if _topic_now and topic_follow_up.is_continuation(message):
+            _tname = _topic_now.get("topic")
+            _tdata = _topic_now.get("data") or {}
+
+            if _tname == "loans":
+                revision = topic_follow_up.loan_revision(message)
+                if revision is not None:
+                    prev_amount = _tdata.get("amount") or ""
+                    amount = revision.get("amount") or (
+                        Decimal(prev_amount) if prev_amount else None
+                    )
+                    term = revision.get("term_months") or _tdata.get("term_months")
+                    if amount is not None:
+                        product = await loan_service.find_product(
+                            db, bank.id, _tdata.get("product_key") or "", amount
+                        )
+                        if product is not None:
+                            check = await loan_service.pre_check(
+                                db, bank=bank, customer=customer, product=product,
+                                amount=amount, term_months=term,
+                            )
+                            if not check.blocked:
+                                meta = dict(session.metadata_ or {})
+                                meta["pending_loan_application"] = {
+                                    "product_key": product.product_key,
+                                    "amount": str(check.amount),
+                                    "term_months": check.term_months,
+                                    "asked_at": datetime.now(timezone.utc).isoformat(),
+                                }
+                                session.metadata_ = meta
+                                flag_modified(session, "metadata_")
+                            _remember_topic(session, "loans", {
+                                "product_key": product.product_key,
+                                "amount": str(check.amount),
+                                "term_months": check.term_months,
+                            })
+                            _tf_out = (
+                                loan_service.describe(check), "LOAN",
+                                ["Yes, apply", "Not now"] if not check.blocked
+                                else ["Talk to an agent", "Tell me about loans"],
+                            )
+
+            elif _tname == "bookings":
+                rows = await booking_lookup._rows(db, bank.id, customer.external_id)
+                idx = topic_follow_up.picked_index(message, len(rows))
+                if idx is not None:
+                    picked = await booking_lookup.answer(
+                        db, tenant_id=bank.id, customer_external_id=customer.external_id,
+                        message=rows[idx].reference_code, kind="one",
+                    )
+                    if picked is not None:
+                        _remember_topic(session, "bookings", {"kind": "one"})
+                        _tf_out = (picked[0], "BOOKING_STATUS", picked[1])
+
+            elif _tname == "spend":
+                # Same stitching as transactions below: the period is the follow-up, the
+                # question came a turn earlier.
+                previous = str(_tdata.get("asked") or "").strip()
+                stripped = re.sub(
+                    r"^(and|also|what about|how about|ok|okay)\b[,\s]*", "", _norm_ws(message),
+                    flags=re.I,
+                ).strip()
+                merged = f"{previous} {stripped}".strip() if previous else message
+                if _wants_spend_total(merged):
+                    sp_again, _ = await _spend_reply(db, bank, customer, merged)
+                    _remember_topic(session, "spend", {"asked": previous or message[:120]})
+                    _tf_out = (
+                        sp_again, "SPEND_SUMMARY",
+                        ["Show my transactions", "Download PDF statement", "Talk to agent"],
+                    )
+
+            elif _tname == "transactions":
+                # "And last month" is a period and nothing else — it does not say what to do
+                # with it. Sent to the analytics handler on its own it matches no request at
+                # all and falls through, which is how it ended up quoting a help article about
+                # the Accounts tab.
+                #
+                # The question was asked one turn ago. Re-asking it over the new period is what
+                # the customer means, so the remembered wording is stitched to the new window
+                # and the ordinary handler answers it exactly as it did the first time.
+                previous = str(_tdata.get("asked") or "").strip()
+                merged = message
+                if previous:
+                    stripped = re.sub(
+                        r"^(and|also|what about|how about|ok|okay)\b[,\s]*", "", _norm_ws(message),
+                        flags=re.I,
+                    ).strip()
+                    merged = f"{previous} {stripped}".strip()
+                again = await _maybe_tx_analytics_reply(db, bank, customer, session, merged)
+                if again is None and merged != message:
+                    again = await _maybe_tx_analytics_reply(db, bank, customer, session, message)
+                if again is not None:
+                    _remember_topic(session, "transactions", {"asked": previous or message[:120]})
+                    _tf_out = (again[0], "TRANSACTION_ANALYTICS", ["View transactions"])
+
+        if _tf_out is not None:
+            tf_reply, tf_intent, tf_actions = _tf_out
+            db.add(ChatMessage(session_id=session.id, role="assistant", content=tf_reply,
+                               intent=tf_intent, confidence=None))
+            _log_care_event({"kind": "care_reply", "source": "topic_follow_up",
+                             "intent": tf_intent, "topic": _topic_now.get("topic"),
+                             "user_message": message, "has_customer": True})
+            set_turn_actions(tf_actions)
+            return {
+                "session_id": str(session_id), "intent": tf_intent,
+                "response": tf_reply, "escalate_to_human": False,
+                "suggested_actions": tf_actions,
+                "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+
+        # ── Still talking about branches and ATMs ──────────────────────────────────────────
+        # Checked before the ordinary location handler, because a follow-up rarely repeats the
+        # word "ATM". "Kumasi is far from me" contains nothing any handler matches on, which is
+        # exactly how it reached the knowledge base and came back as an article about Savings
+        # Accounts. What was missing is the subject of the conversation, not another keyword.
+        _topic = _current_topic(session)
+        if (
+            _topic
+            and _topic.get("topic") == "locations"
+            and not locations.wants_location(message)
+            and (locations.is_follow_up(message) or locations.named_place(message))
+            # Really about places? Otherwise any short reply became one — "I said okay",
+            # "Stop", "Wait, how many fraud cases?" were each answered "I don't have an ATM in…".
+            and await locations.is_about_places(db, bank.id, message)
+        ):
+            fu_data = _topic.get("data") or {}
+            fu_kind = fu_data.get("kind")
+            fu_services = fu_data.get("services") or []
+            fu_rejected = list(fu_data.get("rejected") or [])
+            fu_place = locations.named_place(message)
+            # "Kumasi is far from me" names a place being rejected, not one to search.
+            if locations.wants_closer(message) and fu_place:
+                fu_rejected.append(fu_place.lower())
+                fu_place = None
+
+            if fu_place:
+                fu_area = await locations.resolve_area(db, bank.id, fu_place)
+                fu_results = await locations.search(
+                    db, tenant_id=bank.id, kind=fu_kind, services=fu_services,
+                    place=fu_area.city if fu_area else fu_place,
+                    lat=fu_area.latitude if fu_area and fu_area.has_point else None,
+                    lon=fu_area.longitude if fu_area and fu_area.has_point else None,
+                )
+                fu_reply = locations.describe(
+                    fu_results, kind=fu_kind, services=fu_services,
+                    place=fu_area.name if fu_area else fu_place, open_now=False,
+                    available=await locations.covered_places(db, bank.id),
+                    fallback=(
+                        await locations.search(db, tenant_id=bank.id, kind=fu_kind)
+                        if not fu_results else None
+                    ),
+                    cities=(
+                        await locations.city_names(db, bank.id)
+                        if not fu_results and fu_area is None
+                        else None
+                    ),
+                )
+            else:
+                # They have told us a place is wrong but not which is right. Ask — and repeat
+                # what was understood, so they can see it landed.
+                note = (
+                    f" I'll leave out {', '.join(sorted(set(fu_rejected))).title()}."
+                    if fu_rejected else ""
+                )
+                _examples = await locations.known_areas(db, bank.id, limit=3)
+                _hint = (
+                    " — " + ", ".join(f"**{e}**" for e in _examples)
+                    if _examples else ""
+                )
+                fu_reply = (
+                    f"Understood.{note} Which area are you in? Tell me the town or the part of "
+                    f"the city{_hint} — and I'll find the closest one to you there."
+                )
+            fu_actions = ["Talk to agent", "Ask something else"]
+            _remember_topic(
+                session, "locations",
+                {"kind": fu_kind, "services": fu_services, "rejected": fu_rejected},
+            )
+            db.add(ChatMessage(session_id=session.id, role="assistant", content=fu_reply,
+                               intent="BRANCH_ATM", confidence=None))
+            _log_care_event({"kind": "care_reply", "source": "locations_follow_up",
+                             "intent": "BRANCH_ATM", "user_message": message,
+                             "place": fu_place, "has_customer": True})
+            set_turn_actions(fu_actions)
+            return {
+                "_awaiting_reply": not fu_place,
+                "session_id": str(session_id), "intent": "BRANCH_ATM",
+                "response": fu_reply, "escalate_to_human": False,
+                "suggested_actions": fu_actions,
+                "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+
+        # ── Branches and ATMs ──────────────────────────────────────────────────────────────
+        #
+        # A location request is open. Two ways it closes: coordinates arrive with the next
+        # message (the app got permission), or the customer turns it down.
+        _loc_pending = (session.metadata_ or {}).get("pending_location")
+        # The question offers a third answer: "…or just tell me the area". "I am in Pokuase" was
+        # handled as neither yes nor no, fell through, and was answered "I don't have
+        # information about your location". An area named here is the area answer.
+        if (
+            isinstance(_loc_pending, dict) and _loc_pending.get("query")
+            and latitude is None
+            and not locations.reads_as_decline(message)
+            and await locations.is_about_places(db, bank.id, message)
+        ):
+            meta = dict(session.metadata_ or {})
+            meta.pop("pending_location", None)
+            meta["awaiting_location_area"] = {
+                "query": str(_loc_pending["query"]),
+                "asked_at": datetime.now(timezone.utc).isoformat(),
+            }
+            session.metadata_ = meta
+            flag_modified(session, "metadata_")
+            _loc_pending = None
+        if isinstance(_loc_pending, dict) and _loc_pending.get("query"):
+            _declined = locations.reads_as_decline(message)
+            if _declined or latitude is not None:
+                meta = dict(session.metadata_ or {})
+                meta.pop("pending_location", None)
+                if _declined:
+                    # Remember, so the rest of the conversation does not ask again. Being asked
+                    # twice for something already refused is how a customer learns to ignore
+                    # every prompt the assistant raises, including the ones that matter.
+                    # Timestamped rather than a flag. "Never ask again in this conversation"
+                    # sounds respectful and is too strong: a chat session here lives for days,
+                    # so one refusal yesterday meant a customer asking for the nearest ATM
+                    # today was silently given an unsorted list instead of being offered the
+                    # thing they asked for. Honour the refusal for a while, then let a fresh
+                    # request ask again.
+                    meta["location_declined"] = datetime.now(timezone.utc).isoformat()
+                session.metadata_ = meta
+                flag_modified(session, "metadata_")
+                if _declined:
+                    # The reply asks for an area, so the next message is expected to be one.
+                    # Without this, "Osu" on its own carries no location words, misses the
+                    # branch entirely and is answered from the knowledge base — the assistant
+                    # asking a question and then not recognising the answer to it.
+                    meta = dict(session.metadata_ or {})
+                    meta["awaiting_location_area"] = {
+                        "query": str(_loc_pending["query"]),
+                        "asked_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                    session.metadata_ = meta
+                    flag_modified(session, "metadata_")
+                    lp_reply = locations.decline_reply(await locations.known_areas(db, bank.id))
+                    lp_actions = ["Talk to agent", "Ask something else"]
+                    db.add(ChatMessage(session_id=session.id, role="assistant", content=lp_reply,
+                                       intent="BRANCH_ATM", confidence=None))
+                    _log_care_event({"kind": "care_reply", "source": "locations_declined",
+                                     "intent": "BRANCH_ATM", "has_customer": True})
+                    set_turn_actions(lp_actions)
+                    return {
+                        # This reply asks the customer for an area, so it is a question waiting
+                        # on an answer — same as a client_action reply, and the fraud prompt
+                        # must not stack a second question on top of it.
+                        "_awaiting_reply": True,
+                        "session_id": str(session_id), "intent": "BRANCH_ATM",
+                        "response": lp_reply, "escalate_to_human": False,
+                        "suggested_actions": lp_actions,
+                        "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+                    }
+                # Coordinates arrived. Answer the question they originally asked, not the word
+                # they tapped — the app resends the tap, and "Use my location" is not a
+                # question about a branch.
+                message = str(_loc_pending["query"])
+
+        # An answer to "which area?" — a bare place name, with none of the words that would
+        # normally identify a location question. Read as the area, then handled below exactly
+        # as though they had typed the whole question.
+        _awaiting_area = (session.metadata_ or {}).get("awaiting_location_area")
+        _area_answer: str | None = None
+        if isinstance(_awaiting_area, dict) and _awaiting_area.get("query"):
+            candidate = " ".join(str(message or "").split())
+            # Pull the place out of however they phrased it.
+            #
+            # A word count was the wrong test. "I am in Pokuase" is the most natural possible
+            # answer to "which area are you in?" and it is four words, so it was rejected — and
+            # the state was cleared anyway, which abandoned the flow the assistant had just
+            # opened. The customer then watched it ask the same question again, fail to
+            # understand "Yes search", and hand them to an agent they never asked for.
+            #
+            # So: a bare place still counts, and a sentence containing one counts too.
+            if candidate and "?" not in candidate:
+                if len(candidate.split()) <= 3:
+                    _area_answer = candidate
+                else:
+                    _area_answer = locations.named_place(candidate)
+
+            meta = dict(session.metadata_ or {})
+            if _area_answer or not locations.is_follow_up(candidate):
+                # Only stand down once we have an answer, or once they have plainly moved on.
+                # Clearing it on an answer we failed to read is what turned one unrecognised
+                # sentence into a dead conversation.
+                meta.pop("awaiting_location_area", None)
+                session.metadata_ = meta
+                flag_modified(session, "metadata_")
+            if _area_answer:
+                message = str(_awaiting_area["query"])
+
+        if _area_answer or locations.wants_location(message):
+            loc_kind = locations.wanted_kind(message)
+            loc_services = locations.wanted_services(message)
+            loc_place = _area_answer or locations.extract_place(message)
+            loc_open = locations.wants_open_now(message)
+
+            # ── "What time does Accra Main Branch close?" ────────────────────────────────
+            # A question about one named branch, answered with a directory of all of them, is
+            # not an answer. Match the branch by its own name — place extraction looks for
+            # towns and finds nothing to anchor on here — and if the question is about hours,
+            # answer the hours rather than restating where the place is.
+            if not _area_answer:
+                _named = locations.match_location_name(
+                    message, await locations.location_names(db, bank.id)
+                )
+                if _named and locations.asks_about_hours(message):
+                    _hits = await locations.search(db, tenant_id=bank.id, place=_named)
+                    if _hits:
+                        _hours_reply = locations.describe_hours(_hits[0])
+                        _remember_topic(session, "locations",
+                                        {"kind": loc_kind, "services": loc_services})
+                        db.add(ChatMessage(session_id=session.id, role="assistant",
+                                           content=_hours_reply, intent="BRANCH_ATM",
+                                           confidence=None))
+                        _log_care_event({"kind": "care_reply", "source": "branch_hours",
+                                         "intent": "BRANCH_ATM", "place": _named,
+                                         "user_message": message})
+                        await db.flush()
+                        set_turn_actions(["Find another branch", "Talk to agent"])
+                        return {
+                            "session_id": str(session_id),
+                            "intent": "BRANCH_ATM",
+                            "response": _hours_reply,
+                            "escalate_to_human": False,
+                            "suggested_actions": _take_turn_actions(
+                                ["Find another branch", "Talk to agent"]
+                            ),
+                            "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+                        }
+                # Named a branch without asking about hours — still narrow to that one.
+                if _named and not loc_place:
+                    loc_place = _named
+
+            # They asked for the *nearest* and named nowhere, and we have no coordinates. Ask
+            # for them once, rather than quietly answering a different question — a list
+            # sorted by nothing in particular, presented as "nearest", is a wrong answer that
+            # looks like a right one.
+            #
+            # The permission prompt itself is the app's job; the assistant cannot raise it. The
+            # `client_action` on the reply is what tells the app to, and the chips are only the
+            # visible half of that.
+            if (
+                latitude is None
+                and longitude is None
+                and loc_place is None
+                and not _declined_location_recently(session)
+                and locations.asks_for_nearest(message)
+                and await locations.has_coordinates(db, bank.id)
+            ):
+                meta = dict(session.metadata_ or {})
+                meta["pending_location"] = {
+                    "query": message,
+                    "asked_at": datetime.now(timezone.utc).isoformat(),
+                }
+                session.metadata_ = meta
+                flag_modified(session, "metadata_")
+                loc_reply = (
+                    "I can work out which is closest to you — shall I use your location? "
+                    "It's used for this search only.\n\n"
+                    "If you'd rather not, just tell me the area and I'll look there instead."
+                )
+                loc_actions = ["Use my location", "I'll type the area"]
+                db.add(ChatMessage(session_id=session.id, role="assistant", content=loc_reply,
+                                   intent="BRANCH_ATM", confidence=None))
+                _log_care_event({"kind": "care_reply", "source": "locations_ask_permission",
+                                 "intent": "BRANCH_ATM", "has_customer": True})
+                set_turn_actions(loc_actions)
+                return {
+                    "session_id": str(session_id), "intent": "BRANCH_ATM",
+                    "response": loc_reply, "escalate_to_human": False,
+                    "suggested_actions": loc_actions,
+                    "client_action": "request_location",
+                    "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+                }
+
+            # A neighbourhood the bank serves, matched against its own area list. With
+            # coordinates this becomes a genuine nearest-first search from where the customer
+            # says they are; without them it still resolves to the right city, which is what
+            # stops "Pokuase" reading as though it were not in Accra.
+            loc_area = (
+                await locations.resolve_area(db, bank.id, loc_place) if loc_place else None
+            )
+            search_lat, search_lon = latitude, longitude
+            search_place = loc_place
+            if loc_area is not None:
+                search_place = loc_area.city
+                if loc_area.has_point and search_lat is None:
+                    search_lat, search_lon = loc_area.latitude, loc_area.longitude
+
+            loc_checked: list = []
+            _keep_whole = False
+            found_locs = await locations.search(
+                db, tenant_id=bank.id, kind=loc_kind, services=loc_services,
+                place=search_place, open_now=loc_open,
+                lat=search_lat, lon=search_lon, checked=loc_checked,
+            )
+            # Coordinates that put the customer on another continent are a broken fix, not a
+            # long walk. Say so and ask for the area, rather than reporting a 12,000 km
+            # "nearest" ATM as though it were an answer.
+            if locations.looks_implausible(found_locs):
+                nearest = min(
+                    r["distance_km"] for r in found_locs if r["distance_km"] is not None
+                )
+                loc_reply = locations.implausible_reply(nearest)
+                loc_actions = ["Talk to agent", "Ask something else"]
+                db.add(ChatMessage(session_id=session.id, role="assistant", content=loc_reply,
+                                   intent="BRANCH_ATM", confidence=None))
+                _log_care_event({"kind": "care_reply", "source": "locations_implausible",
+                                 "intent": "BRANCH_ATM", "nearest_km": round(nearest),
+                                 "has_customer": True})
+                set_turn_actions(loc_actions)
+                _remember_topic(session, "locations", {"awaiting_area": True})
+                return {
+                    "_awaiting_reply": True,
+                    "session_id": str(session_id), "intent": "BRANCH_ATM",
+                    "response": loc_reply, "escalate_to_human": False,
+                    "suggested_actions": loc_actions,
+                    "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+                }
+
+            if found_locs or loc_services or loc_place:
+                loc_reply = locations.describe(
+                    found_locs, kind=loc_kind, services=loc_services,
+                    place=loc_area.name if loc_area else loc_place, open_now=loc_open,
+                    available=await locations.covered_places(db, bank.id),
+                    fallback=(
+                        await locations.search(db, tenant_id=bank.id, kind=loc_kind)
+                        if not found_locs and loc_place
+                        else None
+                    ),
+                    # Only when the area itself was unrecognised. A known area with no branch
+                    # in it has already been ranked by distance and needs no question.
+                    cities=(
+                        await locations.city_names(db, bank.id)
+                        if not found_locs and loc_place and loc_area is None
+                        else None
+                    ),
+                )
+                # Show the working when distances were really measured, so the customer can see
+                # the answer was calculated from where they are rather than picked from a list.
+                if search_lat is not None and search_lon is not None and found_locs and loc_checked:
+                    _measured = locations.measured_reply(
+                        loc_checked, found_locs, lat=search_lat, lon=search_lon, kind=loc_kind,
+                        origin=None if latitude is not None else (
+                            f"the centre of {loc_area.name}" if loc_area else None
+                        ),
+                        # From a real GPS fix: say where that is, in the bank's area names.
+                        area=(
+                            await locations.describe_position(db, bank.id, latitude, longitude)
+                            if latitude is not None and longitude is not None else None
+                        ),
+                    )
+                    if _measured:
+                        loc_reply = _measured
+                        # The working is the point of this reply; trimming it to "say full
+                        # guide" would hide exactly what the customer asked to see.
+                        _keep_whole = True
+                loc_actions = ["Talk to agent", "Ask something else"]
+                # Record the subject, so the next message has something to continue.
+                _remember_topic(
+                    session, "locations",
+                    {"kind": loc_kind, "services": loc_services, "rejected": []},
+                )
+                db.add(ChatMessage(session_id=session.id, role="assistant", content=loc_reply,
+                                   intent="BRANCH_ATM", confidence=None))
+                _log_care_event({"kind": "care_reply", "source": "locations",
+                                 "intent": "BRANCH_ATM", "user_message": message,
+                                 "results": len(found_locs), "has_customer": True})
+                set_turn_actions(loc_actions)
+                return {
+                    "session_id": str(session_id), "intent": "BRANCH_ATM",
+                    "response": loc_reply, "escalate_to_human": False,
+                    "suggested_actions": loc_actions,
+                    **({"_keep_whole": True} if _keep_whole else {}),
+                    "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+                }
+
+        # ── Why was it flagged / which ones were OTP ───────────────────────────────────────
+        # Ahead of the transaction handlers, which is where both of these used to land: the
+        # assistant ended its own fraud answer with "ask me why it was flagged and I'll show
+        # you what our checks saw", the customer did exactly that, and got a count of their
+        # transactions back. Breaking a promise the bot itself made is worse than never
+        # offering — the customer now knows it does not follow its own sentences.
+        _fx_out: tuple[str, list[str]] | None = None
+        if fraud_explain.wants_flag_reason(message):
+            rows = await fraud_explain.scored_transactions(
+                db, tenant_id=bank.id, customer=customer, limit=6
+            )
+            flagged = [
+                (t, sc) for t, sc in rows
+                if str(sc.decision or "").upper() not in ("APPROVE", "APPROVED")
+            ]
+            if flagged:
+                tx, sc = flagged[0]
+                _fx_out = (
+                    fraud_explain.explain(tx, sc),
+                    ["No, that wasn't me", "Show my transactions", "Talk to agent"],
+                )
+            else:
+                _fx_out = (
+                    "Nothing on your account has been flagged, so there's no check to explain "
+                    "— every payment I can see went straight through.",
+                    ["Show my transactions", "Talk to agent"],
+                )
+        elif fraud_explain.wanted_decision(message):
+            want = fraud_explain.wanted_decision(message)
+            rows = await fraud_explain.scored_transactions(
+                db, tenant_id=bank.id, customer=customer, decision=want, limit=10
+            )
+            words = fraud_explain._decision_words(want)
+            if rows:
+                lines = [f"These are the payments where {words}:", ""]
+                for tx, sc in rows:
+                    when = f"{tx.tx_timestamp:%-d %b %Y, %H:%M}" if tx.tx_timestamp else "—"
+                    where = tx.merchant_name or tx.merchant_category or "transfer"
+                    lines.append(
+                        f"• {when} · **{fraud_explain._money(tx)}** · {where}"
+                        f"\n    {tx.external_tx_id}"
+                    )
+                lines += ["", "Ask me why any of them was flagged and I'll show you what our "
+                              "checks saw."]
+                _fx_out = ("\n".join(lines), ["Why was it flagged?", "Talk to agent"])
+            else:
+                _fx_out = (
+                    f"None of your payments match that — nothing where {words}.",
+                    ["Show my transactions", "Talk to agent"],
+                )
+
+        if _fx_out is not None:
+            fx_reply, fx_actions = _fx_out
+            db.add(ChatMessage(session_id=session.id, role="assistant", content=fx_reply,
+                               intent="FRAUD_EXPLAIN", confidence=None))
+            _log_care_event({"kind": "care_reply", "source": "fraud_explain",
+                             "intent": "FRAUD_EXPLAIN", "user_message": message,
+                             "has_customer": True})
+            set_turn_actions(fx_actions)
+            return {
+                "session_id": str(session_id), "intent": "FRAUD_EXPLAIN",
+                "response": fx_reply, "escalate_to_human": False,
+                "suggested_actions": fx_actions,
+                "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        # ── Loans ──────────────────────────────────────────────────────────────────────────
+        # Ahead of the knowledge base, which is what used to catch these: "can I get a GHS
+        # 20,000 loan?" came back as the bank's published loan paragraph, which tells a
+        # customer nothing they could not read on the website. A specific question deserves a
+        # specific number.
+        #
+        # The order inside matters. A confirmation ("yes") carries no loan words of its own, an
+        # application status question must not be read as a fresh request, and a question about
+        # a loan the customer already holds is not something this platform can answer at all.
+        _loan_pending = (session.metadata_ or {}).get("pending_loan_application")
+        _loan_out: tuple[str, list[str]] | None = None
+        #: The product and terms actually quoted this turn, so a follow-up can revise them.
+        _loan_quoted: dict | None = None
+
+        if isinstance(_loan_pending, dict) and _loan_pending.get("product_key"):
+            _low = " ".join(str(message or "").lower().split())
+            if _low in _DISPUTE_YES or "apply" in _low or "go ahead" in _low:
+                meta = dict(session.metadata_ or {})
+                meta.pop("pending_loan_application", None)
+                session.metadata_ = meta
+                flag_modified(session, "metadata_")
+                product = await loan_service.find_product(db, bank.id, _loan_pending["product_key"])
+                if product is None:
+                    _loan_out = ("That product isn't available any more. Let me put you through "
+                                 "to an agent.", ["Talk to an agent"])
+                else:
+                    check = await loan_service.pre_check(
+                        db, bank=bank, customer=customer, product=product,
+                        amount=Decimal(str(_loan_pending["amount"])),
+                        term_months=_loan_pending.get("term_months"),
+                    )
+                    app_row = await loan_service.create_application(
+                        db, bank=bank, customer=customer,
+                        customer_external_id=customer.external_id, check=check,
+                        customer_name=_booking_identity(session, customer).get("customer_name"),
+                        session_id=str(session_id),
+                    )
+                    _loan_out = (
+                        f"Your application is in — reference **{app_row.reference_code}**.\n\n"
+                        f"The team will look at your income and commitments, which is the part "
+                        f"I can't see, and come back to you. Nothing is decided yet. Ask me "
+                        f"about that reference any time and I'll tell you where it stands.",
+                        ["Check my loan application", "Talk to an agent"],
+                    )
+            elif _low in _DISPUTE_NO:
+                meta = dict(session.metadata_ or {})
+                meta.pop("pending_loan_application", None)
+                session.metadata_ = meta
+                flag_modified(session, "metadata_")
+                _loan_out = ("No problem — nothing submitted. Ask me any time if you change "
+                             "your mind.", ["Ask something else", "Talk to an agent"])
+
+        if _loan_out is None and loan_chat.asks_about_application(message):
+            ref = loan_chat.find_reference(message)
+            rows = await loan_service.applications_for(db, bank.id, customer.external_id)
+            if ref:
+                rows = [r for r in rows if r.reference_code.upper() == ref] or []
+            if not rows:
+                _loan_out = (
+                    f"I can't find {'that application' if ref else 'a loan application'} on your "
+                    f"account. If you applied in a branch it won't show here — an agent can "
+                    f"check that for you.",
+                    ["Talk to an agent", "Tell me about loans"],
+                )
+            else:
+                r = rows[0]
+                extra = f"\n\n{r.decision_note}" if r.decision_note else ""
+                _loan_out = (
+                    f"Your **{r.product_name}** application for "
+                    f"{float(r.amount):,.2f} {r.currency or ''} "
+                    f"(**{r.reference_code}**, {r.created_at:%-d %b %Y}) is "
+                    f"{loan_chat.status_words(r.status)}.{extra}",
+                    ["Talk to an agent", "Tell me about loans"],
+                )
+
+        if _loan_out is None and loan_chat.asks_about_existing_loan(message):
+            _loan_out = (
+                "I can't see the balance on a loan you already have — that lives in your loan "
+                "account rather than in what I can read here. You'll find it in the app under "
+                "**Accounts**, and an agent can go through the figures with you.",
+                ["Talk to an agent", "Tell me about loans"],
+            )
+
+        # A lending conversation continues even when the follow-up says nothing about lending.
+        # "But how will I know if I qualify" carries no loan word, so this used to fall past the
+        # loan branch entirely and was answered by the fraud-case summariser.
+        _topic_now = _current_topic(session)
+        _on_loans = bool(_topic_now and _topic_now.get("topic") == "loans")
+        # "Speak to a loan manager" mentions loans, so this branch would answer it with another
+        # quote. It is a request for a person: stand aside and let the booking flow take it.
+        _booking_request = care_booking_flow.wants_booking(message)
+        if _loan_out is None and not _booking_request and (
+            loan_chat.mentions_loans(message)
+            or (_on_loans and loan_chat.is_loan_follow_up(message))
+        ):
+            # Carry the conversation, rather than treating every message as a fresh lookup.
+            # Amount and product arrive across turns — "am I eligible", then "50,000", then
+            # "for a house" — and answering each one in isolation is what made this read like a
+            # form rather than a conversation.
+            _prior = (_topic_now or {}).get("data") or {} if _on_loans else {}
+            amount = loan_chat.extract_amount(message)
+            if amount is None and _prior.get("amount"):
+                try:
+                    amount = Decimal(str(_prior["amount"]))
+                except (InvalidOperation, TypeError, ValueError):
+                    amount = None
+            product = await loan_service.find_product(db, bank.id, message, amount)
+            if product is None:
+                product = _product_for_purpose(
+                    await loan_service.list_products(db, bank.id), message
+                )
+            if product is None and _prior.get("product_key"):
+                product = await loan_service.find_product(
+                    db, bank.id, str(_prior["product_key"]).replace("_", " "), amount
+                )
+            products = await loan_service.list_products(db, bank.id)
+
+            def _fits(pr) -> bool:
+                if amount is None:
+                    return True
+                lo = float(pr.min_amount) if pr.min_amount is not None else 0.0
+                hi = float(pr.max_amount) if pr.max_amount is not None else float("inf")
+                return lo <= float(amount) <= hi
+
+            if not products:
+                _loan_out = None  # nothing configured; let the knowledge base answer
+            elif amount is not None and product is None:
+                # We know the sum but not the purpose, and more than one product covers it.
+                # Ask the question a person would ask, rather than listing everything again.
+                _fitting = [pr for pr in products if _fits(pr)] or products
+                if len(_fitting) == 1:
+                    product = _fitting[0]
+                else:
+                    _names = ", ".join(pr.name.lower() for pr in _fitting[:-1])
+                    _last = _fitting[-1].name.lower()
+                    _loan_out = (
+                        f"{float(amount):,.0f} {_fitting[0].currency} is within reach on "
+                        f"{_names} and {_last}.\n\nWhat's it for? That decides which one fits, "
+                        "and I can work out the monthly cost from there.",
+                        [pr.name for pr in _fitting[:3]],
+                    )
+                    _loan_quoted = {"amount": str(amount), "product_key": None}
+            if _loan_out is None and not products:
+                pass
+            elif _loan_out is None and product is not None and amount is None:
+                # Purpose known, sum not. One question, not a list.
+                _lo = f"{float(product.min_amount):,.0f}" if product.min_amount is not None else None
+                _hi = f"{float(product.max_amount):,.0f}" if product.max_amount is not None else None
+                _range = f" We lend {_lo}–{_hi} {product.currency} on that." if _lo and _hi else ""
+                _loan_out = (
+                    f"The {product.name.lower()} is a good place to start.{_range}\n\n"
+                    "How much are you thinking of borrowing?",
+                    ["Speak to a loan manager", "What do I need to qualify?"],
+                )
+                _loan_quoted = {"amount": None, "product_key": product.product_key}
+            elif _loan_out is None and product is not None and amount is not None:
+                check = await loan_service.pre_check(
+                    db, bank=bank, customer=customer, product=product, amount=amount,
+                    term_months=loan_chat.extract_term_months(message),
+                )
+                if not check.blocked:
+                    meta = dict(session.metadata_ or {})
+                    meta["pending_loan_application"] = {
+                        "product_key": product.product_key,
+                        "amount": str(check.amount),
+                        "term_months": check.term_months,
+                        "asked_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                    session.metadata_ = meta
+                    flag_modified(session, "metadata_")
+                _loan_quoted = {
+                    "product_key": product.product_key,
+                    "amount": str(check.amount),
+                    "term_months": check.term_months,
+                }
+                # The estimate, then what they will actually be asked for, then the offer of a
+                # person. The requirements were already on every product and had never once been
+                # said out loud — a customer asking "how will I know if I qualify" was told the
+                # assistant did not have the details, while the details sat in the row it had
+                # just read.
+                _body = loan_service.describe(check)
+                # describe() closes with "Shall I put an application in for you?". Offering a
+                # loan manager straight after leaves two different questions in one reply and
+                # the customer answering neither. The person is the better next step here —
+                # they can actually decide — so that question replaces it.
+                _body = _body.replace(" Shall I put an application in for you?", "")
+                # describe() already lists the documents and age/tenure rules under "what I
+                # can't check", so repeating them here said everything twice.
+                _body += (
+                    "\n\nI can't approve anything myself — that's a decision for a lending "
+                    "officer who can see your full picture. Would you like to speak to a loan "
+                    "manager, or shall I put the application in for you?"
+                )
+                _loan_out = (
+                    _body,
+                    ["Speak to a loan manager", "Yes, apply"] if not check.blocked
+                    else ["Talk to an agent", "Tell me about loans"],
+                )
+            elif _loan_out is None and loan_chat.asks_about_eligibility(message) and products:
+                # "Am I eligible?" / "what do I need?" with nothing chosen yet. Answer the
+                # question across the whole range, then ask the one thing that narrows it.
+                lines = ["It depends on the loan, but here's what we ask for across the board:", ""]
+                for pr in products:
+                    docs = (pr.requirements or {}).get("documents") or []
+                    need = []
+                    if pr.min_age:
+                        need.append(f"{pr.min_age}+")
+                    if pr.min_months_as_customer:
+                        need.append(f"{pr.min_months_as_customer} months with us")
+                    need += list(docs[:3])
+                    lines.append(
+                        f"• **{pr.name}** — {', '.join(need) if need else 'ask us for terms'}"
+                    )
+                lines += [
+                    "",
+                    "Nothing here is a decision — a lending officer makes that once they can see "
+                    "your income and commitments. Tell me how much you're after and what it's "
+                    "for, and I'll show you the monthly cost and what you'd need to bring.",
+                ]
+                _loan_out = ("\n".join(lines),
+                             ["Speak to a loan manager", "Personal loan", "Home loan"])
+                _loan_quoted = {"amount": None, "product_key": None}
+            elif _loan_out is None:
+                lines = ["Here's what we lend:", ""]
+                for pr in products:
+                    bits = []
+                    if pr.min_amount is not None and pr.max_amount is not None:
+                        bits.append(f"{float(pr.min_amount):,.0f}–{float(pr.max_amount):,.0f} {pr.currency}")
+                    if pr.annual_rate_pct is not None:
+                        bits.append(f"{float(pr.annual_rate_pct):g}% a year")
+                    if pr.max_term_months:
+                        bits.append(f"up to {pr.max_term_months} months")
+                    lines.append(f"• **{pr.name}** — {', '.join(bits) if bits else 'ask us for terms'}")
+                lines += ["", "Tell me how much you're thinking of and over how long, and I'll "
+                              "work out what it would cost."]
+                _loan_out = ("\n".join(lines), ["Tell me about loans", "Talk to an agent"])
+
+        if _loan_out is not None:
+            ln_reply, ln_actions = _loan_out
+            # Remember the quote, so "what about 50,000" or "over 36 months" revises this one
+            # rather than starting from nothing.
+            if _loan_quoted:
+                _remember_topic(session, "loans", _loan_quoted)
+            else:
+                # A list or a status answer — still the loans subject, just nothing quoted yet.
+                _remember_topic(session, "loans", {"product_key": None})
+            db.add(ChatMessage(session_id=session.id, role="assistant", content=ln_reply,
+                               intent="LOAN", confidence=None))
+            _log_care_event({"kind": "care_reply", "source": "loans", "intent": "LOAN",
+                             "user_message": message, "has_customer": True})
+            set_turn_actions(ln_actions)
+            return {
+                "session_id": str(session_id),
+                "intent": "LOAN",
+                "response": ln_reply,
+                "escalate_to_human": False,
+                "suggested_actions": ln_actions,
+                "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        # "I was charged twice." Find the pair rather than list the account.
+        #
+        # Ahead of the transaction handlers for the same reason as the block below: one of them
+        # claimed this message (it mentions a transaction) and answered it by printing every
+        # payment on the account, which is precisely the scrolling the customer came here to
+        # avoid.
+        if duplicate_charges.looks_like_duplicate_claim(message):
+            try:
+                pairs = await duplicate_charges.find_pairs(
+                    db, tenant_id=bank.id, customer=customer
+                )
+            except Exception:  # noqa: BLE001 — never lose the turn over the search
+                pairs = []
+            dup_reply = duplicate_charges.describe(pairs)
+            dup_actions = (
+                ["Yes, raise a dispute", "No, that's fine"]
+                if pairs
+                else ["Talk to an agent", "Show my transactions"]
+            )
+            if pairs:
+                # Remember what was shown, so "yes" opens a dispute about these charges rather
+                # than about whatever the customer said last.
+                meta = dict(session.metadata_ or {})
+                meta["pending_duplicate_dispute"] = {
+                    "asked_at": datetime.now(timezone.utc).isoformat(),
+                    "refs": [
+                        r
+                        for p in pairs
+                        for r in (p["older"].external_tx_id, p["newer"].external_tx_id)
+                        if r
+                    ][:10],
+                }
+                session.metadata_ = meta
+                flag_modified(session, "metadata_")
+            db.add(
+                ChatMessage(
+                    session_id=session.id,
+                    role="assistant",
+                    content=dup_reply,
+                    intent="DUPLICATE_CHARGE",
+                    confidence=None,
+                )
+            )
+            _log_care_event(
+                {"kind": "care_reply", "source": "duplicate_charges",
+                 "intent": "DUPLICATE_CHARGE", "user_message": message,
+                 "pairs": len(pairs), "has_customer": True}
+            )
+            set_turn_actions(dup_actions)
+            return {
+                "session_id": str(session_id),
+                "intent": "DUPLICATE_CHARGE",
+                "response": dup_reply,
+                "escalate_to_human": False,
+                "suggested_actions": dup_actions,
+                "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        # Asked about money arriving. Ahead of every transaction handler, because those answer
+        # from outflow data and one of them was presenting a list of the customer's own card
+        # spending as the answer to "when was my last salary paid".
+        if _asks_about_money_coming_in(message):
+            try:
+                inbound_reply = await _inbound_answer(db, bank, customer, message)
+            except Exception:  # noqa: BLE001 — fall back to the honest decline, never fail
+                inbound_reply = None
+            # Two different outcomes deserve two different intents: the reporting needs to show
+            # how often this is answered versus declined, and one label for both hides exactly
+            # the number worth watching as banks start sending direction.
+            inbound_intent = "MONEY_IN" if inbound_reply else "INBOUND_UNAVAILABLE"
+            inbound_reply = inbound_reply or _no_inbound_reply(
+                (bank.tone_config or {}).get("bank_name") or "your bank"
+            )
+            inbound_actions = ["Show my transactions", "Talk to agent"]
+            db.add(
+                ChatMessage(
+                    session_id=session.id,
+                    role="assistant",
+                    content=inbound_reply,
+                    intent=inbound_intent,
+                    confidence=None,
+                )
+            )
+            _log_care_event(
+                {"kind": "care_reply", "source": "money_in",
+                 "intent": inbound_intent, "user_message": message, "has_customer": True}
+            )
+            set_turn_actions(inbound_actions)
+            return {
+                "session_id": str(session_id),
+                "intent": inbound_intent,
+                "response": inbound_reply,
+                "escalate_to_human": False,
+                "suggested_actions": inbound_actions,
+                "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        # "Book me a meeting with an account officer." A direct request, before any of the
+        # question-answering paths get near it — this used to reach the knowledge-base fallback
+        # and come back as a quoted article about account types.
+        if care_booking_flow.wants_booking(message) and not care_booking_flow.has_pending_booking(session):
+            try:
+                # Hand the booking flow the subject already under discussion. A customer who
+                # has just been quoted a home loan and says "speak to a loan manager" means
+                # that loan — not the savings and investment products that share the
+                # specialist catalogue.
+                _bk_topic = _current_topic(session)
+                _bk_hint = None
+                if _bk_topic and _bk_topic.get("topic") == "loans":
+                    _bk_key = (_bk_topic.get("data") or {}).get("product_key")
+                    if _bk_key:
+                        _bk_prod = await loan_service.find_product(
+                            db, bank.id, str(_bk_key).replace("_", " ")
+                        )
+                        _bk_hint = _bk_prod.name if _bk_prod is not None else str(_bk_key).replace("_", " ")
+                    else:
+                        # No product settled on yet, but the subject is borrowing: prefer the
+                        # lending side of the catalogue over savings and investments.
+                        # Generic lending words only. Naming "home" or "personal" here would
+                        # not narrow the catalogue, it would choose from it — picking a product
+                        # the customer never mentioned. A bank with several lending specialists
+                        # should still be asked which; a bank with one goes straight there.
+                        _bk_hint = "loan loans borrowing lending credit finance"
+                started = await care_booking_flow.start_from_request(
+                    db, session=session, bank=bank, message=message, context_hint=_bk_hint
+                )
+            except Exception:  # noqa: BLE001 — never lose the turn over an optional path
+                started = None
+            if started is not None:
+                br_reply, br_actions = started
+                db.add(
+                    ChatMessage(
+                        session_id=session.id,
+                        role="assistant",
+                        content=br_reply,
+                        intent="ADVISOR_BOOKING",
+                        confidence=None,
+                    )
+                )
+                _log_care_event(
+                    {"kind": "care_reply", "source": "booking_request",
+                     "intent": "ADVISOR_BOOKING", "user_message": message, "has_customer": True}
+                )
+                set_turn_actions(br_actions)
+                return {
+                    "session_id": str(session_id),
+                    "intent": "ADVISOR_BOOKING",
+                    "response": br_reply,
+                    "escalate_to_human": False,
+                    "suggested_actions": br_actions,
+                    "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+                }
+
+        bl_kind = booking_lookup.wants_booking_status(
+            message,
+            just_booked=bool((session.metadata_ or {}).get("last_booking_reference")),
+        )
+        if bl_kind:
+            bl = await booking_lookup.answer(
+                db,
+                tenant_id=bank.id,
+                customer_external_id=customer.external_id,
+                message=message,
+                kind=bl_kind,
+            )
+            if bl is not None:
+                bl_reply, bl_actions = bl
+                _remember_topic(session, "bookings", {"kind": bl_kind})
+                db.add(
+                    ChatMessage(
+                        session_id=session.id,
+                        role="assistant",
+                        content=bl_reply,
+                        intent="BOOKING_STATUS",
+                        confidence=None,
+                    )
+                )
+                _log_care_event(
+                    {"kind": "care_reply", "source": "booking_lookup",
+                     "intent": "BOOKING_STATUS", "user_message": message,
+                     "question_kind": bl_kind, "has_customer": True}
+                )
+                set_turn_actions(bl_actions)
+                return {
+                    "session_id": str(session_id),
+                    "intent": "BOOKING_STATUS",
+                    "response": bl_reply,
+                    "escalate_to_human": False,
+                    "suggested_actions": bl_actions,
+                    "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+                }
 
         card_action = await maybe_card_action_reply(db, bank, customer, session, message)
         if card_action is not None:
@@ -6296,7 +11020,7 @@ async def _handle_chat_deterministic(
                 "processing_time_ms": int((time.perf_counter() - t0) * 1000),
             }
 
-        bank_info_kind = _bank_info_question_kind(message)
+        bank_info_kind = _bank_info_kind_for(message, bank)
         if bank_info_kind is not None:
             bi_reply = await _bank_info_reply(db, bank, message, kind=bank_info_kind)
             db.add(
@@ -6497,6 +11221,10 @@ async def _handle_chat_deterministic(
         # transaction handlers, which would otherwise answer a money question with a list.
         if _wants_spend_total(message):
             sp_reply, sp_pdf = await _spend_reply(db, bank, customer, message)
+            # Spending is its own handler, separate from the transaction listings, and it was
+            # the one recording nothing — so "and last month" after a spend total had no
+            # subject to continue and fell through to the knowledge base.
+            _remember_topic(session, "spend", {"asked": message[:120]})
             db.add(
                 ChatMessage(session_id=session.id, role="assistant", content=sp_reply,
                             intent="SPEND_SUMMARY", confidence=None)
@@ -6608,6 +11336,9 @@ async def _handle_chat_deterministic(
     analytics = await _maybe_tx_analytics_reply(db, bank, customer, session, message)
     if analytics is not None:
         analytics_reply, pdf_url = analytics
+        # Remember the period, so "and last month" or "show more" continues this answer rather
+        # than being read as a fresh, periodless question.
+        _remember_topic(session, "transactions", {"asked": message[:120]})
         assistant_msg = ChatMessage(
             session_id=session.id,
             role="assistant",
@@ -6684,11 +11415,51 @@ async def _handle_chat_deterministic(
         max_suggestions=max_suggestions,
         model_artifact_uri=model_artifact_uri,
     )
+    # A product answer is the moment to offer a person.
+    #
+    # This is where the assistant used to finish with "visit the app under Products, check our
+    # website, or call us" — a dead end at the exact moment the customer has qualified
+    # themselves. If the bank has named someone for this product, offer them by name instead.
+    #
+    # Only when a specialist actually exists: the alternative is offering to book an adviser
+    # the bank has not got, and having to walk it back a turn later.
+    if intent and not escalate and customer is not None:
+        try:
+            specialist, resolved_label = await advisor_booking.find_specialist(db, bank.id, intent)
+            if specialist is not None and not care_booking_flow.has_pending_booking(session):
+                # The bank's own published name for the product, not the intent id. A customer
+                # who asked about home loans is offered "our home loans adviser"; being offered
+                # a "mortgage" adviser makes them wonder whether they were understood, and
+                # names a product they were never shown on the bank's own list.
+                label = resolved_label or intent.replace("_", " ").capitalize()
+                reply = reply.rstrip() + care_booking_flow.offer(
+                    session,
+                    product_key=intent,
+                    product_label=label,
+                    specialist_name=specialist.full_name,
+                )
+                suggested_actions = ["Yes, book it", "Not now"] + [
+                    a for a in (suggested_actions or []) if a.lower() not in ("yes, book it", "not now")
+                ][:2]
+        except Exception:  # noqa: BLE001 — an offer is a bonus; never fail the answer for it
+            pass
+
     # Captured here, before anything rewrites the opening. _is_unresolved_reply matches on
     # startswith, and the first-turn greeting below prepends "Hi Kay — ", so asking it later
     # returns False for a reply that plainly is the "Did you mean…" fallback. That silently
     # switched off the general-chat path for the first message of every session — the one
     # message most likely to be a greeting or an off-topic opener.
+    # The customer signed off. Add the feedback question to the goodbye rather than sending a
+    # separate message — two bubbles to close a conversation is one too many — and only ever once
+    # per conversation, because a bot that chases feedback is worse than one that never asks.
+    if _take_closing_turn() and not care_feedback.already_asked(session):
+        reply = reply.rstrip() + (
+            "\n\nBefore you go — how did I do? A word or a score out of 5 is plenty."
+        )
+        care_feedback.mark_asked(session, source="after_chat")
+        care_feedback.note_asked(session)
+        suggested_actions = _take_turn_actions(["Great", "Could be better"])
+
     was_unresolved = _is_unresolved_reply(reply)
     # ---- Human handoff: record it, then say only what actually happened -------------------
     # The rules engine can only raise a flag; it is synchronous and has no database. So the
@@ -6774,6 +11545,18 @@ async def _handle_chat_deterministic(
     # Only fires on an unresolved reply, so it can never override a matched intent, and only
     # on a chunk the encoder actually ranked as relevant (retrieval returns nothing when
     # nothing is similar). The passage is quoted, never paraphrased.
+    # A sign-off gets a sign-off. Checked before the knowledge base, which would otherwise
+    # answer "Done" with whatever article the retriever ranked highest for it.
+    if was_unresolved and _is_bare_acknowledgement(message):
+        reply = "Anytime. I'm here if anything else comes up."
+        intent = "ACKNOWLEDGEMENT"
+        suggested_actions = ["Show my transactions", "Talk to agent"]
+        escalate = False
+        was_unresolved = False
+        _log_care_event(
+            {"kind": "care_reply", "source": "acknowledgement", "intent": "ACKNOWLEDGEMENT"}
+        )
+
     if was_unresolved and chunks:
         passage = _rag_snippet(chunks)
         if passage:

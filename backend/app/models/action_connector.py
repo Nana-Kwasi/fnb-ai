@@ -20,7 +20,16 @@ credential, so a database dump — or this row on an admin screen — never expo
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    JSON,
+    LargeBinary,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -44,13 +53,29 @@ CAPABILITY_ACCOUNT_PROFILE = "accounts.profile"
 # right for single-account customers and silently wrong for everyone else.
 CAPABILITY_ACCOUNT_LIST = "accounts.list"
 
+# Sending mail on the bank's behalf. Deliberately a connector like any other rather than a
+# separate email-settings table: every bank uses a different provider — Microsoft Graph, the
+# Gmail API, SendGrid, Mailgun, or their own relay — and they all reduce to "POST this JSON to
+# this URL with this credential", which is exactly what a connector already expresses.
+#
+# Mirror mode records the message and sends nothing, so a bank can watch what the assistant
+# would send before letting it reach their staff. Disabled means the assistant says it cannot
+# book rather than booking into a void.
+CAPABILITY_EMAIL_SEND = "notifications.email"
+
+# Send a payment fraud held, once its owner has said it was them. The bank keeps the held payment
+# and checks ownership; the platform only relays the customer's yes from the chat.
+CAPABILITY_PAYMENT_CONFIRM_HELD = "payments.confirm_held"
+
 KNOWN_CAPABILITIES = (
+    CAPABILITY_EMAIL_SEND,
     CAPABILITY_CARD_BLOCK,
     CAPABILITY_CARD_UNBLOCK,
     CAPABILITY_CARD_LIST,
     CAPABILITY_ACCOUNT_BALANCE,
     CAPABILITY_ACCOUNT_PROFILE,
     CAPABILITY_ACCOUNT_LIST,
+    CAPABILITY_PAYMENT_CONFIRM_HELD,
 )
 
 MODE_LIVE = "live"
@@ -87,6 +112,13 @@ class TenantActionConnector(Base):
     auth_header: Mapped[str | None] = mapped_column(String(60), nullable=True)
     # NAME of the environment variable holding the credential — never the credential.
     secret_env: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    # The credential itself, encrypted (see services/secret_box). Write-only across the API:
+    # no endpoint returns it. Used only when the environment variable above is not set, so a
+    # deployment that manages secrets outside the database keeps doing exactly that.
+    secret_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    secret_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     # Dotted path to the card status in the bank's response, e.g. "data.card.status".
     # Optional: a 2xx alone is taken as success when this is not set.

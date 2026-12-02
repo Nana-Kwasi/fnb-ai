@@ -20,7 +20,8 @@ from reportlab.pdfgen import canvas
 from sqlalchemy import and_, cast, func, select, Text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.platform_deps import AdminContext, ensure_tenant_access, require_platform_roles
+from app.auth.permissions import REPORTS_MANAGE, REPORTS_VIEW
+from app.auth.platform_deps import AdminContext, ensure_tenant_access, require_capability
 from app.config import settings
 from app.database import get_db
 from app.models.audit import AuditLog
@@ -177,7 +178,7 @@ def _kind_filter_clause(kind: str):
 @router.post("/jobs", response_model=ReportJobOut)
 async def create_report_job(
     payload: ReportJobCreateIn,
-    admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, admin, payload.tenant_id)
@@ -204,7 +205,7 @@ async def create_report_job(
 @router.get("/jobs/{job_id}", response_model=ReportJobOut)
 async def get_report_job(
     job_id: uuid.UUID,
-    admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     job = await db.get(ReportJob, job_id)
@@ -225,7 +226,7 @@ async def list_report_jobs(
     to_date: str | None = Query(None),
     sort_by: str = Query("created_at"),
     sort_dir: str = Query("desc"),
-    admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, admin, tenant_id)
@@ -281,7 +282,7 @@ async def list_report_jobs(
 @router.get("/presets", response_model=list[ReportPresetOut])
 async def list_report_presets(
     tenant_id: uuid.UUID,
-    admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, admin, tenant_id)
@@ -298,7 +299,7 @@ async def list_report_audit(
     tenant_id: uuid.UUID,
     limit: int = Query(30, ge=1, le=200),
     event_type: str | None = Query(None),
-    admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, admin, tenant_id)
@@ -316,7 +317,7 @@ async def list_report_audit(
 async def download_report_audit_pdf(
     audit_id: int,
     tenant_id: uuid.UUID,
-    admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, admin, tenant_id)
@@ -423,7 +424,7 @@ async def download_report_audit_pdf(
 async def create_report_preset(
     payload: ReportPresetIn,
     tenant_id: uuid.UUID,
-    admin: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, admin, tenant_id)
@@ -473,7 +474,7 @@ async def create_report_preset(
 async def update_report_preset(
     preset_id: uuid.UUID,
     payload: ReportPresetIn,
-    admin: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     preset = await db.get(ReportPreset, preset_id)
@@ -521,7 +522,7 @@ async def update_report_preset(
 @router.delete("/presets/{preset_id}")
 async def delete_report_preset(
     preset_id: uuid.UUID,
-    admin: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     preset = await db.get(ReportPreset, preset_id)
@@ -545,7 +546,7 @@ async def delete_report_preset(
 @router.post("/presets/{preset_id}/duplicate", response_model=ReportPresetOut)
 async def duplicate_report_preset(
     preset_id: uuid.UUID,
-    admin: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     preset = await db.get(ReportPreset, preset_id)
@@ -595,7 +596,7 @@ async def duplicate_report_preset(
 @router.post("/presets/{preset_id}/run", response_model=ReportJobOut)
 async def run_report_preset(
     preset_id: uuid.UUID,
-    admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     preset = await db.get(ReportPreset, preset_id)
@@ -632,7 +633,7 @@ async def run_report_preset(
 @router.post("/jobs/{job_id}/cancel", response_model=ReportJobOut)
 async def cancel_report_job(
     job_id: uuid.UUID,
-    admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     job = await db.get(ReportJob, job_id)
@@ -652,7 +653,7 @@ async def cancel_report_job(
 @router.post("/jobs/{job_id}/retry", response_model=ReportJobOut)
 async def retry_report_job(
     job_id: uuid.UUID,
-    admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     prev = await db.get(ReportJob, job_id)
@@ -679,7 +680,7 @@ async def retry_report_job(
 async def sign_download_url(
     job_id: uuid.UUID,
     format: str = Query(..., pattern="^(pdf|xlsx)$"),
-    admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     job = await db.get(ReportJob, job_id)

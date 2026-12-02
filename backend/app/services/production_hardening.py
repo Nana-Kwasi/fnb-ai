@@ -50,6 +50,50 @@ def collect_policy_profile_violations(s: Settings) -> list[str]:
     return bad
 
 
+#: Secrets that ship with a working placeholder value. A missing environment variable leaves the
+#: placeholder in place, the service starts, and nothing looks wrong — which is the failure mode
+#: this whole module exists to prevent. Each entry is (settings attribute, env var name, the
+#: placeholder to refuse).
+_PLACEHOLDER_SECRETS = (
+    ("secret_key", "SECRET_KEY", "change-me-in-production"),
+    ("care_jwt_secret", "CARE_JWT_SECRET", "dev-care-secret-change-me"),
+)
+
+
+def collect_secret_violations(s: Settings) -> list[str]:
+    """Secrets that are absent, or still the value the repository ships.
+
+    Separated from the profile checks because these are not a matter of policy. A service
+    signing tokens with "dev-care-secret-change-me" is not running a weaker profile; it is
+    running with a signing key that is printed in the source code.
+    """
+    import os
+
+    bad: list[str] = []
+    for attr, env_name, placeholder in _PLACEHOLDER_SECRETS:
+        value = (getattr(s, attr, "") or "").strip()
+        if not value:
+            bad.append(f"{env_name} must be set")
+        elif value == placeholder:
+            bad.append(f"{env_name} is still the placeholder shipped in the repository")
+
+    # The shared secret the platform presents to core banking. Unset means the ledger's
+    # service routes — balance, profile, transactions, card block — answer anyone who can
+    # reach the port.
+    if not (os.getenv("CORE_BANKING_SERVICE_KEY", "") or "").strip():
+        bad.append(
+            "CORE_BANKING_SERVICE_KEY must be set: without it the core banking service routes "
+            "are unauthenticated"
+        )
+
+    # Connector credentials are encrypted at rest with this key; it falls back to SECRET_KEY,
+    # which is acceptable, but not when SECRET_KEY is itself unset.
+    if not (getattr(s, "connector_secret_key", "") or getattr(s, "secret_key", "") or "").strip():
+        bad.append("CONNECTOR_SECRET_KEY (or SECRET_KEY) must be set to encrypt stored connector credentials")
+
+    return bad
+
+
 def collect_production_violations(s: Settings) -> list[str]:
     env = (s.environment or "").strip().lower()
     if env != "production":
@@ -66,9 +110,7 @@ def collect_production_violations(s: Settings) -> list[str]:
         bad.append(
             "ALLOW_MODEL_FALLBACK should be false in production unless MODEL_FALLBACK_ALLOWLIST_TENANTS is an explicit break-glass allowlist"
         )
-    sk = (s.secret_key or "").strip()
-    if not sk or sk == "change-me-in-production":
-        bad.append("SECRET_KEY must be set to a non-default value")
+    bad.extend(collect_secret_violations(s))
     if s.debug:
         bad.append("DEBUG must be false in production")
     if s.admin_legacy_token_auth:
@@ -87,7 +129,27 @@ def collect_production_violations(s: Settings) -> list[str]:
     return bad
 
 
+def collect_signing_key_violations(s: Settings) -> list[str]:
+    """Checked in production whether or not ENFORCE_PRODUCTION_HARDENING is on.
+
+    The signing key is not a hardening option: a production process signing platform JWTs with
+    an empty, placeholder or guessable key lets anyone mint an owner token.
+    """
+    env = (s.environment or "").strip().lower()
+    if env != "production":
+        return []
+    sk = (s.secret_key or "").strip()
+    if not sk or sk == "change-me-in-production":
+        return ["SECRET_KEY must be set to a non-default value in production"]
+    if len(sk) < 32:
+        return ["SECRET_KEY must be at least 32 characters in production"]
+    return []
+
+
 def assert_production_hardening(s: Settings) -> None:
+    key_violations = collect_signing_key_violations(s)
+    if key_violations:
+        raise RuntimeError("Production hardening failed:\n- " + "\n- ".join(key_violations))
     violations = collect_production_violations(s)
     if violations:
         msg = "Production hardening failed:\n- " + "\n- ".join(violations)

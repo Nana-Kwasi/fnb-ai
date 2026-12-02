@@ -16,6 +16,12 @@ from app.auth.legacy_admin import (
     load_admin_rbac,
     resolve_legacy_x_admin_token,
 )
+from app.auth.permissions import (
+    capabilities_for,
+    has_capability,
+    normalise_role,
+    satisfies_legacy_roles,
+)
 from app.auth.provider import authenticate_token_via_provider
 from app.config import settings
 from app.database import get_db
@@ -31,9 +37,23 @@ class AdminContext:
     role: str
     actor_id: str
     legacy: bool
+    #: Session opened with a second factor. Required to approve two-person security changes.
+    mfa: bool = False
 
     def to_audit_actor(self) -> str:
         return self.actor_id
+
+    @property
+    def capabilities(self) -> frozenset[str]:
+        """What this caller may do, derived from their role.
+
+        Legacy X-Admin-Token callers keep the breadth their configured role implies; they
+        predate functional roles and are used by scripts and the fleet dashboard.
+        """
+        return capabilities_for(self.role)
+
+    def can(self, capability: str) -> bool:
+        return has_capability(self.role, capability)
 
 
 def hash_password(password: str) -> str:
@@ -49,15 +69,18 @@ def verify_password(plain: str, hashed: str) -> bool:
         return False
 
 
-def create_access_token(*, user_id: uuid.UUID, email: str, role: str) -> str:
+def create_access_token(*, user_id: uuid.UUID, email: str, role: str, mfa: bool = False) -> str:
     minutes = max(5, int(settings.platform_jwt_expire_minutes))
-    exp = int((datetime.now(timezone.utc) + timedelta(minutes=minutes)).timestamp())
+    now = datetime.now(timezone.utc)
+    exp = int((now + timedelta(minutes=minutes)).timestamp())
     payload = {
         "sub": str(user_id),
         "email": email,
         "role": role,
         "exp": exp,
+        "iat": int(now.timestamp()),
         "typ": "platform",
+        "mfa": bool(mfa),
     }
     return jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM)
 
@@ -99,6 +122,13 @@ async def resolve_admin_context(
                     user = await _load_user_by_email(db, auth.email)
                 if not user:
                     raise HTTPException(status_code=401, detail="User inactive or missing.")
+                # Revoked by time: a password change or "sign out everywhere" ends every session
+                # issued before it, including one a thief already holds.
+                cutoff = getattr(user, "sessions_valid_after", None)
+                if cutoff is not None:
+                    cutoff_ts = (cutoff if cutoff.tzinfo else cutoff.replace(tzinfo=timezone.utc)).timestamp()
+                    if auth.iat is None or auth.iat < int(cutoff_ts):
+                        raise HTTPException(status_code=401, detail="Session has been revoked; sign in again.")
                 role = str(auth.role or user.role).lower()
                 if role != user.role.lower():
                     role = user.role.lower()
@@ -108,6 +138,7 @@ async def resolve_admin_context(
                     role=role,
                     actor_id=str(user.id),
                     legacy=False,
+                    mfa=bool(auth.mfa),
                 )
             except (ValueError, TypeError) as exc:
                 raise HTTPException(status_code=401, detail="Invalid or expired token.") from exc
@@ -118,7 +149,14 @@ async def resolve_admin_context(
             role, actor = leg
             return AdminContext(user_id=None, email=None, role=role, actor_id=actor, legacy=True)
 
-    if settings.debug and (not ADMIN_RBAC_JSON.exists()) and not (settings.admin_write_token or "").strip():
+    # Unauthenticated owner access for a bare local checkout. Never outside development: DEBUG
+    # left on in a deployed environment must not open the console to the internet.
+    if (
+        settings.debug
+        and (settings.environment or "").strip().lower() in {"development", "dev", "local", "test"}
+        and (not ADMIN_RBAC_JSON.exists())
+        and not (settings.admin_write_token or "").strip()
+    ):
         return AdminContext(None, None, "owner", "open-admin", True)
 
     raise HTTPException(status_code=401, detail="Authentication required.")
@@ -143,13 +181,46 @@ def require_platform_roles(required: set[str]) -> Callable:
         db: AsyncSession = Depends(get_db),
     ) -> AdminContext:
         ctx = await resolve_admin_context(db, authorization, x_admin_token)
-        if ctx.role not in required:
+        # Not a plain membership test any more. A fraud_manager is an editor in terms of how
+        # much they can change, so it must satisfy {"editor","owner"} — otherwise every one of
+        # the ~128 existing endpoints would 403 for the new roles and they could do nothing.
+        # See app/auth/permissions.py: this is the LEVEL check; the DOMAIN check is
+        # require_capability, applied where a domain boundary actually matters.
+        if not satisfies_legacy_roles(ctx.role, required):
             raise HTTPException(status_code=403, detail="Insufficient platform role.")
         # Platform administration is legitimately cross-tenant (onboarding, fleet-wide
         # dashboards), so no single app.tenant_id applies. Lift RLS for the remainder of
         # this transaction only, and only after the platform role has been verified
         # above. Scoped with is_local=true so it cannot leak to the next request that
         # reuses this pooled connection.
+        await db.execute(sa_text("SELECT set_config('app.rls_bypass', 'on', true)"))
+        return ctx
+
+    return _dep
+
+
+def require_capability(capability: str) -> Callable:
+    """Gate an endpoint on a capability rather than a role name.
+
+    Prefer this for anything that belongs to one domain. `require_platform_roles` answers
+    "is this person senior enough"; this answers "is this their job", and a fraud analyst
+    being unable to read customer conversations is the second question, not the first.
+    """
+
+    async def _dep(
+        authorization: str | None = Header(default=None, alias="Authorization"),
+        x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+        db: AsyncSession = Depends(get_db),
+    ) -> AdminContext:
+        ctx = await resolve_admin_context(db, authorization, x_admin_token)
+        if not ctx.can(capability):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Your role ({normalise_role(ctx.role)}) does not include {capability}.",
+            )
+        # Same reasoning as require_platform_roles: platform administration is legitimately
+        # cross-tenant, and this is lifted only after the capability has been verified, only
+        # for this transaction.
         await db.execute(sa_text("SELECT set_config('app.rls_bypass', 'on', true)"))
         return ctx
 

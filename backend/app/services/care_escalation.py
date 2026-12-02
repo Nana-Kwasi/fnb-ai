@@ -23,11 +23,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AuditLog, Customer, TenantBank
 from app.models.care_escalation import (
+    ESCALATION_QUEUES,
     MODE_CONTACT_ONLY,
     MODE_LIVE,
     MODE_QUEUE,
     PRIORITY_HIGH,
     PRIORITY_NORMAL,
+    QUEUE_CARE,
+    QUEUE_FRAUD,
     STATUS_OPEN,
     CareEscalation,
 )
@@ -194,6 +197,11 @@ async def create_escalation(
     channel: str | None,
     history: List[Dict[str, str]] | None,
     profile: Dict[str, Any] | None,
+    queue: str = QUEUE_CARE,
+    priority: str | None = None,
+    #: Extra case detail (e.g. the payment a fraud hold is about), merged in before the desk is
+    #: emailed so the notice can show it.
+    extra_context: Dict[str, Any] | None = None,
 ) -> CareEscalation | None:
     """Record a handoff request. Returns the row, or None if it could not be written.
 
@@ -209,13 +217,17 @@ async def create_escalation(
         customer_external_id=customer_external_id or (customer.external_id if customer else None),
         customer_id=customer.id if customer is not None else None,
         status=STATUS_OPEN,
-        priority=_priority_for(reason_intent, trigger_message, history),
+        # An explicit priority wins: an automatic fraud escalation already knows the payment was
+        # blocked, which is stronger evidence than anything that can be inferred from the wording
+        # of a chat message.
+        priority=priority or _priority_for(reason_intent, trigger_message, history),
         mode=mode,
+        queue=queue if queue in ESCALATION_QUEUES else QUEUE_CARE,
         reason_intent=(reason_intent or None),
         trigger_message=(trigger_message or None),
         channel=channel,
         transcript=_trim_transcript(history),
-        context=_agent_context(profile),
+        context={**_agent_context(profile), **(extra_context or {})},
     )
 
     # The code is random, so a clash is rare but not impossible; retry rather than fail the turn.
@@ -252,6 +264,23 @@ async def create_escalation(
             },
         )
     )
+
+    # Tell the desk somebody is waiting.
+    #
+    # Here rather than at the nine call sites, for the same reason the fraud check sits with the
+    # debit: a notification that each caller has to remember is a notification that one of them
+    # eventually will not. Every path that hands a customer to a human comes through this
+    # function, so this is the only place that has to be right.
+    #
+    # After the row is flushed and the audit entry written, so the email never announces a case
+    # that does not exist. It never raises and never blocks.
+    try:
+        from app.services import agent_notify
+
+        await agent_notify.notify_desk(db, bank, row)
+    except Exception:  # noqa: BLE001
+        logger.warning("care_escalation_notify_failed", exc_info=True)
+
     return row
 
 
@@ -343,6 +372,11 @@ def escalation_reply(bank: TenantBank, row: CareEscalation | None) -> str:
 # Absent means always open, and that default is deliberate: switching a tenant to ``queue`` mode is
 # already an explicit statement that somebody is watching, so hours are a narrowing of a promise
 # that has been made, never the thing that creates it.
+#
+# A call centre that runs around the clock says so explicitly with ``{"always": true}``. That is the
+# same behaviour as omitting the block, but it records the intent — otherwise "no hours configured"
+# and "we staff every hour of every day" look identical in the config, and the next person to touch
+# it cannot tell whether the schedule was decided or simply never filled in.
 _DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 # How far ahead to look for the next opening. Long enough to step over a holiday weekend without
 # looping forever on a schedule that is closed every day — which is a misconfiguration, and is
@@ -351,8 +385,15 @@ _NEXT_OPEN_HORIZON_DAYS = 14
 
 
 def _hours_config(bank: TenantBank) -> Dict[str, Any] | None:
+    """The schedule to enforce, or None when the queue is open around the clock."""
     cfg = (bank.tone_config or {}).get("escalation_hours")
-    if not isinstance(cfg, dict) or not isinstance(cfg.get("weekly"), dict):
+    if not isinstance(cfg, dict):
+        return None
+    if cfg.get("always") is True:
+        # Staffed 24/7. Returning None puts it on the same path as an unconfigured tenant, so
+        # there is exactly one always-open branch rather than two that can drift apart.
+        return None
+    if not isinstance(cfg.get("weekly"), dict):
         return None
     return cfg
 
@@ -375,6 +416,12 @@ def _window_for(cfg: Dict[str, Any], local: datetime) -> tuple[time, time] | Non
     try:
         start_h, start_m = (int(x) for x in str(raw[0]).split(":"))
         end_h, end_m = (int(x) for x in str(raw[1]).split(":"))
+        # "24:00" is how people write midnight-at-the-end-of-today, and it is not a valid `time`.
+        # Left unhandled it raised ValueError, which this function reports as "closed" — so a bank
+        # writing ["00:00","24:00"] to mean *always open* got a queue that was shut every hour of
+        # every day. Clamped to the last minute of the day instead.
+        if end_h >= 24:
+            end_h, end_m = 23, 59
         return time(start_h, start_m), time(end_h, end_m)
     except (ValueError, TypeError):
         return None
@@ -495,6 +542,19 @@ _LEAVE_HANDOFF_SHAPES = (
     "back to the bot",
     "talk to the bot",
     "cancel my request",
+    # Closing the case is a request addressed to the assistant, not to the agent handling it.
+    # Without these it was swallowed by the silent handoff and the customer got no reply at all
+    # to "can you close that ticket for me?" — a question only the assistant can act on.
+    "close that ticket",
+    "close this ticket",
+    "close my ticket",
+    "close the ticket",
+    "close that case",
+    "close this case",
+    "close my case",
+    "close the case",
+    "withdraw my complaint",
+    "withdraw the case",
 )
 
 
@@ -514,7 +574,10 @@ def handoff_receipt(row: CareEscalation | None, bank: TenantBank, waited_minutes
     reference = row.reference_code if row is not None else None
     ref_part = f" (**{reference}**)" if reference else ""
     if row is not None and row.assigned_to:
-        return f"Sent to {row.assigned_to.split('@')[0]}, who is on your case{ref_part}."
+        _name = (row.assigned_to or "").split("@")[0] if "@" in (row.assigned_to or "") else None
+        if _name:
+            return f"Sent to {_name}, who is on your case{ref_part}."
+        return f"Sent to the agent on your case{ref_part}."
     if waited_minutes >= UNCLAIMED_WARNING_MINUTES:
         contact = _support_contact(bank)
         where = contact.get("phone") or contact.get("email")
@@ -569,3 +632,59 @@ async def open_escalations_for_session(
 
 def touch(row: CareEscalation) -> None:
     row.updated_at = datetime.now(timezone.utc)
+
+
+async def open_escalations_for_customer(
+    db: AsyncSession, bank: TenantBank, customer_external_id: str, *, queue: str | None = None
+) -> List[CareEscalation]:
+    """Every still-open case this customer has, newest first — across all their chat sessions.
+
+    Session-scoped lookup was not enough. A customer who opened a case on Tuesday and comes back
+    on Thursday arrives in a new session, so the old case was invisible: the assistant either
+    queued a duplicate or, worse, refused on the strength of whichever single case happened to
+    be attached to the session it could see. What a person means by "my cases" is all of them.
+    """
+    conds = [
+        CareEscalation.tenant_id == bank.id,
+        CareEscalation.customer_external_id == str(customer_external_id),
+        CareEscalation.status.in_((STATUS_OPEN, "ASSIGNED")),
+    ]
+    if queue:
+        conds.append(CareEscalation.queue == queue)
+    return list(
+        (
+            await db.execute(
+                select(CareEscalation).where(*conds).order_by(CareEscalation.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+def describe_case(row: CareEscalation) -> str:
+    """One line a customer can recognise: reference, what it was about, when it was raised."""
+    when = row.created_at.strftime("%d %b") if row.created_at else "recently"
+    subject = (row.trigger_message or "").strip()
+    if len(subject) > 60:
+        subject = subject[:57].rstrip() + "…"
+    desk = "fraud team" if row.queue == QUEUE_FRAUD else "customer care"
+    bits = [f"**{row.reference_code}**", f"with {desk}", f"raised {when}"]
+    line = " · ".join(bits)
+    return f"{line}\n   “{subject}”" if subject else line
+
+
+async def close_escalation(
+    db: AsyncSession, row: CareEscalation, *, by_customer: bool = True
+) -> None:
+    """Withdraw a case at the customer's request.
+
+    Marked resolved rather than deleted: the agent inbox should show that it was closed and by
+    whom, not silently lose a row someone may already have started reading.
+    """
+    row.status = "RESOLVED"
+    row.resolution_note = "Closed at the customer's request." if by_customer else "Closed."
+    touch(row)
+    await db.flush()
+
+

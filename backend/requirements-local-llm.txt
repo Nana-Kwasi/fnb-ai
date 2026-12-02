@@ -1,0 +1,10 @@
+# Running the care model from a local GGUF file instead of a hosted endpoint.
+#
+# Install only when CARE_LLM_PROVIDER=local. The hosted path (CARE_LLM_PROVIDER=openai, which
+# covers DeepInfra, Bedrock and any OpenAI-compatible endpoint) needs none of this.
+#
+#   pip install -r requirements.txt -r requirements-local-llm.txt
+#
+# The model file itself is not in the build context and should not be: it is 4.1 GB, and an
+# image carrying it takes twenty minutes to deploy instead of two.
+llama-cpp-python==0.2.77

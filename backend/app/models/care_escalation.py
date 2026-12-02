@@ -57,6 +57,17 @@ PRIORITY_NORMAL = "NORMAL"
 PRIORITY_HIGH = "HIGH"
 ESCALATION_PRIORITIES = (PRIORITY_NORMAL, PRIORITY_HIGH)
 
+# Which desk owns the case.
+#
+# A bank does not have one queue. General support and fraud are different teams with different
+# authority — a care agent explains a charge, a fraud analyst can freeze an account and reverse a
+# payment — and mixing them means either the fraud team wades through balance questions or a
+# suspected-fraud case waits behind them. Same table, same take/reply/resolve machinery, one
+# column deciding whose screen it appears on.
+QUEUE_CARE = "care"
+QUEUE_FRAUD = "fraud"
+ESCALATION_QUEUES = (QUEUE_CARE, QUEUE_FRAUD)
+
 
 class CareEscalation(Base):
     __tablename__ = "care_escalations"
@@ -82,6 +93,11 @@ class CareEscalation(Base):
 
     status: Mapped[str] = mapped_column(String(20), default=STATUS_OPEN, nullable=False)
     priority: Mapped[str] = mapped_column(String(10), default=PRIORITY_NORMAL, nullable=False)
+    # Defaults to care so every case written before the fraud desk existed keeps appearing where
+    # its agents already look.
+    queue: Mapped[str] = mapped_column(
+        String(16), default=QUEUE_CARE, server_default=QUEUE_CARE, nullable=False
+    )
     mode: Mapped[str] = mapped_column(String(20), default=MODE_CONTACT_ONLY, nullable=False)
 
     # Why the customer is here: the intent the engine was on and the message that triggered it.

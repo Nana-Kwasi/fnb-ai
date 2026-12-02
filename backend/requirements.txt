@@ -30,10 +30,19 @@ imbalanced-learn==0.12.2
 joblib==1.5.3
 
 # ── NLP / LLM ───────────────────────────────────
-transformers==4.41.0
-torch>=2.2.0,<2.4
-sentence-transformers==3.0.0
-llama-cpp-python==0.2.77
+#
+# torch, transformers, sentence-transformers and llama-cpp-python have moved to optional
+# requirement files. They are 393 MB of a 1.2 GB install, and neither feature that needs them is
+# switched on in a hosted deployment:
+#
+#   requirements-embeddings.txt   the knowledge-base encoder and semantic intent routing.
+#                                 Needed only when CARE_KB_ENCODER_ENABLED=true.
+#   requirements-local-llm.txt    running the care model from a local GGUF instead of a hosted
+#                                 endpoint. Needed only when CARE_LLM_PROVIDER=local.
+#
+# Both are imported inside functions, not at module scope, so their absence costs nothing until
+# the feature is enabled — and when it is enabled without them, the code says which file to
+# install rather than raising ImportError from somewhere unhelpful.
 
 # ── RAG / LangChain ─────────────────────────────
 langchain==0.3.28

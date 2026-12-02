@@ -111,29 +111,85 @@ def render_template(template: str, values: dict[str, str], *, url_encode: bool) 
     return out
 
 
+#: Marker for a node the caller may not always have a value for. A dict carrying
+#: ``"_require": "logo_base64"`` is dropped from the request whenever that value is missing or
+#: empty, and the marker itself never reaches the provider.
+_OMIT = object()
+REQUIRE_KEY = "_require"
+
+
 def _render_json(node: Any, values: dict[str, str]) -> Any:
-    """Substitute placeholders through a JSON body, preserving non-string types."""
+    """Substitute placeholders through a JSON body, preserving non-string types.
+
+    A node may declare a value it depends on, and is dropped when that value is absent:
+
+        "attachments": [
+          {"_require": "logo_base64", "filename": "logo.png", "content": "{logo_base64}"}
+        ]
+
+    Without this an optional block has to be either always present or never, and "always" means
+    a bank with no logo sends an attachment with empty content — which providers reject, so one
+    missing logo would fail the whole booking email rather than just losing the picture.
+    """
     if isinstance(node, str):
         return render_template(node, values, url_encode=False)
     if isinstance(node, dict):
-        return {k: _render_json(v, values) for k, v in node.items()}
+        required = node.get(REQUIRE_KEY)
+        if isinstance(required, str) and not str(values.get(required) or "").strip():
+            return _OMIT
+        rendered = {
+            k: _render_json(v, values) for k, v in node.items() if k != REQUIRE_KEY
+        }
+        return {k: v for k, v in rendered.items() if v is not _OMIT}
     if isinstance(node, list):
-        return [_render_json(v, values) for v in node]
+        return [v for v in (_render_json(x, values) for x in node) if v is not _OMIT]
     return node
+
+
+def resolve_credential(connector: TenantActionConnector) -> str:
+    """The credential for this connector, from the environment or the encrypted column.
+
+    The environment wins. A deployment that already sets the variable keeps behaving exactly as
+    it did, and an operator using a secrets manager is never overridden by something a console
+    user typed months ago — the host is the more authoritative of the two, and silently
+    preferring the database would make that impossible to reason about.
+
+    Raises ConnectorMisconfigured when neither is usable, naming which, because "auth is
+    configured and no credential is present" is a deployment fault an operator can fix in
+    seconds once told and can hunt for hours when not.
+    """
+    env_name = (connector.secret_env or "").strip()
+    if env_name:
+        from_env = os.getenv(env_name, "")
+        if from_env:
+            return from_env
+
+    stored = getattr(connector, "secret_ciphertext", None)
+    if stored:
+        from app.services import secret_box
+
+        value = secret_box.decrypt(stored)
+        if value:
+            return value
+        raise ConnectorMisconfigured(
+            "the stored credential could not be decrypted — CONNECTOR_SECRET_KEY has probably "
+            "changed; re-enter it in the console"
+        )
+
+    if env_name:
+        raise ConnectorMisconfigured(
+            f"environment variable {env_name} is empty or unset, and no credential is stored"
+        )
+    raise ConnectorMisconfigured(
+        "auth is configured but no credential is stored and no secret_env is named"
+    )
 
 
 def _auth_headers(connector: TenantActionConnector) -> dict[str, str]:
     auth_type = (connector.auth_type or AUTH_NONE).lower()
     if auth_type == AUTH_NONE:
         return {}
-    env_name = (connector.secret_env or "").strip()
-    if not env_name:
-        raise ConnectorMisconfigured(f"auth_type '{auth_type}' requires secret_env to be set")
-    secret = os.getenv(env_name, "")
-    if not secret:
-        # Distinguished from "no auth configured": the operator intended a credential and it
-        # is absent from this environment, which is a deployment fault worth surfacing.
-        raise ConnectorMisconfigured(f"environment variable {env_name} is empty or unset")
+    secret = resolve_credential(connector)
     header = (connector.auth_header or _DEFAULT_AUTH_HEADERS.get(auth_type) or "Authorization").strip()
     if auth_type == AUTH_BEARER:
         return {header: f"Bearer {secret}"}
@@ -165,6 +221,114 @@ def extract_path(body: Any, dotted: str | None) -> Any | None:
     return node
 
 
+def _reject_detail(status: int, parsed: Any | None, raw: str) -> str:
+    """The status code plus whatever the provider said about it.
+
+    "bank returned HTTP 403" is true and useless. Every provider worth integrating explains a
+    refusal in the body, and that sentence is the whole diagnosis — Resend answers a 403 with
+    "You can only send testing emails to your own email address", which tells an administrator
+    to go and verify a domain. Without it the console shows a bare status code and the only way
+    to find out why a booking failed is to reproduce it by hand with curl.
+
+    Truncated, because this is stored on the booking row and rendered in a table cell, and some
+    providers answer with a whole HTML error page.
+    """
+    said = ""
+    if isinstance(parsed, dict):
+        for key in ("message", "error", "detail", "description", "error_description"):
+            v = parsed.get(key)
+            if isinstance(v, str) and v.strip():
+                said = v.strip()
+                break
+            if isinstance(v, dict):
+                inner = v.get("message") or v.get("detail")
+                if isinstance(inner, str) and inner.strip():
+                    said = inner.strip()
+                    break
+    if not said:
+        text = " ".join(str(raw or "").split())
+        if text and not text.lstrip().startswith("<"):
+            said = text
+    base = f"bank returned HTTP {status}"
+    return f"{base}: {said[:300]}" if said else base
+
+
+async def _execute_smtp(
+    connector: TenantActionConnector,
+    values: dict[str, str],
+    url: str,
+    *,
+    idempotency_key: str,
+) -> ConnectorCall:
+    """Deliver the rendered body over SMTP, reporting in the HTTP path's shape.
+
+    No retries. An SMTP failure is authentication, a refused recipient or a refused
+    connection — none of which a second identical attempt fixes, and a resend that *did*
+    succeed would deliver the message twice, because SMTP has no idempotency key.
+    """
+    import asyncio
+
+    from app.services import email_smtp
+    from app.services.email_smtp import SmtpMisconfigured
+
+    t0 = time.perf_counter()
+    try:
+        body = _render_json(dict(connector.request_template or {}), values) or {}
+        credentials = _smtp_credentials(connector)
+        ok, detail, recipients = await asyncio.to_thread(
+            email_smtp.send,
+            url,
+            body,
+            credentials=credentials,
+            timeout_s=max(0.5, (connector.timeout_ms or 15000) / 1000),
+            default_from=os.getenv("SMTP_FROM") or None,
+        )
+    except (ConnectorMisconfigured, SmtpMisconfigured) as exc:
+        _logger.error(
+            "bank_connector_misconfigured", capability=connector.capability, error=str(exc)
+        )
+        return ConnectorCall(
+            ok=False,
+            detail=f"connector misconfigured: {exc}",
+            idempotency_key=idempotency_key,
+            request_url=url,
+            request_method="SMTP",
+        )
+
+    call = ConnectorCall(
+        ok=ok,
+        detail=detail,
+        latency_ms=int((time.perf_counter() - t0) * 1000),
+        attempts=1,
+        idempotency_key=idempotency_key,
+        request_url=url,
+        request_method="SMTP",
+        # The credential never reaches this dict; only the account it authenticated as.
+        redacted_headers={"smtp_recipients": str(len(recipients))},
+    )
+    if ok:
+        _logger.info(
+            "bank_connector_smtp_sent",
+            capability=connector.capability,
+            recipients=len(recipients),
+            latency_ms=call.latency_ms,
+        )
+    else:
+        _logger.error(
+            "bank_connector_smtp_failed", capability=connector.capability, error=detail
+        )
+    return call
+
+
+def _smtp_credentials(connector: TenantActionConnector) -> str:
+    """``username:password`` for the SMTP login, from the connector's ``secret_env``.
+
+    Reuses the same field the HTTP auth path uses, so there is one place an operator looks
+    for "where does this connector's credential come from".
+    """
+    return resolve_credential(connector)
+
+
 async def execute(
     connector: TenantActionConnector,
     values: dict[str, str],
@@ -175,7 +339,17 @@ async def execute(
     import httpx
 
     try:
+        # Optional email fields default to empty. A template edit added "{cc}" and every sender
+        # that did not pass one — the adviser booking among them — failed with "unknown
+        # placeholder", silently, for weeks. A blank copy line is the right default.
+        if connector.capability == "notifications.email":
+            values = {"cc": "", "bcc": "", "reply_to": "", **values}
         url = render_template(connector.url_template, values, url_encode=True)
+        # SMTP is a separate transport, not a URL scheme httpx can speak. Branched here, before
+        # the https check, so an operator configures email the same way as everything else:
+        # one connector row, same request_template, only the URL differs.
+        if url.lower().startswith(("smtp://", "smtps://")):
+            return await _execute_smtp(connector, values, url, idempotency_key=idempotency_key)
         if not url.lower().startswith("https://"):
             # Plain HTTP would put a bank credential and a customer's card reference on the
             # wire in clear. Localhost is allowed so a bank's API can be stubbed in dev.
@@ -269,7 +443,7 @@ async def execute(
                 )
                 return call
 
-            call.detail = f"bank returned HTTP {resp.status_code}"
+            call.detail = _reject_detail(resp.status_code, parsed, resp.text)
             # 5xx is the bank having a bad time; retry. 4xx is the bank saying no, and
             # repeating a refused instruction only wastes the customer's time.
             if resp.status_code >= 500 and attempt < attempts_allowed:

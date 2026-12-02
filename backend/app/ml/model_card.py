@@ -34,6 +34,10 @@ def generate_model_card(
     bias_metrics: Dict[str, Any] | None,
     reject_inference_samples: int,
     training_duration_seconds: float,
+    # Everything needed to state what this model does on the real stream rather than on the
+    # labelled sample. Passed in as the whole metrics dict because the interesting fields are
+    # a package — a projected precision without the prevalence it assumes is not quotable.
+    deployment_projection: Dict[str, Any] | None = None,
     # How the validation set was actually separated from the training set. The card used to
     # assert a stratified 20% holdout regardless of what training did; once the split became
     # chronological the card was describing a methodology the model had not been through.
@@ -80,6 +84,52 @@ def generate_model_card(
             "calibration_method": "Isotonic regression + Platt scaling",
             "evaluation_set": validation_split,
             **({"validation_boundary": validation_boundary} if validation_boundary else {}),
+            # The operating-point metrics above are measured on the labelled holdout, which is
+            # fraud-enriched by analyst selection. State the recall/FPR they were actually read
+            # at, so nobody has to trust that the constraint was met exactly.
+            **{
+                k: v
+                for k, v in (deployment_projection or {}).items()
+                if k
+                in (
+                    "precision_at_recall80_actual_recall",
+                    "recall_at_fpr1pct_actual_fpr",
+                    "block_threshold",
+                    "holdout_tpr_at_threshold",
+                    "holdout_fpr_at_threshold",
+                    "holdout_fpr_upper95",
+                    "holdout_fpr_note",
+                    "holdout_prevalence",
+                    "n_holdout_negatives",
+                )
+            },
+        },
+        # The section a bank's model-risk function will turn to first. Holdout precision answers
+        # "how good is this on the rows we reviewed"; this answers "what will the fraud desk see
+        # on Monday", and those are different questions with answers an order of magnitude apart.
+        "deployment_projection": {
+            k: v
+            for k, v in (deployment_projection or {}).items()
+            if k
+            in (
+                "deployment_prevalence",
+                "deployment_prevalence_measurement",
+                "projected_precision_at_deployment",
+                "projected_alerts_per_10k_txns",
+                "projected_frauds_caught_per_10k_txns",
+                "projection_basis",
+                # What the block threshold ought to be given what a mistake costs, and how
+                # much that answer depends on the cost assumption. Advisory: it does not
+                # change the served threshold, it makes the current one arguable.
+                "threshold_policy",
+            )
+        }
+        or {
+            "status": "not_computed",
+            "note": (
+                "No deployment prevalence could be measured, so holdout precision must NOT be "
+                "read as a production hit rate."
+            ),
         },
         "feature_importances": (feature_importances or [])[:20],
         "bias_and_fairness": bias_metrics or {
@@ -92,6 +142,12 @@ def generate_model_card(
             "Reject inference pseudo-labels introduce uncertainty; confirmed labels are authoritative",
             "Model may underperform on brand-new merchants with no transaction history",
             "GNN embeddings are graph-cache based (1h TTL); network changes lag slightly",
+            "Training and validation rows are the ANALYST-LABELLED subset, which is enriched "
+            "with fraud relative to the live stream. AUC, being prevalence-independent, "
+            "transfers; precision does not. Use the deployment_projection section for any "
+            "estimate of alert volume or hit rate.",
+            "Where the holdout shows zero false positives, that is a sample-size limit rather "
+            "than a property of the model — see holdout_fpr_upper95 for the honest bound.",
         ],
         "ethical_considerations": [
             "Decisions triggering BLOCK or REQUEST_OTP must include SHAP reason codes for explainability",

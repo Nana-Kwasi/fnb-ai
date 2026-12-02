@@ -26,7 +26,18 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.legacy_admin import ADMIN_RBAC_JSON, admin_token_hash, load_admin_rbac, save_admin_rbac
+from app.auth.permissions import (
+    ADMIN_BANKS,
+    CARE_MANAGE,
+    CARE_VIEW,
+    FRAUD_MANAGE,
+    FRAUD_VIEW,
+    MODELS_MANAGE,
+    MODELS_VIEW,
+    REPORTS_VIEW,
+)
 from app.auth.platform_deps import (
+    require_capability,
     AdminContext,
     ensure_tenant_access,
     require_platform_roles,
@@ -40,6 +51,7 @@ from app.models.action_connector import (
     AUTH_NONE,
     CAPABILITY_CARD_BLOCK,
     CAPABILITY_CARD_UNBLOCK,
+    CAPABILITY_EMAIL_SEND,
     KNOWN_AUTH_TYPES,
     KNOWN_CAPABILITIES,
     KNOWN_MODES,
@@ -442,7 +454,7 @@ class GlobalPooledTrainingTriggerOut(BaseModel):
 @router.post("/onboard", response_model=OnboardOut)
 async def onboard_bank(
     payload: OnboardIn,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(ADMIN_BANKS)),
     db: AsyncSession = Depends(get_db),
 ):
     raw_key, key_hash, key_prefix = generate_api_key()
@@ -471,7 +483,7 @@ async def get_care_metrics(
         description="Restrict to one bank. Omit only for a platform-wide view — a bank's "
                     "own console should always pass it.",
     ),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(CARE_VIEW)),
     db: AsyncSession = Depends(get_db),
 ) -> CareMetricsOut:
     """Care health for a bank over the recent window.
@@ -494,7 +506,7 @@ async def list_training_uploads(
     model_type: str = Query(..., pattern="^(fraud|care)$"),
     tenant_id: str | None = Query(default=None),
     limit: int = Query(20, ge=1, le=200),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     rows = (
@@ -538,7 +550,7 @@ async def upload_training_file(
     contract_version: str = Form("v1"),
     tenant_id: str | None = Form(default=None),
     file: UploadFile = File(...),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     raw = await file.read()
@@ -949,7 +961,7 @@ def _save_care_retrain_reco_config(cfg: dict[str, float]) -> None:
 async def test_fraud_training_upload(
     upload_id: str = Form(...),
     sample_max: int = Form(120),
-    _admin: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     uid = uuid.UUID(upload_id)
@@ -980,7 +992,7 @@ async def test_fraud_training_upload(
 async def test_care_training_upload(
     upload_id: str = Form(...),
     sample_max: int = Form(300),
-    _admin: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     uid = uuid.UUID(upload_id)
@@ -1077,7 +1089,7 @@ async def test_fraud_external_file(
     use_default: bool = Form(False),
     save_as_default: bool = Form(False),
     schema_version: str = Form("fraud_holdout_v1"),
-    _admin: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     if sample_max < 50 or sample_max > 6000:
@@ -1129,7 +1141,7 @@ async def test_fraud_external_file(
 
 @router.get("/training/fraud/holdout-schemas", response_model=List[HoldoutSchemaOut])
 async def fraud_holdout_schemas(
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
 ):
     return [
         HoldoutSchemaOut(
@@ -1230,7 +1242,7 @@ async def fraud_validation_report(
     method: str = "holdout",
     block_threshold: float = 0.80,
     otp_threshold: float = 0.55,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     """Generate a downloadable fraud-model validation report (HTML) for a TRAINED upload.
@@ -1285,7 +1297,7 @@ async def fraud_validation_report(
 @router.get("/training/fraud/fairness-audit")
 async def fraud_fairness_audit(
     upload_id: str,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     """Generate a downloadable bias/fairness audit (HTML) for a TRAINED fraud upload. Slices the
@@ -1312,7 +1324,7 @@ async def fraud_fairness_audit(
 @router.get("/training/fraud/model-card")
 async def fraud_model_card(
     upload_id: str,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     """Generate a downloadable fraud model card (HTML) — the governance document a model-risk
@@ -1331,7 +1343,7 @@ async def fraud_model_card(
 @router.get("/training/fraud/model-card.pdf")
 async def fraud_model_card_pdf(
     upload_id: str,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     """Download the fraud model card as a PDF (for sharing with a model-risk committee)."""
@@ -1352,7 +1364,7 @@ async def fraud_model_card_pdf(
 @router.get("/training/care/validation-report")
 async def care_validation_report(
     upload_id: str,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     """Generate a downloadable care intent-model validation report (HTML) for a TRAINED upload.
@@ -1394,7 +1406,7 @@ async def care_validation_report(
 @router.get("/training/fraud/data-quality", response_model=FraudDataQualityOut)
 async def fraud_data_quality(
     upload_id: str = Query(...),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     uid = uuid.UUID(upload_id)
@@ -1484,7 +1496,7 @@ async def fraud_data_quality(
 @router.get("/training/care/data-quality", response_model=CareDataQualityOut)
 async def care_data_quality(
     upload_id: str = Query(...),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     uid = uuid.UUID(upload_id)
@@ -1591,7 +1603,7 @@ async def care_data_quality(
 
 @router.get("/training/care/retrain-reco-config", response_model=CareRetrainRecoConfigOut)
 async def get_care_retrain_reco_config(
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
 ):
     cfg = _load_care_retrain_reco_config()
     return CareRetrainRecoConfigOut(
@@ -1606,7 +1618,7 @@ async def update_care_retrain_reco_config(
     trust_green_min: float = Form(...),
     dup_green_max: float = Form(...),
     trust_amber_min: float = Form(...),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     if not (0.0 <= trust_green_min <= 1.0):
@@ -1631,7 +1643,7 @@ async def update_care_retrain_reco_config(
 
 @router.post("/training/care/retrain-reco-config/reset", response_model=CareRetrainRecoConfigOut)
 async def reset_care_retrain_reco_config(
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     prev = _load_care_retrain_reco_config()
@@ -1649,7 +1661,7 @@ async def reset_care_retrain_reco_config(
 @router.get("/training/care/label-mapping", response_model=CareLabelMapOut)
 async def care_upload_label_mapping(
     upload_id: str = Query(...),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     uid = uuid.UUID(upload_id)
@@ -1665,7 +1677,7 @@ async def trigger_training_from_upload(
     model_type: str,
     upload_id: str = Form(...),
     as_challenger: bool = Form(False),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     if model_type not in {"fraud", "care"}:
@@ -1737,7 +1749,7 @@ async def trigger_training_from_upload(
 async def trigger_global_pooled_training(
     model_type: str,
     upload_ids: str = Form(..., description="Comma-separated upload UUIDs (all global scope)"),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     if model_type not in {"fraud", "care"}:
@@ -1863,6 +1875,24 @@ async def upload_tenant_logo(
     return {"status": "ok", "logo_url": f"/api/v1/admin/tenants/{tenant_id}/logo"}
 
 
+@router.get("/public/tenants/{tenant_id}/logo")
+async def get_tenant_logo_public(
+    tenant_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+):
+    """The bank's logo, unauthenticated.
+
+    Needed because an email client fetches images anonymously — the authenticated route below
+    returns 401 to Gmail, so a branded email would render with a broken image. A logo is
+    public branding a bank puts on its own website; it is not a secret, and gating it behind
+    an admin token protects nothing while breaking every email that references it.
+
+    Only the logo. Nothing else about the tenant is exposed here, and an unknown or
+    logo-less tenant gets a plain 404 rather than a message confirming it exists.
+    """
+    return await _serve_tenant_logo(db, tenant_id)
+
+
 @router.get("/tenants/{tenant_id}/logo")
 async def get_tenant_logo(
     tenant_id: uuid.UUID,
@@ -1870,6 +1900,10 @@ async def get_tenant_logo(
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, _admin, tenant_id)
+    return await _serve_tenant_logo(db, tenant_id)
+
+
+async def _serve_tenant_logo(db: AsyncSession, tenant_id: uuid.UUID):
     bank = (await db.execute(select(TenantBank).where(TenantBank.id == tenant_id))).scalar_one_or_none()
     if not bank or not bank.logo_path:
         raise HTTPException(status_code=404, detail="Logo not found")
@@ -2482,7 +2516,7 @@ async def tenant_model_registration_status(
 @router.get("/tenants/{tenant_id}/fraud-policy", response_model=FraudPolicyOut)
 async def get_fraud_policy(
     tenant_id: uuid.UUID,
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(FRAUD_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, _admin, tenant_id)
@@ -2529,7 +2563,7 @@ async def get_fraud_policy(
 async def update_fraud_policy(
     tenant_id: uuid.UUID,
     payload: FraudPolicyUpdate,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(FRAUD_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, admin_ctx, tenant_id)
@@ -2549,6 +2583,37 @@ async def update_fraud_policy(
     for k, v in update.items():
         if v is not None:
             policy[k] = v
+    # Anything that loosens protection needs a second person. Shadow mode alone is allowed as a
+    # time-boxed break-glass (see security_governance).
+    from app.services import security_governance as _gov
+
+    _weak = _gov.weakening_reasons(prev_policy, policy)
+    _break_glass_only = _weak == ["shadow_mode switched on"]
+    if _weak and not _break_glass_only:
+        _req = await _gov.create_request(
+            db, tenant_id=tenant_id, kind=_gov.KIND_FRAUD_POLICY,
+            payload={"update": {k: v for k, v in update.items() if v is not None}, "weakens": _weak},
+            reason=(update.get("change_reason") if isinstance(update.get("change_reason"), str) else None)
+            or "Fraud policy change submitted from the console (loosens protection)",
+            actor=admin_ctx.actor_id,
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=202,
+            detail={
+                "code": "SECOND_APPROVAL_REQUIRED",
+                "message": "This change reduces fraud protection, so a second person must approve it.",
+                "weakens": _weak,
+                "request_id": str(_req.id),
+            },
+        )
+    if _break_glass_only:
+        policy = _gov.shadow_break_glass(policy, admin_ctx.actor_id)
+        from app.services.crisis_controls import _alert
+
+        _alert("fraud_shadow_break_glass", "critical",
+               {"tenant_id": str(tenant_id), "actor": admin_ctx.actor_id,
+                "expires_at": policy["shadow_mode_expires_at"]})
     bank.tone_config = {**(bank.tone_config or {}), "fraud_policy": policy}
     await db.flush()
     if policy != prev_policy:
@@ -2591,7 +2656,7 @@ async def update_fraud_policy(
 @router.post("/model-registry", response_model=ModelRegistryOut)
 async def create_model_registry_entry(
     payload: ModelRegistryIn,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     tenant_uuid = uuid.UUID(payload.tenant_id) if payload.tenant_id else None
@@ -2647,7 +2712,7 @@ async def list_model_registry_entries(
     model_type: str | None = Query(default=None, pattern="^(fraud|care)$"),
     status: str | None = Query(default=None, pattern="^(shadow|active|rollback|disabled)$"),
     limit: int = Query(100, ge=1, le=300),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_read_db),
     write_db: AsyncSession = Depends(get_db),
 ):
@@ -2672,7 +2737,7 @@ async def list_model_registry_entries(
 async def activate_model_registry_entry(
     entry_id: uuid.UUID,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     row = await db.get(ModelRegistry, entry_id)
@@ -2729,7 +2794,7 @@ async def activate_model_registry_entry(
 async def rollback_model_registry_entry(
     entry_id: uuid.UUID,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     current = await db.get(ModelRegistry, entry_id)
@@ -2796,7 +2861,7 @@ async def rollback_model_registry_entry(
 async def promote_challenger_model_registry_entry(
     entry_id: uuid.UUID,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     row = await db.get(ModelRegistry, entry_id)
@@ -2858,7 +2923,7 @@ async def promote_challenger_model_registry_entry(
 async def pause_model_registry_entry(
     entry_id: uuid.UUID,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     row = await db.get(ModelRegistry, entry_id)
@@ -2906,7 +2971,7 @@ async def pause_model_registry_entry(
 async def set_model_registry_canary_percent(
     entry_id: uuid.UUID,
     payload: CanaryPercentIn,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     row = await db.get(ModelRegistry, entry_id)
@@ -2936,7 +3001,7 @@ async def set_model_registry_canary_percent(
 @router.post("/tenant-mappers", response_model=TenantMapperOut)
 async def create_tenant_mapper(
     payload: TenantMapperIn,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     tenant_uuid = uuid.UUID(payload.tenant_id)
@@ -2989,7 +3054,7 @@ async def create_tenant_mapper(
 @router.post("/tenant-mappers/validate", response_model=MapperValidationOut)
 async def validate_tenant_mapper_payload(
     payload: MapperValidateIn,
-    _admin: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_MANAGE)),
 ):
     errors = validate_mapper_shape(
         model_type=payload.model_type,
@@ -3002,7 +3067,7 @@ async def validate_tenant_mapper_payload(
 @router.post("/tenant-mappers/dry-run", response_model=MapperDryRunOut)
 async def dry_run_tenant_mapper_payload(
     payload: MapperDryRunIn,
-    _admin: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_MANAGE)),
 ):
     canonical, errors = validate_and_dry_run(
         model_type=payload.model_type,
@@ -3019,7 +3084,7 @@ async def list_tenant_mappers(
     model_type: str | None = Query(default=None, pattern="^(fraud|care)$"),
     only_active: bool = Query(False),
     limit: int = Query(100, ge=1, le=300),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, _admin, tenant_id)
@@ -3040,7 +3105,7 @@ async def list_tenant_mappers(
 @router.post("/tenant-mappers/{mapper_id}/activate", response_model=TenantMapperOut)
 async def activate_tenant_mapper(
     mapper_id: uuid.UUID,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     row = await db.get(TenantMapper, mapper_id)
@@ -3087,7 +3152,7 @@ async def activate_tenant_mapper(
 @router.post("/calibration", response_model=CalibrationArtifactOut)
 async def create_calibration_artifact(
     payload: CalibrationArtifactIn,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     tenant_uuid = uuid.UUID(payload.tenant_id)
@@ -3140,7 +3205,7 @@ async def list_calibration_artifacts(
     model_type: str | None = Query(default=None, pattern="^(fraud|care)$"),
     model_version: str | None = Query(default=None),
     limit: int = Query(100, ge=1, le=300),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, _admin, tenant_id)
@@ -3163,7 +3228,7 @@ async def validate_calibration_holdout(
     artifact_id: uuid.UUID,
     upload_id: str = Form(...),
     sample_max: int = Form(400),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     row = await db.get(CalibrationArtifact, artifact_id)
@@ -3212,7 +3277,7 @@ async def validate_calibration_holdout(
 @router.post("/calibration/{artifact_id}/activate", response_model=CalibrationArtifactOut)
 async def activate_calibration_artifact(
     artifact_id: uuid.UUID,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     row = await db.get(CalibrationArtifact, artifact_id)
@@ -3275,7 +3340,7 @@ async def list_inference_traces(
     tenant_id: uuid.UUID,
     model_type: str | None = Query(default=None, pattern="^(fraud|care)$"),
     limit: int = Query(50, ge=1, le=300),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, _admin, tenant_id)
@@ -3304,7 +3369,7 @@ async def list_inference_traces(
 async def patch_inference_trace_human_feedback(
     trace_id: uuid.UUID,
     payload: TraceHumanFeedbackIn,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     row = await db.get(InferenceTrace, trace_id)
@@ -3343,7 +3408,7 @@ async def fraud_drift_monitor(
     tenant_id: uuid.UUID = Query(...),
     recent_limit: int = Query(600, ge=100, le=5000),
     baseline_limit: int = Query(3000, ge=500, le=10000),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, _admin, tenant_id)
@@ -3364,7 +3429,7 @@ async def fraud_drift_monitor(
 
 @router.get("/monitoring/deployment-readiness", response_model=DeploymentReadinessOut)
 async def deployment_readiness(
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
 ):
     issues = collect_production_violations(settings)
     return DeploymentReadinessOut(
@@ -3393,7 +3458,7 @@ async def model_kpis(
     tenant_id: uuid.UUID = Query(...),
     model_type: str = Query("fraud", pattern="^(fraud|care)$"),
     days: int = Query(30, ge=1, le=180),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, _admin, tenant_id)
@@ -3429,7 +3494,7 @@ async def model_kpis_history(
     model_type: str = Query("fraud", pattern="^(fraud|care)$"),
     window_days: int = Query(30, ge=1, le=180),
     limit: int = Query(60, ge=1, le=500),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, _admin, tenant_id)
@@ -3499,7 +3564,7 @@ async def run_model_guardrails_now(
 @router.get("/monitoring/challenger-policy", response_model=ChallengerPolicyOut)
 async def challenger_policy(
     tenant_id: uuid.UUID | None = Query(default=None),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     tenant_override = False
@@ -3530,7 +3595,7 @@ async def challenger_policy(
 async def update_challenger_policy(
     tenant_id: uuid.UUID = Query(...),
     payload: ChallengerPolicyUpdateIn = ...,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, admin_ctx, tenant_id)
@@ -3570,7 +3635,7 @@ async def update_challenger_policy(
 @router.delete("/monitoring/challenger-policy", response_model=ChallengerPolicyOut)
 async def reset_challenger_policy(
     tenant_id: uuid.UUID = Query(...),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, admin_ctx, tenant_id)
@@ -3906,7 +3971,7 @@ async def list_job_runs(
     job_name: str | None = Query(default=None),
     status: str | None = Query(default=None, pattern="^(started|success|failed)$"),
     limit: int = Query(100, ge=1, le=500),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_read_db),
 ):
     stmt = select(JobRun).order_by(JobRun.started_at.desc()).limit(limit)
@@ -3939,6 +4004,14 @@ class GuardrailsOut(BaseModel):
     enforce_production_hardening: bool
     shadow_scoring_global: bool
     shadow_scoring_tenant: bool | None = None
+    # The two switches that decide whether the fraud model can affect a payment. Both live in
+    # tone_config.fraud_policy, which is the single thing routers/fraud.py reads — so what this
+    # panel shows and what the authorisation path does cannot drift apart.
+    #   scoring on + shadow off  → enforcing
+    #   scoring on + shadow on   → judging, never stopping a payment
+    #   scoring off              → model not consulted at all
+    fraud_scoring_enabled: bool | None = None
+    fraud_shadow_mode: bool | None = None
     deploy_controlled: list[str]
     tenant_toggles: list[str]
 
@@ -3946,27 +4019,128 @@ class GuardrailsOut(BaseModel):
 @router.get("/monitoring/guardrails", response_model=GuardrailsOut)
 async def platform_guardrails(
     tenant_id: str | None = Query(None),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(FRAUD_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     """Show the state of platform safety guardrails (read-only — these are deploy-controlled)
     and per-tenant operational toggles like shadow scoring."""
     shadow_tenant = None
+    scoring_enabled: bool | None = None
+    shadow_mode: bool | None = None
     if tenant_id:
         try:
             tid = uuid.UUID(tenant_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid tenant_id.") from exc
         shadow_tenant = await get_tenant_flag(db, tid, "shadow_scoring", default=False)
+        bank = (
+            await db.execute(select(TenantBank).where(TenantBank.id == tid))
+        ).scalar_one_or_none()
+        pol = ((bank.tone_config or {}).get("fraud_policy") or {}) if bank else {}
+        scoring_enabled = bool(pol.get("scoring_enabled", True))
+        shadow_mode = bool(pol.get("shadow_mode", False))
     return GuardrailsOut(
         strict_mapper_enforcement=bool(settings.strict_mapper_enforcement),
         allow_model_fallback=bool(settings.allow_model_fallback),
         enforce_production_hardening=bool(settings.enforce_production_hardening),
         shadow_scoring_global=bool(settings.shadow_scoring_enabled),
         shadow_scoring_tenant=shadow_tenant,
+        fraud_scoring_enabled=scoring_enabled,
+        fraud_shadow_mode=shadow_mode,
         deploy_controlled=["strict_mapper_enforcement", "allow_model_fallback", "enforce_production_hardening"],
-        tenant_toggles=["shadow_scoring"],
+        tenant_toggles=["shadow_scoring", "fraud_scoring_enabled", "fraud_shadow_mode"],
     )
+
+
+class FraudEnforcementIn(BaseModel):
+    tenant_id: str
+    #: Master switch. False takes the fraud model out of the authorisation path entirely.
+    scoring_enabled: bool | None = None
+    #: Judge but never stop a payment. Ignored while scoring_enabled is False.
+    shadow_mode: bool | None = None
+
+
+@router.post("/monitoring/fraud-enforcement")
+async def set_fraud_enforcement(
+    payload: FraudEnforcementIn,
+    admin_ctx: AdminContext = Depends(require_capability(FRAUD_MANAGE)),
+    db: AsyncSession = Depends(get_db),
+):
+    """Switch fraud scoring on/off, or put it into shadow mode, for one tenant at runtime.
+
+    Deliberately separate from PUT /tenants/{id}/fraud-policy, which refuses to write unless a
+    fraud model is registered. That gate is right for tuning weights and wrong for these two:
+    switching something *off* must never be blocked by the state of the thing being switched
+    off, and the moment you most need this endpoint is the moment the model is misbehaving.
+    """
+    try:
+        tid = uuid.UUID(payload.tenant_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid tenant_id.") from exc
+    await ensure_tenant_access(db, admin_ctx, tid)
+    bank = (await db.execute(select(TenantBank).where(TenantBank.id == tid))).scalar_one_or_none()
+    if not bank:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+
+    policy = dict((bank.tone_config or {}).get("fraud_policy") or {})
+    prev = dict(policy)
+    if payload.scoring_enabled is not None:
+        policy["scoring_enabled"] = bool(payload.scoring_enabled)
+    if payload.shadow_mode is not None:
+        policy["shadow_mode"] = bool(payload.shadow_mode)
+        if not payload.shadow_mode:
+            policy.pop("shadow_mode_expires_at", None)
+    from app.services import security_governance as _gov
+
+    _weak = _gov.weakening_reasons(prev, policy)
+    if _weak and _weak != ["shadow_mode switched on"]:
+        _update = {k: v for k, v in (("scoring_enabled", payload.scoring_enabled),
+                                     ("shadow_mode", payload.shadow_mode)) if v is not None}
+        _req = await _gov.create_request(
+            db, tenant_id=tid, kind=_gov.KIND_FRAUD_POLICY,
+            payload={"update": _update, "weakens": _weak},
+            reason="Fraud enforcement change from the console (switches protection off)",
+            actor=admin_ctx.actor_id,
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=202,
+            detail={
+                "code": "SECOND_APPROVAL_REQUIRED",
+                "message": "Switching fraud scoring off needs a second person to approve. "
+                           "For an emergency, shadow mode is available to one person for "
+                           f"{_gov.SHADOW_BREAK_GLASS_HOURS} hours.",
+                "weakens": _weak,
+                "request_id": str(_req.id),
+            },
+        )
+    if _weak == ["shadow_mode switched on"]:
+        policy = _gov.shadow_break_glass(policy, admin_ctx.actor_id)
+        from app.services.crisis_controls import _alert
+
+        _alert("fraud_shadow_break_glass", "critical",
+               {"tenant_id": str(tid), "actor": admin_ctx.actor_id,
+                "expires_at": policy["shadow_mode_expires_at"]})
+    bank.tone_config = {**(bank.tone_config or {}), "fraud_policy": policy}
+    await db.flush()
+
+    if policy != prev:
+        await _audit_admin_change(
+            db,
+            "FRAUD_ENFORCEMENT_CHANGED",
+            {"tenant_id": payload.tenant_id, "prev": prev, "next": policy},
+            actor=admin_ctx.actor_id,
+        )
+    await db.commit()
+
+    scoring_on = bool(policy.get("scoring_enabled", True))
+    shadow_on = bool(policy.get("shadow_mode", False))
+    return {
+        "tenant_id": payload.tenant_id,
+        "scoring_enabled": scoring_on,
+        "shadow_mode": shadow_on,
+        "state": "off" if not scoring_on else ("shadow" if shadow_on else "enforcing"),
+    }
 
 
 class ShadowScoringToggleIn(BaseModel):
@@ -3977,7 +4151,7 @@ class ShadowScoringToggleIn(BaseModel):
 @router.post("/monitoring/shadow-scoring")
 async def set_shadow_scoring(
     payload: ShadowScoringToggleIn,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(FRAUD_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     """Turn challenger (shadow) scoring on/off for one tenant at runtime — no restart. Safe,
@@ -4002,7 +4176,7 @@ async def champion_challenger_kpis(
     model_type: str = Query("fraud", pattern="^(fraud|care)$"),
     window_hours: int = Query(24, ge=1, le=168),
     limit: int = Query(2000, ge=100, le=10000),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_read_db),
     write_db: AsyncSession = Depends(get_db),
 ):
@@ -4149,7 +4323,7 @@ async def isolation_readiness(
 
 @router.get("/monitoring/policy-profile", response_model=PolicyProfileOut)
 async def monitoring_policy_profile(
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(FRAUD_VIEW)),
 ):
     violations = collect_production_violations(settings)
     return PolicyProfileOut(
@@ -4411,7 +4585,7 @@ async def list_admin_audit_events(
     event_type: str | None = Query(default=None),
     tenant_id: str | None = Query(default=None),
     limit: int = Query(80, ge=1, le=300),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(REPORTS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     stmt = select(AuditLog).order_by(AuditLog.created_at.desc()).limit(limit * 8)
@@ -4443,7 +4617,7 @@ async def tenant_finetune_eligibility(
     model_type: str,
     tenant_id: uuid.UUID = Query(...),
     min_rows_required: int = Query(500, ge=100, le=100000),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     if model_type not in {"fraud", "care"}:
@@ -4496,7 +4670,7 @@ async def start_tenant_finetune(
     candidate_version: str = Form(...),
     artifact_uri: str = Form(...),
     auto_activate: bool = Form(False),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     if model_type not in {"fraud", "care"}:
@@ -4633,7 +4807,7 @@ async def start_tenant_finetune(
 
 @router.get("/training/fraud/model-lifecycle", response_model=FraudModelLifecycleOut)
 async def get_fraud_model_lifecycle(
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
 ):
     reg = _load_fraud_model_registry()
     return FraudModelLifecycleOut(**reg)
@@ -4643,7 +4817,7 @@ async def get_fraud_model_lifecycle(
 async def register_fraud_challenger(
     lgb_path: str | None = Form(None),
     sklearn_path: str | None = Form(None),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     reg = _load_fraud_model_registry()
@@ -4692,7 +4866,7 @@ async def register_fraud_challenger(
 
 @router.post("/training/fraud/model-lifecycle/promote-challenger", response_model=FraudModelLifecycleOut)
 async def promote_fraud_challenger(
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     reg = _load_fraud_model_registry()
@@ -4750,7 +4924,7 @@ async def promote_fraud_challenger(
 @router.post("/training/fraud/model-lifecycle/rollback", response_model=FraudModelLifecycleOut)
 async def rollback_fraud_model(
     backup_id: str | None = Form(None),
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     reg = _load_fraud_model_registry()
@@ -4781,7 +4955,7 @@ async def rollback_fraud_model(
 @router.get("/audit/config-changes", response_model=List[AdminAuditOut])
 async def list_admin_config_audit(
     limit: int = Query(50, ge=1, le=300),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(REPORTS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     rows = (
@@ -4806,7 +4980,7 @@ async def list_admin_config_audit(
 @router.get("/monitoring/fraud-drift-status")
 async def fraud_drift_status(
     tenant_id: str | None = Query(None),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     if tenant_id:
@@ -4845,7 +5019,7 @@ async def fraud_drift_alerts(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
     tenant_id: str | None = Query(None),
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     if tenant_id:
@@ -5004,7 +5178,7 @@ async def revoke_admin_token(
 
 @router.post("/trigger-fraud-train")
 async def trigger_fraud_train(
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(MODELS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -5043,7 +5217,7 @@ async def trigger_fraud_train(
 
 @router.get("/fraud-train-status", response_model=FraudTrainStatusOut)
 async def fraud_train_status(
-    _admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    _admin: AdminContext = Depends(require_capability(MODELS_VIEW)),
 ) -> FraudTrainStatusOut:
     """
     Lightweight status endpoint for fraud model training.
@@ -5296,6 +5470,10 @@ class ActionConnectorIn(BaseModel):
     auth_type: str = Field(default=AUTH_NONE, max_length=20)
     auth_header: str | None = Field(default=None, max_length=60)
     secret_env: str | None = Field(default=None, max_length=120)
+    # The credential itself, encrypted before it is stored and never returned by any endpoint.
+    # None leaves whatever is stored untouched — so saving an unrelated field from a screen
+    # that cannot display the secret does not wipe it. An explicit empty string clears it.
+    secret_value: str | None = Field(default=None, max_length=4000)
     response_status_path: str | None = Field(default=None, max_length=200)
     status_value_map: Dict[str, str] = Field(default_factory=dict)
     timeout_ms: int = Field(default=6000, ge=500, le=30000)
@@ -5361,6 +5539,11 @@ class ActionConnectorOut(BaseModel):
     # live-integration failure is a connector configured correctly against a variable nobody
     # set on the host, and it is invisible until a customer's card block fails.
     secret_present: bool
+    # "env" | "stored" | "none" — which source will actually be used at call time. An operator
+    # looking at a failing integration needs to know *which* credential is in play before they
+    # can tell whether the one they just set is even being read.
+    secret_source: str
+    secret_updated_at: str | None
     response_status_path: str | None
     status_value_map: dict
     timeout_ms: int
@@ -5383,7 +5566,13 @@ def _connector_out(c: TenantActionConnector) -> ActionConnectorOut:
         auth_type=c.auth_type,
         auth_header=c.auth_header,
         secret_env=c.secret_env,
-        secret_present=bool(c.secret_env and os.getenv(c.secret_env)),
+        secret_present=bool((c.secret_env and os.getenv(c.secret_env)) or c.secret_ciphertext),
+        secret_source=(
+            "env"
+            if (c.secret_env and os.getenv(c.secret_env))
+            else ("stored" if c.secret_ciphertext else "none")
+        ),
+        secret_updated_at=(c.secret_updated_at.isoformat() if c.secret_updated_at else None),
         response_status_path=c.response_status_path,
         status_value_map=dict(c.status_value_map or {}),
         timeout_ms=c.timeout_ms,
@@ -5397,7 +5586,7 @@ def _connector_out(c: TenantActionConnector) -> ActionConnectorOut:
 @router.get("/tenants/{tenant_id}/action-connectors", response_model=List[ActionConnectorOut])
 async def list_action_connectors(
     tenant_id: uuid.UUID,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(CARE_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     """Every configured connector for a bank, and whether its credential is present."""
@@ -5417,7 +5606,7 @@ async def upsert_action_connector(
     tenant_id: uuid.UUID,
     capability: str,
     payload: ActionConnectorIn,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(CARE_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     """Configure how a capability reaches the bank.
@@ -5450,6 +5639,9 @@ async def upsert_action_connector(
     ).scalar_one_or_none()
 
     fields = payload.model_dump()
+    # Never a column. None means "leave the stored credential alone", which is what a save from
+    # a screen that cannot display the secret has to mean; "" means clear it.
+    secret_value = fields.pop("secret_value", None)
     if existing is None:
         connector = TenantActionConnector(tenant_id=tenant_id, capability=cap, **fields)
         db.add(connector)
@@ -5459,6 +5651,22 @@ async def upsert_action_connector(
             setattr(existing, key, value)
         connector = existing
         event = "TENANT_ACTION_CONNECTOR_UPDATED"
+
+    if secret_value is not None:
+        from app.services import secret_box
+
+        if secret_value.strip():
+            if not secret_box.available():
+                raise HTTPException(
+                    status_code=503,
+                    detail="Cannot store a credential: set CONNECTOR_SECRET_KEY (or SECRET_KEY) "
+                           "on the server first.",
+                )
+            connector.secret_ciphertext = secret_box.encrypt(secret_value.strip())
+            connector.secret_updated_at = datetime.now(timezone.utc)
+        else:
+            connector.secret_ciphertext = None
+            connector.secret_updated_at = None
     await db.flush()
     await _audit_admin_change(
         db,
@@ -5470,6 +5678,8 @@ async def upsert_action_connector(
             "url_template": connector.url_template,
             "auth_type": connector.auth_type,
             "secret_env": connector.secret_env,
+            "secret_changed": secret_value is not None,
+            "secret_source": "stored" if connector.secret_ciphertext else "env",
         },
         actor=admin_ctx.actor_id,
     )
@@ -5480,7 +5690,7 @@ async def upsert_action_connector(
 async def delete_action_connector(
     tenant_id: uuid.UUID,
     capability: str,
-    admin_ctx: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin_ctx: AdminContext = Depends(require_capability(CARE_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     """Remove a connector. The capability reverts to mirror mode (local records only)."""
@@ -5509,8 +5719,16 @@ async def delete_action_connector(
 class ConnectorTestIn(BaseModel):
     # Which card to exercise. Required so the request that is sent is the real shape, not a
     # synthetic one that happens to work.
-    card_external_id: str = Field(..., min_length=1, max_length=255)
-    customer_external_id: str = Field(..., min_length=1, max_length=255)
+    #
+    # Optional for capabilities that are not about cards: an email connector's template has no
+    # {card_external_id} in it and every placeholder it *does* have — {to_email}, {subject} —
+    # would be missing, so the test failed with "unknown placeholder" and told an operator
+    # nothing about their integration. A blank is substituted for the card fields in that case.
+    card_external_id: str = Field(default="", max_length=255)
+    customer_external_id: str = Field(default="", max_length=255)
+    # Where a notifications.email test should actually send. Required for that capability,
+    # because a test that sends real mail must never guess the recipient.
+    to_email: str | None = Field(default=None, max_length=320)
 
 
 class ConnectorTestOut(BaseModel):
@@ -5572,22 +5790,45 @@ async def test_action_connector(
         if cap == CAPABILITY_CARD_BLOCK
         else ("ACTIVE" if cap == CAPABILITY_CARD_UNBLOCK else "")
     )
+    if cap == CAPABILITY_EMAIL_SEND and not (payload.to_email or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail="to_email is required to test an email connector — it sends a real message",
+        )
     idem = bank_connector.new_idempotency_key(
-        tenant_id=str(tenant_id), capability=cap, subject=payload.card_external_id
+        tenant_id=str(tenant_id),
+        capability=cap,
+        subject=payload.card_external_id or (payload.to_email or "test"),
     )
-    call = await bank_connector.execute(
-        connector,
-        {
-            "card_external_id": payload.card_external_id,
-            "card_last4": payload.card_external_id[-4:],
-            "customer_external_id": payload.customer_external_id,
-            "tenant_id": str(tenant_id),
-            "target_status": target,
-            "reason": "Connector test from admin API",
-            "idempotency_key": idem,
-        },
-        idempotency_key=idem,
-    )
+    values = {
+        "card_external_id": payload.card_external_id,
+        "card_last4": payload.card_external_id[-4:],
+        "customer_external_id": payload.customer_external_id,
+        "tenant_id": str(tenant_id),
+        "target_status": target,
+        "reason": "Connector test from admin API",
+        "idempotency_key": idem,
+    }
+    if cap == CAPABILITY_EMAIL_SEND:
+        # The same placeholder names the booking flow fills, so the template being exercised is
+        # the one that will run in production. logo_* are left blank: the attachment node
+        # declares _require on logo_base64 and drops itself, which is the correct shape for a
+        # bank with no logo and keeps the test message small.
+        values.update({
+            "to_email": (payload.to_email or "").strip(),
+            "to_name": "Connector test",
+            "subject": "Connector test",
+            "body": "This is a connector test from the admin console. No action is needed.",
+            "html": "<p>This is a connector test from the admin console. "
+                    "No action is needed.</p>",
+            "reference": "TEST",
+            "bank_name": "",
+            "logo_base64": "",
+            "logo_filename": "",
+            "logo_mime": "",
+            "logo_cid": "",
+        })
+    call = await bank_connector.execute(connector, values, idempotency_key=idem)
     audit = bank_connector.audit_payload(call, connector)
     await _audit_admin_change(
         db,

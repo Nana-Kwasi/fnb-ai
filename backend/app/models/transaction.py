@@ -39,6 +39,9 @@ class Transaction(Base):
         UuidType(), ForeignKey("customers.id"), nullable=True
     )
     counterparty_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    #: "debit" (money left the account) or "credit" (money arrived). NULL means the bank's feed
+    #: does not say — which the assistant reports honestly rather than assuming spending.
+    direction: Mapped[str | None] = mapped_column(String(6), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="PENDING")
     tx_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.utcnow)

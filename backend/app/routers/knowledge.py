@@ -17,7 +17,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.platform_deps import AdminContext, ensure_tenant_access, require_platform_roles
+from app.auth.permissions import KNOWLEDGE_MANAGE, KNOWLEDGE_VIEW
+from app.auth.platform_deps import (
+    AdminContext,
+    ensure_tenant_access,
+    require_capability,
+)
 from app.database import get_db
 from app.models import KnowledgeChunk
 from app.observability import get_logger
@@ -256,7 +261,7 @@ async def upload_knowledge_document(
     tenant_id: uuid.UUID = Query(..., description="Tenant this document belongs to"),
     category: str | None = Query(None, description="Optional label, e.g. 'fees' or 'cards'"),
     file: UploadFile = File(...),
-    admin: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(KNOWLEDGE_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     """Ingest a document into a tenant's care knowledge base.
@@ -293,7 +298,7 @@ class TextIngestIn(BaseModel):
 async def ingest_knowledge_text(
     payload: TextIngestIn,
     tenant_id: uuid.UUID = Query(..., description="Tenant this document belongs to"),
-    admin: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(KNOWLEDGE_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     """Same as the upload endpoint, for text pasted into the console rather than a file."""
@@ -311,7 +316,7 @@ async def ingest_knowledge_text(
 @router.get("/knowledge", response_model=list[DocumentSummary])
 async def list_knowledge_documents(
     tenant_id: uuid.UUID = Query(...),
-    admin: AdminContext = Depends(require_platform_roles({"viewer", "editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(KNOWLEDGE_VIEW)),
     db: AsyncSession = Depends(get_db),
 ):
     """What this tenant's care assistant can currently draw on."""
@@ -336,7 +341,7 @@ async def list_knowledge_documents(
 async def delete_knowledge_document(
     tenant_id: uuid.UUID = Query(...),
     document_name: str = Query(..., description="Exactly as returned by GET /knowledge"),
-    admin: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(KNOWLEDGE_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     """Withdraw a document. Needed as much as ingestion: a superseded policy that stays

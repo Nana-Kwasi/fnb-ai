@@ -2,9 +2,9 @@
   "schema_version": "1.0",
   "model_details": {
     "name": "FNB-AI Fraud Detection Model",
-    "version": "20260803_182913",
+    "version": "20261010_145637",
     "type": "LightGBM binary classifier with Isolation Forest ensemble",
-    "trained_at": "2026-08-03T18:29:13.196525+00:00",
+    "trained_at": "2026-10-10T14:56:37.332875+00:00",
     "training_mode": "real",
     "framework": "LightGBM 4.3 + scikit-learn 1.8",
     "intended_use": "Real-time fraud scoring for banking transactions",
@@ -75,46 +75,289 @@
     "data_period": "Last 90 days of transactions with analyst labels"
   },
   "performance_metrics": {
-    "auc_roc": 0.91084,
-    "brier_score": 0.05258,
-    "precision_at_80pct_recall": 0.6531,
-    "recall_at_1pct_fpr": 0.7578,
+    "auc_roc": 0.91482,
+    "brier_score": 0.03426,
+    "precision_at_80pct_recall": 0.4962,
+    "recall_at_1pct_fpr": 0.7391,
     "calibration_method": "Isotonic regression + Platt scaling",
     "evaluation_set": "Chronological out-of-time holdout: the model trains on transactions before the boundary and is scored only on transactions after it, so validation never sees a period the model was fitted on.",
-    "validation_boundary": "2026-07-09T14:48:08+00:00"
+    "validation_boundary": "2026-07-09T14:48:08+00:00",
+    "precision_at_recall80_actual_recall": 0.8198757763975155,
+    "recall_at_fpr1pct_actual_fpr": 0.009345794392523364,
+    "block_threshold": 0.8,
+    "holdout_tpr_at_threshold": 0.7018633540372671,
+    "holdout_fpr_at_threshold": 0.0033984706881903144,
+    "holdout_prevalence": 0.1203288490284006,
+    "n_holdout_negatives": 1177,
+    "holdout_fpr_upper95": 0.00870575498926853
+  },
+  "deployment_projection": {
+    "deployment_prevalence": 0.004493,
+    "projected_precision_at_deployment": 0.266788675764534,
+    "projected_alerts_per_10k_txns": 118.20112081791187,
+    "projected_frauds_caught_per_10k_txns": 31.534720496894405,
+    "projection_basis": "Precision re-derived at deployment prevalence from holdout TPR and the 95% upper bound on holdout FPR. Holdout precision is not transferable: the labelled set is fraud-enriched by analyst selection.",
+    "deployment_prevalence_measurement": {
+      "n_transactions": 197210,
+      "n_labelled": 6689,
+      "n_confirmed_fraud": 886,
+      "labelled_coverage": 0.033918,
+      "labelled_set_fraud_rate": 0.132456,
+      "rate": 0.004493,
+      "basis": "confirmed fraud / all transactions \u2014 a LOWER BOUND, since only 3.4% of the book has been reviewed and fraud in the remainder is uncounted"
+    },
+    "threshold_policy": {
+      "status": "ok",
+      "costs": {
+        "loss_per_missed_fraud": 266.02105712890625,
+        "cost_per_false_decline": 12.0,
+        "cost_per_review": 4.0
+      },
+      "prevalence": 0.004493,
+      "recommended": {
+        "threshold": 0.59,
+        "tpr": 0.7204968944099379,
+        "fpr": 0.005097706032285472,
+        "expected_cost_per_txn": 0.40791762096344797,
+        "alerts_per_10k": 83.11994585666265,
+        "frauds_caught_per_10k": 32.37192546583851
+      },
+      "current": {
+        "threshold": 0.8,
+        "tpr": 0.7018633540372671,
+        "fpr": 0.0033984706881903144,
+        "expected_cost_per_txn": 0.4095549459067489,
+        "alerts_per_10k": 65.36673409077716,
+        "frauds_caught_per_10k": 31.534720496894405
+      },
+      "saving_per_10k_txns": 16.373249433009327,
+      "note": "Expected cost minimised over the holdout ROC at the supplied prevalence. The cost inputs are assumptions, not measurements \u2014 vary them before trusting the recommendation, and treat a flat minimum as 'the threshold does not matter much', which is itself a useful answer.",
+      "curve": [
+        {
+          "threshold": 0.05,
+          "tpr": 0.8260869565217391,
+          "fpr": 0.11384876805437553,
+          "expected_cost_per_txn": 1.582759922070639,
+          "alerts_per_10k": 1170.488542351594,
+          "frauds_caught_per_10k": 37.11608695652174
+        },
+        {
+          "threshold": 0.1,
+          "tpr": 0.7950310559006211,
+          "fpr": 0.044180118946474084,
+          "expected_cost_per_txn": 0.7870532761605077,
+          "alerts_per_10k": 475.53692206209064,
+          "frauds_caught_per_10k": 35.7207453416149
+        },
+        {
+          "threshold": 0.15,
+          "tpr": 0.7950310559006211,
+          "fpr": 0.044180118946474084,
+          "expected_cost_per_txn": 0.7870532761605077,
+          "alerts_per_10k": 475.53692206209064,
+          "frauds_caught_per_10k": 35.7207453416149
+        },
+        {
+          "threshold": 0.2,
+          "tpr": 0.7391304347826086,
+          "fpr": 0.009345794392523364,
+          "expected_cost_per_txn": 0.4367291082546416,
+          "alerts_per_10k": 126.24716781796018,
+          "frauds_caught_per_10k": 33.20913043478261
+        },
+        {
+          "threshold": 0.25,
+          "tpr": 0.7329192546583851,
+          "fpr": 0.009345794392523364,
+          "expected_cost_per_txn": 0.44404128595451836,
+          "alerts_per_10k": 125.9680994949788,
+          "frauds_caught_per_10k": 32.93006211180124
+        },
+        {
+          "threshold": 0.3,
+          "tpr": 0.7329192546583851,
+          "fpr": 0.006796941376380629,
+          "expected_cost_per_txn": 0.4135924737200239,
+          "alerts_per_10k": 100.59408929956675,
+          "frauds_caught_per_10k": 32.93006211180124
+        },
+        {
+          "threshold": 0.35,
+          "tpr": 0.7329192546583851,
+          "fpr": 0.006796941376380629,
+          "expected_cost_per_txn": 0.4135924737200239,
+          "alerts_per_10k": 100.59408929956675,
+          "frauds_caught_per_10k": 32.93006211180124
+        },
+        {
+          "threshold": 0.4,
+          "tpr": 0.7329192546583851,
+          "fpr": 0.006796941376380629,
+          "expected_cost_per_txn": 0.4135924737200239,
+          "alerts_per_10k": 100.59408929956675,
+          "frauds_caught_per_10k": 32.93006211180124
+        },
+        {
+          "threshold": 0.45,
+          "tpr": 0.7329192546583851,
+          "fpr": 0.006796941376380629,
+          "expected_cost_per_txn": 0.4135924737200239,
+          "alerts_per_10k": 100.59408929956675,
+          "frauds_caught_per_10k": 32.93006211180124
+        },
+        {
+          "threshold": 0.5,
+          "tpr": 0.7329192546583851,
+          "fpr": 0.006796941376380629,
+          "expected_cost_per_txn": 0.4135924737200239,
+          "alerts_per_10k": 100.59408929956675,
+          "frauds_caught_per_10k": 32.93006211180124
+        },
+        {
+          "threshold": 0.55,
+          "tpr": 0.7204968944099379,
+          "fpr": 0.005097706032285472,
+          "expected_cost_per_txn": 0.40791762096344797,
+          "alerts_per_10k": 83.11994585666265,
+          "frauds_caught_per_10k": 32.37192546583851
+        },
+        {
+          "threshold": 0.6,
+          "tpr": 0.7142857142857143,
+          "fpr": 0.005097706032285472,
+          "expected_cost_per_txn": 0.4152297986633249,
+          "alerts_per_10k": 82.84087753368128,
+          "frauds_caught_per_10k": 32.09285714285714
+        },
+        {
+          "threshold": 0.65,
+          "tpr": 0.7018633540372671,
+          "fpr": 0.0033984706881903144,
+          "expected_cost_per_txn": 0.4095549459067489,
+          "alerts_per_10k": 65.36673409077716,
+          "frauds_caught_per_10k": 31.534720496894405
+        },
+        {
+          "threshold": 0.7,
+          "tpr": 0.7018633540372671,
+          "fpr": 0.0033984706881903144,
+          "expected_cost_per_txn": 0.4095549459067489,
+          "alerts_per_10k": 65.36673409077716,
+          "frauds_caught_per_10k": 31.534720496894405
+        },
+        {
+          "threshold": 0.75,
+          "tpr": 0.7018633540372671,
+          "fpr": 0.0033984706881903144,
+          "expected_cost_per_txn": 0.4095549459067489,
+          "alerts_per_10k": 65.36673409077716,
+          "frauds_caught_per_10k": 31.534720496894405
+        },
+        {
+          "threshold": 0.8,
+          "tpr": 0.7018633540372671,
+          "fpr": 0.0033984706881903144,
+          "expected_cost_per_txn": 0.4095549459067489,
+          "alerts_per_10k": 65.36673409077716,
+          "frauds_caught_per_10k": 31.534720496894405
+        },
+        {
+          "threshold": 0.85,
+          "tpr": 0.6708074534161491,
+          "fpr": 0.002548853016142736,
+          "expected_cost_per_txn": 0.4359662303279684,
+          "alerts_per_10k": 55.513389077399644,
+          "frauds_caught_per_10k": 30.139378881987575
+        },
+        {
+          "threshold": 0.9,
+          "tpr": 0.6708074534161491,
+          "fpr": 0.002548853016142736,
+          "expected_cost_per_txn": 0.4359662303279684,
+          "alerts_per_10k": 55.513389077399644,
+          "frauds_caught_per_10k": 30.139378881987575
+        },
+        {
+          "threshold": 0.95,
+          "tpr": 0.4409937888198758,
+          "fpr": 0.0008496176720475786,
+          "expected_cost_per_txn": 0.6862175970670829,
+          "alerts_per_10k": 28.271854330147708,
+          "frauds_caught_per_10k": 19.813850931677017
+        }
+      ],
+      "sensitivity": [
+        {
+          "fraud_loss_to_false_decline_ratio": 10,
+          "recommended_threshold": 0.83,
+          "alerts_per_10k": 65.36673409077716,
+          "tpr": 0.7018633540372671
+        },
+        {
+          "fraud_loss_to_false_decline_ratio": 25,
+          "recommended_threshold": 0.59,
+          "alerts_per_10k": 83.11994585666265,
+          "tpr": 0.7204968944099379
+        },
+        {
+          "fraud_loss_to_false_decline_ratio": 50,
+          "recommended_threshold": 0.5,
+          "alerts_per_10k": 100.59408929956675,
+          "tpr": 0.7329192546583851
+        },
+        {
+          "fraud_loss_to_false_decline_ratio": 100,
+          "recommended_threshold": 0.24,
+          "alerts_per_10k": 126.24716781796018,
+          "tpr": 0.7391304347826086
+        },
+        {
+          "fraud_loss_to_false_decline_ratio": 200,
+          "recommended_threshold": 0.15,
+          "alerts_per_10k": 475.53692206209064,
+          "tpr": 0.7950310559006211
+        },
+        {
+          "fraud_loss_to_false_decline_ratio": 500,
+          "recommended_threshold": 0.05,
+          "alerts_per_10k": 1170.488542351594,
+          "tpr": 0.8260869565217391
+        }
+      ]
+    }
   },
   "feature_importances": [
     {
       "feature": "amount",
-      "importance_gain": 4026.343710899353
+      "importance_gain": 3361.9094133377075
     },
     {
       "feature": "txn_count_1h",
-      "importance_gain": 165.45050048828125
+      "importance_gain": 145.5290012359619
     },
     {
       "feature": "total_amount_1h",
-      "importance_gain": 134.2289981842041
+      "importance_gain": 0.0
     },
     {
       "feature": "txn_count_24h",
-      "importance_gain": 47.705400466918945
+      "importance_gain": 27.992000579833984
     },
     {
       "feature": "total_amount_24h",
-      "importance_gain": 861.1757965087891
+      "importance_gain": 731.1497974395752
     },
     {
       "feature": "txn_count_7d",
-      "importance_gain": 1142.291603088379
+      "importance_gain": 773.3263072967529
     },
     {
       "feature": "total_amount_7d",
-      "importance_gain": 2363.5461101531982
+      "importance_gain": 1403.1687145233154
     },
     {
       "feature": "amount_vs_avg_ratio",
-      "importance_gain": 1128.5349988937378
+      "importance_gain": 605.510799407959
     },
     {
       "feature": "is_new_device",
@@ -122,7 +365,7 @@
     },
     {
       "feature": "hour_of_day",
-      "importance_gain": 1051.5727071762085
+      "importance_gain": 952.3794059753418
     },
     {
       "feature": "is_weekend",
@@ -130,27 +373,27 @@
     },
     {
       "feature": "days_since_last_txn",
-      "importance_gain": 1303.82119846344
+      "importance_gain": 943.085301399231
     },
     {
       "feature": "customer_risk_score",
-      "importance_gain": 1682.9337978363037
+      "importance_gain": 1194.289300918579
     },
     {
       "feature": "merchant_cat_risk",
-      "importance_gain": 653.1826038360596
+      "importance_gain": 427.7920036315918
     },
     {
       "feature": "devices_seen_last_30d_for_customer",
-      "importance_gain": 180.4842004776001
+      "importance_gain": 135.8150978088379
     },
     {
       "feature": "customers_seen_last_7d_for_device",
-      "importance_gain": 198.17310047149658
+      "importance_gain": 84.49980163574219
     },
     {
       "feature": "ips_seen_last_30d_for_customer",
-      "importance_gain": 429.4975986480713
+      "importance_gain": 332.19869804382324
     },
     {
       "feature": "email_reuse_ratio",
@@ -158,50 +401,63 @@
     },
     {
       "feature": "device_fraud_ratio_90d",
-      "importance_gain": 8465.640271186829
+      "importance_gain": 7406.273181915283
     },
     {
       "feature": "ip_fraud_ratio_90d",
-      "importance_gain": 64.54809951782227
+      "importance_gain": 45.61899948120117
     }
   ],
   "bias_and_fairness": {
     "overall": {
       "n": 1338,
       "fraud_rate": 0.1203,
-      "auc": 0.922,
-      "block_rate": 0.0822,
-      "fpr": 0.0017,
-      "tpr": 0.6708,
-      "tp": 108,
-      "fp": 2,
-      "fn": 53,
-      "tn": 1175
+      "auc": 0.9148,
+      "block_rate": 0.0874,
+      "fpr": 0.0034,
+      "tpr": 0.7019,
+      "tp": 113,
+      "fp": 4,
+      "fn": 48,
+      "tn": 1173
     },
-    "by_country": {},
+    "by_country": {
+      "GH": {
+        "n": 1248,
+        "fraud_rate": 0.1178,
+        "auc": 0.9251,
+        "block_rate": 0.0865,
+        "fpr": 0.0036,
+        "tpr": 0.7075,
+        "tp": 104,
+        "fp": 4,
+        "fn": 43,
+        "tn": 1097
+      }
+    },
     "by_merchant_risk": {
       "standard": {
         "n": 1265,
         "fraud_rate": 0.0877,
-        "auc": 0.8924,
-        "block_rate": 0.0569,
-        "fpr": 0.0009,
-        "tpr": 0.6396,
-        "tp": 71,
-        "fp": 1,
-        "fn": 40,
-        "tn": 1153
+        "auc": 0.8846,
+        "block_rate": 0.0601,
+        "fpr": 0.0026,
+        "tpr": 0.6577,
+        "tp": 73,
+        "fp": 3,
+        "fn": 38,
+        "tn": 1151
       },
       "high_risk": {
         "n": 73,
         "fraud_rate": 0.6849,
-        "auc": 0.9248,
-        "block_rate": 0.5205,
+        "auc": 0.9048,
+        "block_rate": 0.5616,
         "fpr": 0.0435,
-        "tpr": 0.74,
-        "tp": 37,
+        "tpr": 0.8,
+        "tp": 40,
         "fp": 1,
-        "fn": 13,
+        "fn": 10,
         "tn": 22
       }
     },
@@ -209,7 +465,7 @@
       "night_00_06": {
         "n": 98,
         "fraud_rate": 0.1735,
-        "auc": 0.9844,
+        "auc": 0.9582,
         "block_rate": 0.1327,
         "fpr": 0.0,
         "tpr": 0.7647,
@@ -221,7 +477,7 @@
       "morning_06_12": {
         "n": 353,
         "fraud_rate": 0.1105,
-        "auc": 0.8839,
+        "auc": 0.8897,
         "block_rate": 0.0708,
         "fpr": 0.0032,
         "tpr": 0.6154,
@@ -233,69 +489,69 @@
       "afternoon_12_18": {
         "n": 655,
         "fraud_rate": 0.0718,
-        "auc": 0.8915,
-        "block_rate": 0.0351,
-        "fpr": 0.0,
-        "tpr": 0.4894,
-        "tp": 23,
-        "fp": 0,
-        "fn": 24,
-        "tn": 608
+        "auc": 0.8859,
+        "block_rate": 0.0427,
+        "fpr": 0.0016,
+        "tpr": 0.5745,
+        "tp": 27,
+        "fp": 1,
+        "fn": 20,
+        "tn": 607
       },
       "evening_18_24": {
         "n": 232,
         "fraud_rate": 0.25,
-        "auc": 0.9548,
-        "block_rate": 0.2112,
-        "fpr": 0.0057,
-        "tpr": 0.8276,
-        "tp": 48,
-        "fp": 1,
-        "fn": 10,
-        "tn": 173
+        "auc": 0.9426,
+        "block_rate": 0.2198,
+        "fpr": 0.0115,
+        "tpr": 0.8448,
+        "tp": 49,
+        "fp": 2,
+        "fn": 9,
+        "tn": 172
       }
     },
     "by_amount_tier": {
       "micro": {
         "n": 159,
         "fraud_rate": 0.2704,
-        "auc": 0.9902,
-        "block_rate": 0.2516,
+        "auc": 0.9774,
+        "block_rate": 0.2579,
         "fpr": 0.0,
-        "tpr": 0.9302,
-        "tp": 40,
+        "tpr": 0.9535,
+        "tp": 41,
         "fp": 0,
-        "fn": 3,
+        "fn": 2,
         "tn": 116
       },
       "small": {
         "n": 984,
         "fraud_rate": 0.0762,
-        "auc": 0.8689,
-        "block_rate": 0.0498,
-        "fpr": 0.0022,
+        "auc": 0.8623,
+        "block_rate": 0.0508,
+        "fpr": 0.0033,
         "tpr": 0.6267,
         "tp": 47,
-        "fp": 2,
+        "fp": 3,
         "fn": 28,
-        "tn": 907
+        "tn": 906
       },
       "medium": {
         "n": 164,
         "fraud_rate": 0.2256,
-        "auc": 0.939,
-        "block_rate": 0.128,
-        "fpr": 0.0,
-        "tpr": 0.5676,
-        "tp": 21,
-        "fp": 0,
-        "fn": 16,
-        "tn": 127
+        "auc": 0.9462,
+        "block_rate": 0.1585,
+        "fpr": 0.0079,
+        "tpr": 0.6757,
+        "tp": 25,
+        "fp": 1,
+        "fn": 12,
+        "tn": 126
       },
       "large": {
         "n": 30,
         "fraud_rate": 0.1667,
-        "auc": 0.76,
+        "auc": 0.692,
         "block_rate": 0.0,
         "fpr": 0.0,
         "tpr": 0.0,
@@ -305,25 +561,43 @@
         "tn": 25
       }
     },
-    "disparate_impact_flags": [
-      {
-        "section": "by_merchant_risk",
-        "stratum": "high_risk",
-        "fpr": 0.0435,
-        "min_fpr_stratum": "standard",
-        "min_fpr": 0.0009,
-        "ratio": 48.33,
-        "severity": "HIGH",
-        "recommendation": "False positive rate for 'high_risk' is 48.3\u00d7 higher than the lowest group. Review threshold or collect more labelled data for this segment."
+    "disparate_impact_flags": [],
+    "by_country_excluded_small_strata": {
+      "AE": 1,
+      "CI": 22,
+      "CN": 3,
+      "DE": 1,
+      "IN": 2,
+      "KE": 14,
+      "NG": 12,
+      "SN": 17,
+      "US": 3,
+      "ZA": 15
+    },
+    "disparate_impact_insufficient": {
+      "by_merchant_risk": {
+        "high_risk": "23 legitimate transactions (<100)"
+      },
+      "by_hour_quartile": {
+        "night_00_06": "81 legitimate transactions (<100)",
+        "morning_06_12": "only 1 false positive(s) (<5)",
+        "evening_18_24": "only 2 false positive(s) (<5)"
+      },
+      "by_amount_tier": {
+        "large": "25 legitimate transactions (<100)",
+        "small": "only 3 false positive(s) (<5)",
+        "medium": "only 1 false positive(s) (<5)"
       }
-    ]
+    }
   },
   "known_limitations": [
     "Model trained primarily on digital channels; ATM / branch transactions underrepresented",
     "Behavioral biometrics features (biometric_confidence) are 0.5 when mobile SDK is not used",
     "Reject inference pseudo-labels introduce uncertainty; confirmed labels are authoritative",
     "Model may underperform on brand-new merchants with no transaction history",
-    "GNN embeddings are graph-cache based (1h TTL); network changes lag slightly"
+    "GNN embeddings are graph-cache based (1h TTL); network changes lag slightly",
+    "Training and validation rows are the ANALYST-LABELLED subset, which is enriched with fraud relative to the live stream. AUC, being prevalence-independent, transfers; precision does not. Use the deployment_projection section for any estimate of alert volume or hit rate.",
+    "Where the holdout shows zero false positives, that is a sample-size limit rather than a property of the model \u2014 see holdout_fpr_upper95 for the honest bound."
   ],
   "ethical_considerations": [
     "Decisions triggering BLOCK or REQUEST_OTP must include SHAP reason codes for explainability",
@@ -338,7 +612,7 @@
     "Basel III: Explainability provided via SHAP values for every scored transaction"
   ],
   "training_infrastructure": {
-    "training_duration_seconds": 250.8,
+    "training_duration_seconds": 186.1,
     "notes": ""
   }
 }

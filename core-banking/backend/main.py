@@ -6,6 +6,7 @@ Run ledger:  uvicorn main:app --reload --port 8001
 Run gateway: uvicorn gateway:app --reload --port 8002
 """
 import asyncio
+import logging
 import os
 import base64
 import hashlib
@@ -19,14 +20,18 @@ _env_file = Path(__file__).resolve().parent / ".env"
 if _env_file.exists():
     from dotenv import load_dotenv
     load_dotenv(_env_file)
+import secrets
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
+from sqlalchemy import text as sa_text
 from sqlalchemy import (
+    Boolean,
     String,
     Float,
     DateTime,
@@ -69,6 +74,14 @@ class Account(Base):
     currency: Mapped[str] = mapped_column(String, default="USD")
     name: Mapped[str | None] = mapped_column(String, nullable=True)
     daily_limit: Mapped[float | None] = mapped_column(Numeric(18, 2), nullable=True)
+    # What the customer sees on the Accounts screen: the product they hold, and which group
+    # it is listed under. "name" stays as the free-text nickname it always was.
+    product_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    account_type: Mapped[str | None] = mapped_column(String, nullable=True)  # cheque | savings
+    sort_code: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Hidden from the list by "Edit accounts" without deleting anything.
+    is_hidden: Mapped[bool] = mapped_column(Boolean, default=False)
+    display_order: Mapped[int] = mapped_column(Integer, default=0)
 
     user: Mapped[CBUser] = relationship(back_populates="accounts")
     transactions: Mapped[list["Transaction"]] = relationship(back_populates="account")
@@ -92,6 +105,120 @@ class Transaction(Base):
     account: Mapped[Account] = relationship(back_populates="transactions")
 
 
+
+# ── Retail banking objects the app screens need ────────────────────────────────────────────
+#
+# These exist so the FNB screens are backed by real records rather than hard-coded arrays: a
+# card has a status that survives a restart, a recipient is saved once and reused, and a
+# notification is written by the same code that moves the money. Everything here is keyed by
+# username, because that is what the session already carries.
+
+
+class Card(Base):
+    __tablename__ = "cb_cards"
+
+    card_id: Mapped[str] = mapped_column(String, primary_key=True)
+    username: Mapped[str] = mapped_column(String, ForeignKey("cb_users.username"), index=True)
+    account_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Only ever the last four. A full PAN has no business being in this database.
+    last4: Mapped[str] = mapped_column(String)
+    brand: Mapped[str] = mapped_column(String, default="VISA")
+    card_type: Mapped[str] = mapped_column(String, default="Debit")
+    product_name: Mapped[str] = mapped_column(String, default="PLATINUM CARDS")
+    expiry: Mapped[str] = mapped_column(String, default="03/28")
+    # ACTIVE | BLOCKED | CANCELLED. Blocked is reversible by the customer; cancelled is not.
+    status: Mapped[str] = mapped_column(String, default="ACTIVE")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class Recipient(Base):
+    __tablename__ = "cb_recipients"
+
+    recipient_id: Mapped[str] = mapped_column(String, primary_key=True)
+    username: Mapped[str] = mapped_column(String, ForeignKey("cb_users.username"), index=True)
+    name: Mapped[str] = mapped_column(String)
+    account_number: Mapped[str] = mapped_column(String)
+    bank_name: Mapped[str] = mapped_column(String)
+    sort_code: Mapped[str | None] = mapped_column(String, nullable=True)
+    last_paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class Notification(Base):
+    __tablename__ = "cb_notifications"
+
+    notification_id: Mapped[str] = mapped_column(String, primary_key=True)
+    username: Mapped[str] = mapped_column(String, ForeignKey("cb_users.username"), index=True)
+    kind: Mapped[str] = mapped_column(String, default="transaction")
+    title: Mapped[str] = mapped_column(String)
+    body: Mapped[str | None] = mapped_column(String, nullable=True)
+    category: Mapped[str | None] = mapped_column(String, nullable=True)
+    amount: Mapped[float | None] = mapped_column(Numeric(18, 2), nullable=True)
+    currency: Mapped[str | None] = mapped_column(String, nullable=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True
+    )
+
+
+class ScheduledPayment(Base):
+    __tablename__ = "cb_scheduled_payments"
+
+    scheduled_id: Mapped[str] = mapped_column(String, primary_key=True)
+    username: Mapped[str] = mapped_column(String, ForeignKey("cb_users.username"), index=True)
+    from_account_id: Mapped[str] = mapped_column(String)
+    # Exactly one of these is set: an own-account transfer or a payment to a saved recipient.
+    to_account_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    recipient_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    amount: Mapped[float] = mapped_column(Numeric(18, 2))
+    currency: Mapped[str] = mapped_column(String, default="GHS")
+    run_on: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    my_reference: Mapped[str | None] = mapped_column(String, nullable=True)
+    their_reference: Mapped[str | None] = mapped_column(String, nullable=True)
+    payment_type: Mapped[str | None] = mapped_column(String, nullable=True)
+    purpose_category: Mapped[str | None] = mapped_column(String, nullable=True)
+    # SCHEDULED | SENT | CANCELLED | FAILED
+    status: Mapped[str] = mapped_column(String, default="SCHEDULED")
+    detail: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class HeldPayment(Base):
+    """A payment fraud asked the customer to confirm, kept so confirming can actually send it.
+
+    Before this, a held payment was a refusal with nothing behind it: the app said "confirm it
+    was you and it can go through", the customer confirmed, and nothing went through because
+    nothing had been kept. The id is the transaction id fraud scored, so the decision, the case
+    and the ledger row that is eventually written are all the same payment.
+    """
+
+    __tablename__ = "cb_held_payments"
+
+    transaction_id: Mapped[str] = mapped_column(String, primary_key=True)
+    username: Mapped[str] = mapped_column(String, ForeignKey("cb_users.username"), index=True)
+    from_account_id: Mapped[str] = mapped_column(String)
+    # Exactly one of these is set, the same as a scheduled payment.
+    to_account_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    recipient_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    amount: Mapped[float] = mapped_column(Numeric(18, 2))
+    currency: Mapped[str] = mapped_column(String, default="GHS")
+    decision: Mapped[str] = mapped_column(String)
+    # HELD | SENT | EXPIRED | FAILED
+    status: Mapped[str] = mapped_column(String, default="HELD")
+    confirmed_via: Mapped[str | None] = mapped_column(String, nullable=True)
+    detail: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 DATABASE_URL = os.getenv(
     "CORE_BANKING_DATABASE_URL",
     os.getenv(
@@ -108,6 +235,23 @@ async def get_session() -> AsyncSession:
     async with SessionLocal() as session:
         yield session
 
+
+logger = logging.getLogger("core_banking")
+# Without a handler this logger is silent, and the one message that must never be missed is the
+# warning that the service routes are unauthenticated. Uvicorn configures its own loggers and
+# not this one, so it is configured here.
+if not logging.getLogger().handlers:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+
+def _log_service_auth_mode() -> None:
+    if SERVICE_API_KEY:
+        logger.info("service auth ENABLED: platform calls must present X-API-Key")
+    else:
+        logger.warning(
+            "service auth DISABLED: /api/balance, /api/account-profile, /api/customer-accounts, "
+            "/api/transactions and /api/service/cards* are open to anything that can reach this "
+            "port. Set CORE_BANKING_SERVICE_KEY before exposing it beyond localhost."
+        )
 
 app = FastAPI(title="Core Banking Ledger")
 app.add_middleware(
@@ -126,10 +270,26 @@ app.add_middleware(
 )
 
 
+#: Columns added to cb_accounts after it was first created. create_all() only creates tables
+#: it cannot see; it will not add a column to one that already exists, so an existing database
+#: silently keeps the old shape and every query for the new fields fails at runtime. Applied
+#: with IF NOT EXISTS so it is safe to run on every boot.
+_ACCOUNT_BACKFILL = (
+    "ALTER TABLE cb_accounts ADD COLUMN IF NOT EXISTS product_name VARCHAR",
+    "ALTER TABLE cb_accounts ADD COLUMN IF NOT EXISTS account_type VARCHAR",
+    "ALTER TABLE cb_accounts ADD COLUMN IF NOT EXISTS sort_code VARCHAR",
+    "ALTER TABLE cb_accounts ADD COLUMN IF NOT EXISTS is_hidden BOOLEAN DEFAULT FALSE",
+    "ALTER TABLE cb_accounts ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 0",
+)
+
+
 @app.on_event("startup")
 async def on_startup() -> None:
+    _log_service_auth_mode()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        for _stmt in _ACCOUNT_BACKFILL:
+            await conn.execute(sa_text(_stmt))
         await conn.execute(text("ALTER TABLE cb_transactions ADD COLUMN IF NOT EXISTS counterparty_account_id VARCHAR(255) NULL"))
 
 
@@ -172,6 +332,39 @@ async def _ensure_account(session: AsyncSession, account_id: str, currency: str 
     session.add(acc)
     await session.flush()
     return acc
+
+
+# ── Service-to-service authentication ───────────────────────────────────────────────────────
+#
+# The platform calls this ledger on the customer's behalf: it reads a balance to answer a
+# question, lists cards, blocks one when the customer asks. It cannot authenticate as the
+# customer — it acts from another service and holds no password — so those routes are keyed by
+# account id instead.
+#
+# Which is exactly why they need a guard of their own. Without one, anything that can reach the
+# port can read any customer's balance and block any customer's card by guessing an account id.
+# That was survivable while both services sat on one laptop and is not survivable anywhere else.
+#
+# A shared secret, compared in constant time. Not because a timing attack on a header is likely,
+# but because `==` on a secret is the kind of detail a reviewer has to stop and think about, and
+# `compare_digest` is the same line of code with nothing to think about.
+SERVICE_API_KEY = os.getenv("CORE_BANKING_SERVICE_KEY", "").strip()
+
+
+def _require_service_key(
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> None:
+    """Authenticate the platform, not the customer.
+
+    Unset means open, and that is deliberate: a developer running the stack locally should not
+    have to configure a secret to see it work, and every deployment script sets it. The startup
+    log says loudly which of the two is happening, so "we forgot" and "we meant to" never look
+    alike in production.
+    """
+    if not SERVICE_API_KEY:
+        return
+    if not x_api_key or not hmac.compare_digest(x_api_key, SERVICE_API_KEY):
+        raise HTTPException(status_code=401, detail="Invalid or missing service credentials")
 
 
 async def _get_current_username(
@@ -496,7 +689,7 @@ async def me_accounts(
 
 
 @app.get("/api/balance")
-async def get_balance(account_id: str, session: AsyncSession = Depends(get_session)):
+async def get_balance(account_id: str, session: AsyncSession = Depends(get_session), _svc: None = Depends(_require_service_key)):
     acc = await _get_account_or_404(session, account_id)
     return {
         "account_id": acc.account_id,
@@ -506,7 +699,7 @@ async def get_balance(account_id: str, session: AsyncSession = Depends(get_sessi
 
 
 @app.get("/api/account-profile")
-async def get_account_profile(account_id: str, session: AsyncSession = Depends(get_session)):
+async def get_account_profile(account_id: str, session: AsyncSession = Depends(get_session), _svc: None = Depends(_require_service_key)):
     """Who an account belongs to, keyed by account id.
 
     The care platform stores no customer names — deliberately, since the bank's core is the
@@ -534,7 +727,7 @@ async def get_account_profile(account_id: str, session: AsyncSession = Depends(g
 
 
 @app.get("/api/customer-accounts")
-async def get_customer_accounts(account_id: str, session: AsyncSession = Depends(get_session)):
+async def get_customer_accounts(account_id: str, session: AsyncSession = Depends(get_session), _svc: None = Depends(_require_service_key)):
     """Every account held by the person who owns ``account_id``.
 
     /api/me/accounts already returns this, but only under HTTP Basic with the customer's own
@@ -572,6 +765,7 @@ async def list_transactions(
     account_id: str,
     limit: int = 50,
     session: AsyncSession = Depends(get_session),
+    _svc: None = Depends(_require_service_key),
 ):
     await _get_account_or_404(session, account_id)
     result = await session.execute(
@@ -764,6 +958,170 @@ BANKAI_API_KEY = os.getenv("BANKAI_API_KEY", "")
 CARE_JWT_SECRET = os.getenv("CARE_JWT_SECRET", "dev-care-secret-change-me")
 
 
+# The fraud engine's full decision ladder, split by what the payment path must do with each.
+#
+#   BLOCK / DECLINE        refuse outright
+#   MANUAL_REVIEW          hold for an analyst — the rules fired hard enough that a person is
+#                          meant to look, so the money must not move while they do
+#   REQUEST_OTP            hold, the customer can confirm it was them
+#   SOFT_DECLINE           hold, same
+#   LIMITED_APPROVAL       proceed (approved with limits, applied upstream)
+#   APPROVE                proceed
+#
+# Listing all six rather than the two that stop a payment is deliberate. The first version of
+# this named only BLOCK/DECLINE and REQUEST_OTP/SOFT_DECLINE, so MANUAL_REVIEW — a decision that
+# exists precisely to put a human in the way — fell through the gap and the payment completed.
+# A decision nobody enumerated is a decision that silently means "approve".
+FRAUD_REFUSE = {"BLOCK", "DECLINE"}
+FRAUD_CHALLENGE = {"REQUEST_OTP", "SOFT_DECLINE"}
+#: Held for a person, not for the customer: there is nothing they can confirm to release it.
+FRAUD_REVIEW = {"MANUAL_REVIEW"}
+#: Everything the engine can say. Anything outside this set is unrecognised and fails closed.
+FRAUD_KNOWN = FRAUD_REFUSE | FRAUD_CHALLENGE | FRAUD_REVIEW | {"APPROVE", "LIMITED_APPROVAL"}
+
+
+class FraudRefused(HTTPException):
+    """A fraud decision that stopped a payment, carried out to the caller with its reasons."""
+
+    def __init__(self, decision: str, fraud_score, reasons, transaction_id: str):
+        challenged = decision in FRAUD_CHALLENGE
+        if challenged:
+            detail = "We need to check this one with you before it goes."
+        elif decision in FRAUD_REVIEW:
+            # Distinct wording on purpose. "Confirm it was me" is the wrong offer here, because
+            # the customer's word is not what releases it — a reviewer's is.
+            detail = "This payment is being reviewed by our team before it goes."
+        else:
+            detail = "This payment was stopped by our fraud checks."
+        super().__init__(status_code=409, detail=detail)
+        self.decision = decision
+        self.fraud_score = fraud_score
+        self.reasons = list(reasons or [])
+        self.transaction_id = transaction_id
+
+
+@app.exception_handler(FraudRefused)
+async def _fraud_refused_handler(request: Request, exc: FraudRefused):
+    """
+    Hand the decision back to the app rather than a bare 409.
+
+    The customer is told the same thing either way, but the app needs `decision` to know
+    whether to offer a retry with verification or simply stop, and support needs the
+    transaction id to look the case up.
+    """
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "detail": exc.detail,
+            "decision": exc.decision,
+            "fraud_score": exc.fraud_score,
+            "reasons": exc.reasons,
+            "transaction_id": exc.transaction_id,
+            "requires_verification": exc.decision in FRAUD_CHALLENGE,
+            # Waiting on a person rather than on the customer, so the app offers no action.
+            "under_review": exc.decision in FRAUD_REVIEW,
+        },
+    )
+
+
+async def score_for_fraud(
+    *,
+    transaction_id: str,
+    account_id: str,
+    amount: float,
+    currency: str,
+    merchant_category: str,
+    counterparty_ref: str | None = None,
+    device_id: str | None = None,
+    ip_address: str | None = None,
+    location: str | None = None,
+    channel: str = "MOBILE_APP",
+) -> dict:
+    """
+    Score a payment before any money moves, and raise if fraud says no.
+
+    Every path that debits an account goes through here. The gateway scores the transfers it
+    owns; these endpoints are reached directly by the app, so scoring has to live with the
+    debit rather than in front of it, or the app becomes a way to move money without ever
+    being looked at.
+
+    Failing closed is deliberate. If the fraud service is unreachable the payment is refused,
+    because the alternative is a window where anything is approved precisely when the thing
+    that would have caught it is down.
+    """
+    if not BANKAI_API_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="Payments are unavailable: fraud checking is not configured.",
+        )
+
+    body = {
+        "transaction_id": transaction_id,
+        "account_id": account_id,
+        "amount": float(amount),
+        "currency": currency,
+        "merchant_category": merchant_category,
+        "location": location,
+        "device_id": device_id,
+        "ip_address": ip_address,
+        "channel": channel,
+        # This leg is the debit; the credit is written by the ledger and is not scored twice.
+        "direction": "debit",
+        # Who was paid. On a transfer network the recipient is most of the signal, since the
+        # same destination turning up across unrelated senders is what a mule account looks like.
+        "counterparty_ref": counterparty_ref,
+        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+
+    # Tried twice. The first scoring call made by a freshly started process was observed timing
+    # out while everything behind it was healthy — a cold connection, not a cold model, since a
+    # direct call at the same moment answered in 266ms. Failing closed is right when fraud is
+    # genuinely unreachable and wrong when the only problem was being first, so a single retry
+    # separates the two. Anything past that is a real outage and refuses the payment.
+    data = None
+    last_exc: Exception | None = None
+    for attempt in (1, 2):
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                r = await client.post(
+                    f"{BANKAI_API_URL}/fraud/score",
+                    json=body,
+                    headers={"X-API-Key": BANKAI_API_KEY, "Content-Type": "application/json"},
+                )
+                r.raise_for_status()
+                data = r.json()
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            if attempt == 1:
+                logger.warning("fraud scoring retry for %s after %s: %s",
+                               transaction_id, type(exc).__name__, exc)
+                await asyncio.sleep(0.4)
+
+    if data is None:
+        exc = last_exc or RuntimeError("fraud scoring failed")
+        # Logged with the cause. A fraud check that silently fails closed looks identical to one
+        # that was never wired up, and the difference matters at three in the morning.
+        logger.error("fraud scoring failed for %s: %s: %s",
+                     transaction_id, type(exc).__name__, exc)
+        raise HTTPException(
+            status_code=503,
+            detail="We could not complete the fraud check, so the payment was not sent.",
+        ) from exc
+
+    decision = (data.get("decision") or "").upper()
+    if decision not in FRAUD_KNOWN:
+        # A decision this code has never heard of. Treat it as a stop rather than a pass: a new
+        # decision added to the engine will almost always mean "more caution", and guessing the
+        # other way lets an unreviewed payment through on the day someone extends the ladder.
+        logger.error("fraud_decision_unrecognised for %s: %r", transaction_id, decision)
+        raise FraudRefused(decision or "UNKNOWN", data.get("fraud_score"),
+                           data.get("reasons"), transaction_id)
+    if decision in FRAUD_REFUSE or decision in FRAUD_CHALLENGE or decision in FRAUD_REVIEW:
+        raise FraudRefused(decision, data.get("fraud_score"), data.get("reasons"), transaction_id)
+    return data
+
+
 def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode("utf-8").rstrip("=")
 
@@ -818,3 +1176,864 @@ async def admin_fraud_transaction_detail(transaction_id: str):
     if r.status_code != 200:
         raise HTTPException(status_code=r.status_code, detail=r.text or "Fraud API error")
     return r.json()
+
+
+# ════════════════════════════════════════════════════════════════════════════════════════════
+# Retail banking API for the mobile app
+#
+# Every screen in the app is backed from here. Two rules throughout:
+#   * A notification is written by the same code that moves the money, never separately, so the
+#     bell can never disagree with the statement.
+#   * A payment is refused on insufficient funds before anything is written, so a failed
+#     transfer leaves no half-finished trail.
+# ════════════════════════════════════════════════════════════════════════════════════════════
+
+GHANA_BANKS = [
+    "First National Bank Ghana", "Absa Bank Ghana", "Access Bank Ghana", "ADB Bank",
+    "CalBank", "Consolidated Bank Ghana", "Ecobank Ghana", "Fidelity Bank Ghana",
+    "GCB Bank", "Guaranty Trust Bank Ghana", "Prudential Bank", "Republic Bank Ghana",
+    "Societe Generale Ghana", "Stanbic Bank Ghana", "Standard Chartered Ghana",
+    "UBA Ghana", "Zenith Bank Ghana",
+]
+
+# Bank of Ghana's reporting categories for cross-border payments. Shown on a global transfer
+# because the bank has to report against them, not because the customer enjoys picking one.
+TRANSFER_PURPOSES = [
+    "Goods Imported", "Income", "Transfers", "Service Payments", "Remittances",
+    "Transactions in claims on non-residents",
+    "Transactions in liabilities to non-residents", "Other",
+]
+
+PAYMENT_TYPES = ["Instant Pay", "Same day", "Standard (next working day)"]
+
+
+def _new_id(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
+async def _notify(
+    session: AsyncSession,
+    username: str,
+    *,
+    title: str,
+    body: str | None = None,
+    category: str = "Transactions",
+    amount: float | None = None,
+    currency: str | None = None,
+    kind: str = "transaction",
+) -> None:
+    """Write a notification. Called inside the same transaction as the movement it describes."""
+    session.add(
+        Notification(
+            notification_id=_new_id("ntf"),
+            username=username,
+            kind=kind,
+            title=title,
+            body=body,
+            category=category,
+            amount=amount,
+            currency=currency,
+        )
+    )
+
+
+def _account_out(a: "Account") -> dict:
+    return {
+        "account_id": a.account_id,
+        "balance": float(a.balance),
+        "currency": a.currency,
+        "name": a.name,
+        "product_name": a.product_name or a.name or "Cheque Account",
+        "account_type": a.account_type or "cheque",
+        "sort_code": a.sort_code,
+        "is_hidden": bool(a.is_hidden),
+        "display_order": int(a.display_order or 0),
+        "daily_limit": float(a.daily_limit) if a.daily_limit is not None else None,
+    }
+
+
+# ── Accounts ────────────────────────────────────────────────────────────────────────────────
+
+@app.get("/api/accounts")
+async def list_accounts(
+    include_hidden: bool = False,
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    """Accounts grouped the way the app lists them."""
+    rows = (await session.execute(select(Account).where(Account.username == username))).scalars().all()
+    rows = sorted(rows, key=lambda a: (int(a.display_order or 0), a.account_id))
+    visible = [a for a in rows if include_hidden or not a.is_hidden]
+    groups: dict[str, list] = {}
+    for a in visible:
+        groups.setdefault((a.account_type or "cheque").lower(), []).append(_account_out(a))
+    # The holder's name comes back with the accounts rather than from a second call: the app
+    # header shows it above the list, so fetching it separately makes the name appear a beat
+    # after the balances it belongs to.
+    user = (await session.execute(
+        select(CBUser).where(CBUser.username == username))).scalar_one_or_none()
+    return {
+        "holder_name": (user.full_name if user else None) or username,
+        "groups": [
+            {"key": k, "label": {"cheque": "Cheque accounts", "savings": "Savings accounts"}.get(k, k.title()),
+             "accounts": v}
+            for k, v in groups.items()
+        ],
+        "accounts": [_account_out(a) for a in visible],
+    }
+
+
+class AccountPrefsIn(BaseModel):
+    account_id: str
+    is_hidden: bool | None = None
+    display_order: int | None = None
+    name: str | None = None
+
+
+@app.post("/api/accounts/preferences")
+async def update_account_prefs(
+    payload: AccountPrefsIn,
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    """What "Edit accounts" saves: order, nickname, and whether it is listed."""
+    acc = (await session.execute(
+        select(Account).where(Account.account_id == payload.account_id,
+                              Account.username == username))).scalar_one_or_none()
+    if acc is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if payload.is_hidden is not None:
+        acc.is_hidden = payload.is_hidden
+    if payload.display_order is not None:
+        acc.display_order = payload.display_order
+    if payload.name is not None:
+        acc.name = payload.name.strip() or None
+    await session.commit()
+    return _account_out(acc)
+
+
+# ── Cards ───────────────────────────────────────────────────────────────────────────────────
+
+@app.get("/api/cards")
+async def list_cards(
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    rows = (await session.execute(select(Card).where(Card.username == username))).scalars().all()
+    if not rows:
+        # A customer with no card row has never had one issued in this system. Issue one against
+        # their first account so the screen has something real to act on rather than a blank.
+        acc = (await session.execute(
+            select(Account).where(Account.username == username).limit(1))).scalar_one_or_none()
+        if acc is not None:
+            card = Card(
+                card_id=_new_id("card"), username=username, account_id=acc.account_id,
+                last4=f"{secrets.randbelow(9000) + 1000}", brand="VISA", card_type="Debit",
+                product_name="PLATINUM CARDS", expiry="03/28", status="ACTIVE",
+            )
+            session.add(card)
+            await session.commit()
+            rows = [card]
+    return {
+        "cards": [
+            {
+                "card_id": c.card_id, "account_id": c.account_id, "last4": c.last4,
+                "brand": c.brand, "card_type": c.card_type, "product_name": c.product_name,
+                "expiry": c.expiry, "status": c.status,
+            }
+            for c in rows
+        ]
+    }
+
+
+class CardActionIn(BaseModel):
+    action: str  # block | unblock | cancel
+
+
+@app.post("/api/cards/{card_id}/action")
+async def card_action(
+    card_id: str,
+    payload: CardActionIn,
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    """Block, unblock or cancel. Cancelling is final and is refused on an already-cancelled card."""
+    card = (await session.execute(
+        select(Card).where(Card.card_id == card_id, Card.username == username))).scalar_one_or_none()
+    if card is None:
+        raise HTTPException(status_code=404, detail="Card not found")
+    action = (payload.action or "").strip().lower()
+    if card.status == "CANCELLED":
+        raise HTTPException(status_code=409, detail="This card is cancelled and cannot be changed")
+    if action == "block":
+        card.status = "BLOCKED"
+        title, body = "Card blocked", f"Your {card.brand} {card.card_type.lower()} ending {card.last4} is blocked."
+    elif action == "unblock":
+        card.status = "ACTIVE"
+        title, body = "Card unblocked", f"Your {card.brand} {card.card_type.lower()} ending {card.last4} is active again."
+    elif action == "cancel":
+        card.status = "CANCELLED"
+        title, body = "Card cancelled", f"Your {card.brand} {card.card_type.lower()} ending {card.last4} has been cancelled."
+    else:
+        raise HTTPException(status_code=400, detail="action must be block, unblock or cancel")
+    await _notify(session, username, title=title, body=body, category="Cards", kind="card")
+    await session.commit()
+    return {"card_id": card.card_id, "status": card.status}
+
+
+# ── Recipients ──────────────────────────────────────────────────────────────────────────────
+
+class RecipientIn(BaseModel):
+    name: str
+    account_number: str
+    bank_name: str
+    sort_code: str | None = None
+
+
+@app.get("/api/recipients")
+async def list_recipients(
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    rows = (await session.execute(
+        select(Recipient).where(Recipient.username == username))).scalars().all()
+    rows = sorted(rows, key=lambda r: (r.last_paid_at is None, -(r.last_paid_at.timestamp() if r.last_paid_at else 0), r.name.lower()))
+    return {"recipients": [
+        {"recipient_id": r.recipient_id, "name": r.name, "account_number": r.account_number,
+         "bank_name": r.bank_name, "sort_code": r.sort_code,
+         "last_paid_at": r.last_paid_at.isoformat() if r.last_paid_at else None}
+        for r in rows
+    ]}
+
+
+@app.post("/api/recipients")
+async def create_recipient(
+    payload: RecipientIn,
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    name = (payload.name or "").strip()
+    acct = (payload.account_number or "").strip()
+    bank = (payload.bank_name or "").strip()
+    if not name or not acct or not bank:
+        raise HTTPException(status_code=400, detail="Name, account number and bank are required")
+    existing = (await session.execute(select(Recipient).where(
+        Recipient.username == username, Recipient.account_number == acct,
+        Recipient.bank_name == bank))).scalar_one_or_none()
+    if existing is not None:
+        # Saving the same person twice is the commonest way a beneficiary list becomes unusable.
+        return {"recipient_id": existing.recipient_id, "name": existing.name, "existing": True}
+    row = Recipient(recipient_id=_new_id("rcp"), username=username, name=name,
+                    account_number=acct, bank_name=bank,
+                    sort_code=(payload.sort_code or "").strip() or None)
+    session.add(row)
+    await session.commit()
+    return {"recipient_id": row.recipient_id, "name": row.name, "existing": False}
+
+
+@app.delete("/api/recipients/{recipient_id}")
+async def delete_recipient(
+    recipient_id: str,
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    row = (await session.execute(select(Recipient).where(
+        Recipient.recipient_id == recipient_id, Recipient.username == username))).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Recipient not found")
+    await session.delete(row)
+    await session.commit()
+    return {"deleted": recipient_id}
+
+
+@app.get("/api/reference-data")
+async def reference_data():
+    """Bank list, payment types and Bank of Ghana purpose categories for the payment forms."""
+    return {"banks": GHANA_BANKS, "payment_types": PAYMENT_TYPES, "purposes": TRANSFER_PURPOSES}
+
+
+# ── Notifications ───────────────────────────────────────────────────────────────────────────
+
+@app.get("/api/notifications")
+async def list_notifications(
+    limit: int = 50,
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    rows = (await session.execute(
+        select(Notification).where(Notification.username == username)
+        .order_by(Notification.created_at.desc()).limit(max(1, min(limit, 200))))).scalars().all()
+    return {
+        "unread": sum(1 for n in rows if n.read_at is None),
+        "notifications": [
+            {"notification_id": n.notification_id, "kind": n.kind, "title": n.title,
+             "body": n.body, "category": n.category,
+             "amount": float(n.amount) if n.amount is not None else None,
+             "currency": n.currency, "read": n.read_at is not None,
+             "created_at": n.created_at.isoformat()}
+            for n in rows
+        ],
+    }
+
+
+@app.post("/api/notifications/read")
+async def mark_notifications_read(
+    notification_id: str | None = None,
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    """Mark one as read, or all of them when no id is given."""
+    q = select(Notification).where(Notification.username == username,
+                                   Notification.read_at.is_(None))
+    if notification_id:
+        q = q.where(Notification.notification_id == notification_id)
+    rows = (await session.execute(q)).scalars().all()
+    now = datetime.now(timezone.utc)
+    for n in rows:
+        n.read_at = now
+    await session.commit()
+    return {"marked": len(rows)}
+
+
+# ── Moving money ────────────────────────────────────────────────────────────────────────────
+
+class OwnTransferIn(BaseModel):
+    from_account_id: str
+    to_account_id: str
+    amount: float
+    my_reference: str | None = None
+    when: str | None = None          # "now" (default) or an ISO date for "Later"
+    # Passed straight to the fraud model. A payment from an unrecognised device is one of the
+    # stronger signals it has, so these travel with every request rather than being optional
+    # extras the app may or may not bother to send.
+    device_id: str | None = None
+    location: str | None = None
+    ip_address: str | None = None
+
+
+class LocalPaymentIn(BaseModel):
+    from_account_id: str
+    recipient_id: str
+    amount: float
+    my_reference: str | None = None
+    their_reference: str | None = None
+    payment_type: str | None = None
+    purpose_category: str | None = None
+    when: str | None = None
+    device_id: str | None = None
+    location: str | None = None
+    ip_address: str | None = None
+
+
+def _parse_when(when: str | None) -> datetime | None:
+    """None for an immediate payment, or the date it should run on.
+
+    A date in the past is treated as immediate rather than rejected: the customer means "now",
+    and refusing the whole payment over a stale date picker helps nobody.
+    """
+    raw = (when or "").strip()
+    if not raw or raw.lower() == "now":
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="when must be 'now' or an ISO date")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return None if dt <= datetime.now(timezone.utc) else dt
+
+
+async def _owned_account(session: AsyncSession, username: str, account_id: str) -> "Account":
+    acc = (await session.execute(select(Account).where(
+        Account.account_id == account_id, Account.username == username))).scalar_one_or_none()
+    if acc is None:
+        raise HTTPException(status_code=404, detail=f"Account {account_id} not found")
+    return acc
+
+
+@app.post("/api/transfers/own")
+async def transfer_between_own_accounts(
+    payload: OwnTransferIn,
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    """Move money between two accounts the same customer holds."""
+    amount = round(float(payload.amount or 0), 2)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Amount must be more than zero")
+    if payload.from_account_id == payload.to_account_id:
+        raise HTTPException(status_code=400, detail="Choose two different accounts")
+
+    src = await _owned_account(session, username, payload.from_account_id)
+    dst = await _owned_account(session, username, payload.to_account_id)
+
+    run_on = _parse_when(payload.when)
+    if run_on is not None:
+        row = ScheduledPayment(
+            scheduled_id=_new_id("sch"), username=username,
+            from_account_id=src.account_id, to_account_id=dst.account_id,
+            amount=amount, currency=src.currency, run_on=run_on,
+            my_reference=payload.my_reference,
+        )
+        session.add(row)
+        await _notify(session, username, title="Transfer scheduled",
+                      body=f"{src.currency} {amount:,.2f} will move on {run_on.date().isoformat()}.",
+                      category="Scheduled", amount=amount, currency=src.currency, kind="scheduled")
+        await session.commit()
+        return {"status": "SCHEDULED", "scheduled_id": row.scheduled_id,
+                "run_on": run_on.isoformat()}
+
+    if float(src.balance) < amount:
+        raise HTTPException(status_code=409, detail="There is not enough in that account")
+
+    # Scored before anything moves. The transaction id is minted here and handed to the fraud
+    # model, so the decision it records and the row in the ledger are the same transaction.
+    ref = _new_id("cb-tr")
+    try:
+        await score_for_fraud(
+            transaction_id=ref, account_id=src.account_id, amount=amount, currency=src.currency,
+            merchant_category="TRANSFER", counterparty_ref=dst.account_id,
+            device_id=payload.device_id, ip_address=payload.ip_address, location=payload.location,
+        )
+    except FraudRefused as exc:
+        await _keep_if_held(session, exc, username=username, src=src, amount=amount,
+                            to_account_id=dst.account_id)
+        raise
+    return await _send_own_transfer(session, username, src, dst, amount, ref)
+
+
+async def _send_own_transfer(session: AsyncSession, username: str, src: "Account",
+                             dst: "Account", amount: float, ref: str) -> dict:
+    """Move the money. Only ever called once fraud has said yes or the customer has confirmed."""
+    # Balances and both legs of the movement are written together, so a failure cannot leave
+    # money debited from one account and never credited to the other.
+    src.balance = float(src.balance) - amount
+    dst.balance = float(dst.balance) + amount
+    now = datetime.now(timezone.utc)
+    session.add(Transaction(transaction_id=ref, account_id=src.account_id, amount=-amount,
+                            currency=src.currency, merchant=f"Transfer to {dst.product_name or dst.account_id}",
+                            at=now, status="COMPLETED", type="transfer_out",
+                            counterparty_account_id=dst.account_id))
+    session.add(Transaction(transaction_id=ref, account_id=dst.account_id, amount=amount,
+                            currency=dst.currency, merchant=f"Transfer from {src.product_name or src.account_id}",
+                            at=now, status="COMPLETED", type="transfer_in",
+                            counterparty_account_id=src.account_id))
+    await _notify(session, username, title="New transaction",
+                  body=f"Moved {src.currency} {amount:,.2f}", category="Transactions",
+                  amount=amount, currency=src.currency)
+    await session.commit()
+    return {"status": "COMPLETED", "transaction_id": ref,
+            "from_balance": float(src.balance), "to_balance": float(dst.balance)}
+
+
+@app.post("/api/payments/local")
+async def local_payment(
+    payload: LocalPaymentIn,
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    """Pay a saved recipient at another bank."""
+    amount = round(float(payload.amount or 0), 2)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Amount must be more than zero")
+    src = await _owned_account(session, username, payload.from_account_id)
+    rcp = (await session.execute(select(Recipient).where(
+        Recipient.recipient_id == payload.recipient_id,
+        Recipient.username == username))).scalar_one_or_none()
+    if rcp is None:
+        raise HTTPException(status_code=404, detail="Recipient not found")
+
+    run_on = _parse_when(payload.when)
+    if run_on is not None:
+        row = ScheduledPayment(
+            scheduled_id=_new_id("sch"), username=username, from_account_id=src.account_id,
+            recipient_id=rcp.recipient_id, amount=amount, currency=src.currency, run_on=run_on,
+            my_reference=payload.my_reference, their_reference=payload.their_reference,
+            payment_type=payload.payment_type, purpose_category=payload.purpose_category,
+        )
+        session.add(row)
+        await _notify(session, username, title="Payment scheduled",
+                      body=f"{src.currency} {amount:,.2f} to {rcp.name} on {run_on.date().isoformat()}.",
+                      category="Scheduled", amount=amount, currency=src.currency, kind="scheduled")
+        await session.commit()
+        return {"status": "SCHEDULED", "scheduled_id": row.scheduled_id,
+                "run_on": run_on.isoformat()}
+
+    if float(src.balance) < amount:
+        raise HTTPException(status_code=409, detail="There is not enough in that account")
+
+    # A payment leaving the bank is the case fraud exists for, so it is scored before the debit
+    # and the recipient's account number goes with it.
+    ref = _new_id("cb-tr")
+    try:
+        await score_for_fraud(
+            transaction_id=ref, account_id=src.account_id, amount=amount, currency=src.currency,
+            merchant_category="TRANSFER", counterparty_ref=rcp.account_number,
+            device_id=payload.device_id, ip_address=payload.ip_address, location=payload.location,
+        )
+    except FraudRefused as exc:
+        await _keep_if_held(session, exc, username=username, src=src, amount=amount,
+                            recipient_id=rcp.recipient_id)
+        raise
+    return await _send_local_payment(session, username, src, rcp, amount, ref)
+
+
+async def _send_local_payment(session: AsyncSession, username: str, src: "Account",
+                              rcp: "Recipient", amount: float, ref: str) -> dict:
+    """Move the money. Only ever called once fraud has said yes or the customer has confirmed."""
+    src.balance = float(src.balance) - amount
+    rcp.last_paid_at = datetime.now(timezone.utc)
+    session.add(Transaction(transaction_id=ref, account_id=src.account_id, amount=-amount,
+                            currency=src.currency, merchant=rcp.name,
+                            at=datetime.now(timezone.utc), status="COMPLETED",
+                            type="payment_out"))
+    await _notify(session, username, title="New transaction",
+                  body=f"Paid {src.currency} {amount:,.2f} to {rcp.name}",
+                  category="Transactions", amount=amount, currency=src.currency)
+    await session.commit()
+    return {"status": "COMPLETED", "transaction_id": ref, "balance": float(src.balance),
+            "recipient": rcp.name}
+
+
+# ── Held payments ──────────────────────────────────────────────────────────────────────────
+#
+# A hold is fraud asking the one person who knows: "was this you?". Saying yes has to send the
+# payment, otherwise the question is theatre. The customer's yes answers the check for this
+# exact payment, so it is not scored again — scoring it again would hold it again.
+
+#: How long a held payment waits for its owner. Long enough to find the app and tap a button,
+#: short enough that a confirmation cannot send a payment the customer has forgotten about.
+HELD_PAYMENT_TTL_MINUTES = 30
+
+
+async def _keep_if_held(session: AsyncSession, exc: "FraudRefused", *, username: str,
+                        src: "Account", amount: float, to_account_id: str | None = None,
+                        recipient_id: str | None = None) -> None:
+    """Remember a payment the customer can still confirm. Blocks and reviews are not kept."""
+    if exc.decision not in FRAUD_CHALLENGE:
+        return
+    session.add(HeldPayment(
+        transaction_id=exc.transaction_id, username=username, from_account_id=src.account_id,
+        to_account_id=to_account_id, recipient_id=recipient_id, amount=amount,
+        currency=src.currency, decision=exc.decision,
+    ))
+    # Nothing has been debited yet, so committing here only writes the hold.
+    await session.commit()
+
+
+async def _report_confirmed(transaction_id: str, account_id: str, via: str) -> None:
+    """Tell the fraud platform the account holder vouched for this payment. Best-effort.
+
+    It closes the alert and the case, and it is the only label in the system that comes from
+    the customer rather than a threshold — worth sending, never worth failing a payment over.
+    """
+    if not BANKAI_API_KEY:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            await client.post(
+                f"{BANKAI_API_URL}/fraud/outcomes/customer-confirmed",
+                json={"transaction_id": transaction_id, "account_id": account_id, "via": via},
+                headers={"X-API-Key": BANKAI_API_KEY},
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("could not report confirmation of %s: %s", transaction_id, exc)
+
+
+async def _release_held(session: AsyncSession, held: "HeldPayment", via: str) -> dict:
+    """Send a held payment its owner has confirmed. Idempotent: a second confirm is a no-op."""
+    if held.status == "SENT":
+        return {"status": "COMPLETED", "transaction_id": held.transaction_id,
+                "already_sent": True}
+    if held.status != "HELD":
+        raise HTTPException(status_code=409, detail="This payment can no longer be sent.")
+
+    age = datetime.now(timezone.utc) - held.created_at
+    if age.total_seconds() > HELD_PAYMENT_TTL_MINUTES * 60:
+        held.status = "EXPIRED"
+        await session.commit()
+        raise HTTPException(
+            status_code=410,
+            detail="This payment waited too long for confirmation and was cancelled. "
+                   "Nothing left your account. Please make it again.",
+        )
+
+    src = await _owned_account(session, held.username, held.from_account_id)
+    amount = float(held.amount)
+    if float(src.balance) < amount:
+        held.status = "FAILED"
+        held.detail = "insufficient funds at confirmation"
+        await session.commit()
+        raise HTTPException(status_code=409, detail="There is not enough in that account")
+
+    held.status = "SENT"
+    held.confirmed_via = via
+    held.sent_at = datetime.now(timezone.utc)
+    if held.to_account_id:
+        dst = await _owned_account(session, held.username, held.to_account_id)
+        result = await _send_own_transfer(session, held.username, src, dst, amount,
+                                          held.transaction_id)
+    else:
+        rcp = (await session.execute(select(Recipient).where(
+            Recipient.recipient_id == held.recipient_id,
+            Recipient.username == held.username))).scalar_one_or_none()
+        if rcp is None:
+            held.status = "FAILED"
+            held.detail = "recipient removed before confirmation"
+            await session.commit()
+            raise HTTPException(status_code=404, detail="That recipient no longer exists")
+        result = await _send_local_payment(session, held.username, src, rcp, amount,
+                                           held.transaction_id)
+    asyncio.get_running_loop().create_task(
+        _report_confirmed(held.transaction_id, held.from_account_id, via)
+    )
+    return result
+
+
+@app.post("/api/payments/held/{transaction_id}/confirm")
+async def confirm_held_payment(
+    transaction_id: str,
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    """The customer taps "Yes, it was me" in the app. Sends the payment."""
+    held = await session.get(HeldPayment, transaction_id)
+    if held is None or held.username != username:
+        raise HTTPException(status_code=404, detail="Held payment not found")
+    return await _release_held(session, held, via="app")
+
+
+class ServiceHeldConfirmIn(BaseModel):
+    #: Any account of the person confirming. A customer chatting from their current account
+    #: can confirm a payment held on their savings account: ownership is the person, not the
+    #: account the chat happens to be keyed on.
+    account_id: str
+    transaction_id: str
+
+
+@app.post("/api/service/payments/held/confirm")
+async def service_confirm_held_payment(
+    payload: ServiceHeldConfirmIn,
+    session: AsyncSession = Depends(get_session),
+    _svc: None = Depends(_require_service_key),
+):
+    """The customer confirmed in the care chat. Same release, owner checked by person."""
+    _, username = await _account_owner(session, payload.account_id)
+    held = await session.get(HeldPayment, payload.transaction_id)
+    if held is None or held.username != username:
+        raise HTTPException(status_code=404, detail="Held payment not found")
+    return await _release_held(session, held, via="chat")
+
+
+@app.get("/api/payments/scheduled")
+async def list_scheduled(
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    rows = (await session.execute(select(ScheduledPayment).where(
+        ScheduledPayment.username == username).order_by(ScheduledPayment.run_on.asc()))).scalars().all()
+    names = {r.recipient_id: r.name for r in (await session.execute(
+        select(Recipient).where(Recipient.username == username))).scalars().all()}
+    return {"scheduled": [
+        {"scheduled_id": r.scheduled_id, "from_account_id": r.from_account_id,
+         "to_account_id": r.to_account_id, "recipient_id": r.recipient_id,
+         "to_name": names.get(r.recipient_id) or r.to_account_id,
+         "amount": float(r.amount), "currency": r.currency,
+         "run_on": r.run_on.isoformat(), "status": r.status,
+         "my_reference": r.my_reference, "their_reference": r.their_reference,
+         "payment_type": r.payment_type, "purpose_category": r.purpose_category}
+        for r in rows
+    ]}
+
+
+@app.delete("/api/payments/scheduled/{scheduled_id}")
+async def cancel_scheduled(
+    scheduled_id: str,
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    row = (await session.execute(select(ScheduledPayment).where(
+        ScheduledPayment.scheduled_id == scheduled_id,
+        ScheduledPayment.username == username))).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Scheduled payment not found")
+    if row.status != "SCHEDULED":
+        raise HTTPException(status_code=409, detail=f"Already {row.status.lower()}")
+    row.status = "CANCELLED"
+    await _notify(session, username, title="Scheduled payment cancelled",
+                  body=f"{row.currency} {float(row.amount):,.2f} will no longer be sent.",
+                  category="Scheduled", kind="scheduled")
+    await session.commit()
+    return {"scheduled_id": scheduled_id, "status": row.status}
+
+
+@app.post("/api/payments/scheduled/run-due")
+async def run_due_scheduled(session: AsyncSession = Depends(get_session)):
+    """Execute everything that has fallen due. Called by a scheduler or by hand in a demo.
+
+    Each payment is settled independently: one failing for want of funds marks that row FAILED
+    and leaves the rest alone, which is the behaviour a customer expects when only one of their
+    standing payments bounces.
+    """
+    now = datetime.now(timezone.utc)
+    due = (await session.execute(select(ScheduledPayment).where(
+        ScheduledPayment.status == "SCHEDULED", ScheduledPayment.run_on <= now))).scalars().all()
+    sent, failed = 0, 0
+    for row in due:
+        src = (await session.execute(select(Account).where(
+            Account.account_id == row.from_account_id))).scalar_one_or_none()
+        amount = float(row.amount)
+        if src is None or float(src.balance) < amount:
+            row.status, row.detail = "FAILED", "Not enough in the account on the due date"
+            await _notify(session, row.username, title="Scheduled payment failed",
+                          body=row.detail, category="Scheduled", kind="scheduled")
+            failed += 1
+            continue
+        ref = _new_id("cb-tr")
+        label = "Scheduled payment"
+        counterparty = None
+        dst = rcp = None
+        if row.to_account_id:
+            dst = (await session.execute(select(Account).where(
+                Account.account_id == row.to_account_id))).scalar_one_or_none()
+            if dst is not None:
+                label = f"Transfer to {dst.product_name or dst.account_id}"
+                counterparty = dst.account_id
+        elif row.recipient_id:
+            rcp = (await session.execute(select(Recipient).where(
+                Recipient.recipient_id == row.recipient_id))).scalar_one_or_none()
+            if rcp is not None:
+                label = rcp.name
+                counterparty = rcp.account_number
+
+        # Scored on the due date, not on the day it was booked. A payment set up three weeks
+        # ago executes against today's picture of the account, which is the only picture that
+        # can know about anything that has happened since.
+        try:
+            await score_for_fraud(
+                transaction_id=ref, account_id=src.account_id, amount=amount,
+                currency=src.currency, merchant_category="TRANSFER",
+                counterparty_ref=counterparty, channel="SCHEDULED",
+            )
+        except FraudRefused as stop:
+            row.status, row.detail = "HELD", "Held by our fraud checks. Please get in touch."
+            await _notify(session, row.username, title="Scheduled payment held",
+                          body=f"{src.currency} {amount:,.2f} to {label} was held for review.",
+                          category="Scheduled", kind="scheduled")
+            failed += 1
+            continue
+        except HTTPException:
+            # Fraud unreachable: leave it SCHEDULED so the next run retries, rather than
+            # failing a payment the customer set up correctly.
+            failed += 1
+            continue
+
+        src.balance = float(src.balance) - amount
+        if dst is not None:
+            dst.balance = float(dst.balance) + amount
+        if rcp is not None:
+            rcp.last_paid_at = now
+        session.add(Transaction(transaction_id=ref, account_id=src.account_id, amount=-amount,
+                                currency=src.currency, merchant=label, at=now,
+                                status="COMPLETED", type="scheduled_out"))
+        row.status = "SENT"
+        await _notify(session, row.username, title="New transaction",
+                      body=f"Paid {src.currency} {amount:,.2f} to {label}",
+                      category="Transactions", amount=amount, currency=src.currency)
+        sent += 1
+    await session.commit()
+    return {"sent": sent, "failed": failed, "considered": len(due)}
+
+
+# ── Cards, reached by the platform rather than by the customer ──────────────────────────────
+#
+# The customer-facing card routes above authenticate as the customer. The assistant cannot: it
+# acts on the customer's behalf from a different service and has no password. These routes are
+# keyed by account id instead, which is what a `cards.*` connector already substitutes.
+#
+# They live under /api/service/... rather than /api/cards/... on purpose: the customer-facing
+# "/api/cards/{card_id}/action" is declared earlier and would match "/api/cards/service/action"
+# with card_id="service", handing the call to the customer-auth dependency and answering 401.
+# A separate prefix cannot be shadowed by a path parameter no matter what order routes end up in.
+#
+# They are guarded by CORE_BANKING_SERVICE_KEY, the shared secret the platform sends as
+# X-API-Key. The same guard is on /api/balance, /api/account-profile, /api/customer-accounts and
+# /api/transactions, which the platform calls the same way and which leak the same data.
+
+
+async def _account_owner(session: AsyncSession, account_id: str) -> tuple["Account", str]:
+    acc = (await session.execute(
+        select(Account).where(Account.account_id == account_id))).scalar_one_or_none()
+    if acc is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return acc, acc.username
+
+
+@app.get("/api/service/cards")
+async def service_list_cards(account_id: str, session: AsyncSession = Depends(get_session), _svc: None = Depends(_require_service_key)):
+    """The customer's cards, in the shape the platform's card sync expects.
+
+    Issues one on first call for the same reason the customer-facing route does: a customer
+    with no card row has never had one issued here, and an empty list makes the assistant say
+    the customer holds no cards when the screen beside it shows one.
+    """
+    _, username = await _account_owner(session, account_id)
+    rows = (await session.execute(select(Card).where(Card.username == username))).scalars().all()
+    if not rows:
+        card = Card(
+            card_id=_new_id("card"), username=username, account_id=account_id,
+            last4=f"{secrets.randbelow(9000) + 1000}", brand="VISA", card_type="Debit",
+            product_name="PLATINUM CARDS", expiry="03/28", status="ACTIVE",
+        )
+        session.add(card)
+        await session.commit()
+        rows = [card]
+    return {
+        "cards": [
+            {"card_id": c.card_id, "last4": c.last4, "brand": c.brand,
+             "card_type": c.card_type, "label": c.product_name, "status": c.status}
+            for c in rows
+        ]
+    }
+
+
+class ServiceCardActionIn(BaseModel):
+    account_id: str
+    card_id: str | None = None
+    # The platform sends the status it wants, not a verb: BLOCKED | ACTIVE | CANCELLED.
+    status: str
+
+
+@app.post("/api/service/cards/action")
+async def service_card_action(
+    payload: ServiceCardActionIn,
+    session: AsyncSession = Depends(get_session),
+    _svc: None = Depends(_require_service_key),
+):
+    """Set a card's status on the bank's own record. This is the call that actually blocks it."""
+    _, username = await _account_owner(session, payload.account_id)
+    q = select(Card).where(Card.username == username)
+    if payload.card_id:
+        q = q.where(Card.card_id == payload.card_id)
+    card = (await session.execute(q)).scalars().first()
+    if card is None:
+        raise HTTPException(status_code=404, detail="Card not found for that account")
+
+    target = (payload.status or "").strip().upper()
+    if target not in ("ACTIVE", "BLOCKED", "CANCELLED"):
+        raise HTTPException(status_code=400, detail="status must be ACTIVE, BLOCKED or CANCELLED")
+    if card.status == "CANCELLED":
+        raise HTTPException(status_code=409, detail="This card is cancelled and cannot be changed")
+
+    card.status = target
+    verb = {"BLOCKED": "blocked", "ACTIVE": "unblocked", "CANCELLED": "cancelled"}[target]
+    await _notify(
+        session, username,
+        title=f"Card {verb}",
+        body=f"Your {card.brand} {card.card_type.lower()} ending {card.last4} was {verb}.",
+        category="Cards", kind="card",
+    )
+    await session.commit()
+    # `status` is echoed at the top level so a connector can read it back through
+    # response_status_path without a nested lookup.
+    return {"card_id": card.card_id, "status": card.status, "last4": card.last4}

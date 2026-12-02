@@ -20,6 +20,7 @@ Guardrails, in layers:
 from __future__ import annotations
 
 import re
+import time
 from typing import Any, Iterator, Optional
 
 from app.config import settings
@@ -313,7 +314,15 @@ def is_continuation_question(user_message: str) -> bool:
         return False
     if t in _CONTINUATION_BLOCKLIST or words[0] in _CONTINUATION_BLOCKLIST:
         return False
-    return t in _CONTINUATION_PATTERNS or words[0] in ("why", "how", "explain", "clarify", "elaborate")
+    if t in _CONTINUATION_PATTERNS:
+        return True
+    # "Why?", "how so", "explain that" — but not a new question that happens to open with the
+    # same word. "How do I avoid scams" (five words) was read as "explain your last reply", and
+    # with nothing before it the model explained its own draft and invented "your card ending
+    # 2739 was used yesterday". A real continuation is short.
+    if words[0] in ("explain", "clarify", "elaborate"):
+        return True
+    return words[0] in ("why", "how") and len(words) <= 3
 
 
 def _build_explain_messages(
@@ -409,6 +418,94 @@ def stream_explain_previous(
     tail = tail.rstrip().rstrip('"')
     if tail:
         yield tail
+
+
+_ABOUT_PREVIOUS_SYSTEM = """You are a bank's customer-care assistant in a live conversation with a \
+customer. You just said the message shown as your last turn. Now the customer has said something.
+
+Decide which of these it is:
+1. About your last message — asking which one, what, where, how far, what you meant, or to \
+repeat or clarify part of it. Then answer it the way a person would in conversation: one or two \
+short, natural sentences, picking out exactly the part they asked about. Do not start over and \
+do not repeat the whole message.
+2. A new request that nothing you have said in this conversation answers. Then reply with \
+exactly: NEW_REQUEST
+If the answer is anywhere in what you said earlier (a name, a distance, opening hours, an \
+amount), it is type 1 — answer it.
+
+STRICT RULES — these override everything:
+- Use ONLY facts in your earlier messages in this conversation. NEVER state a balance, amount, \
+date, distance, name, transaction, card or account detail that is not in them.
+- No financial, investment, legal or tax advice. No promises on the bank's behalf.
+- NEVER ask for a PIN, password, OTP, verification code or full card number.
+- No lists, no markdown: this may be read aloud."""
+
+
+def answer_about_previous(
+    user_message: str,
+    history: list[tuple[str, str]],
+    heard: str | None = None,
+) -> Optional[str]:
+    """Answer a question about the reply just given, from that reply only.
+
+    For the moment a person cuts in — "wait, which one is the closest?" — or asks for a part
+    again. Without it the question was routed afresh and the assistant started the whole task
+    over (a new ATM search, a new location request) instead of answering what was asked.
+
+    Returns the answer, or None when it is a new request, the model is unavailable, or the
+    answer fails validation (an invented figure) — in which case the caller routes normally.
+    """
+    if not settings.care_llm_enabled:
+        return None
+    from app.services import care_translate
+
+    if not care_translate.available():
+        return None
+    # The last few exchanges, oldest first, ending on an assistant turn. More than one, because
+    # follow-ups chain: "which is closest?" -> "how far is the second one?" is about the list two
+    # replies back, not the one-line answer just given.
+    turns = [(r, (c or "").strip()) for r, c in history if (c or "").strip()]
+    if not (user_message or "").strip() or not turns or turns[-1][0] != "assistant":
+        return None
+    grounding = "\n\n".join(c for r, c in turns if r == "assistant")
+    messages: list[dict[str, str]] = [{"role": "system", "content": _ABOUT_PREVIOUS_SYSTEM}]
+    for role, content in turns:
+        messages.append({"role": "assistant" if role == "assistant" else "user",
+                         "content": content[:4000 if role == "assistant" else 300]})
+    said = (user_message or "").strip()[:300]
+    if heard is not None:
+        # They cut in. What they had heard tells the model which part they are asking about,
+        # and that anything after it was never heard at all.
+        said = (f"(I interrupted you. I had only heard: \"{heard.strip()[-400:]}\")\n{said}"
+                if heard.strip() else f"(I interrupted you before you said anything.)\n{said}")
+    messages.append({"role": "user", "content": said})
+    started = time.perf_counter()
+    try:
+        resp = care_translate._http().post("/chat/completions", json={
+            "model": settings.care_followup_model,
+            "messages": messages,
+            "temperature": 0.2,
+            "max_tokens": 120,
+        })
+        resp.raise_for_status()
+        candidate = (resp.json()["choices"][0]["message"]["content"] or "").strip().strip('"').strip()
+    except Exception as exc:  # noqa: BLE001
+        _logger.error("care_about_previous_failed", error=str(exc))
+        return None
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    # A conversational answer, not the message again: one or two sentences, no list. A copy of
+    # the reply is what the customer was trying to get past.
+    if "\n" in candidate.strip() or len(candidate) > 320 or re.search(r"(^|\s)\d+\.\s", candidate):
+        _logger.info("care_about_previous_rejected", reason="not_conversational")
+        return None
+    if not candidate or "NEW_REQUEST" in candidate.upper().replace(" ", "_"):
+        _logger.info("care_about_previous_new_request")
+        return None
+    if not _validate_explanation(candidate, grounding):
+        _logger.info("care_about_previous_rejected", reason="failed_validation")
+        return None
+    _logger.info("care_about_previous_ok", latency_ms=latency_ms)
+    return candidate
 
 
 def maybe_explain_previous(

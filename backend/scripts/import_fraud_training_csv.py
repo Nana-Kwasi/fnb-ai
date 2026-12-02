@@ -76,6 +76,24 @@ def parse_ts(s: str) -> datetime:
         return datetime.utcnow()
 
 
+DEBIT_WORDS = {"debit", "dr", "d", "out", "outgoing", "withdrawal", "payment", "send"}
+CREDIT_WORDS = {"credit", "cr", "c", "in", "incoming", "deposit", "receive", "received"}
+
+
+def normalise_direction(raw: str | None) -> str | None:
+    """Map whatever the extract calls it onto "debit"/"credit", or None.
+
+    None is a real answer, not a failure: a feed that does not state direction must not be
+    guessed at, because the assistant reports "money out" to customers off this column.
+    """
+    v = (raw or "").strip().lower()
+    if v in DEBIT_WORDS:
+        return "debit"
+    if v in CREDIT_WORDS:
+        return "credit"
+    return None
+
+
 def load_rows(file_paths: list[Path]) -> list[dict]:
     rows = []
     for fp in file_paths:
@@ -148,7 +166,9 @@ async def ensure_customer(
     return customer_id
 
 
-async def run_import(session: AsyncSession, rows: list[dict]) -> None:
+async def run_import(
+    session: AsyncSession, rows: list[dict], tenant_override: uuid.UUID | None = None
+) -> None:
     rows_sorted = sorted(rows, key=lambda r: parse_ts(r.get("tx_timestamp", "")))
     seen_tenant = set()
     customer_ids: dict[tuple[uuid.UUID, str], uuid.UUID] = {}
@@ -156,14 +176,22 @@ async def run_import(session: AsyncSession, rows: list[dict]) -> None:
     imported = 0
     skipped_existing = 0
     for i, row in enumerate(rows_sorted):
-        raw_tenant = (row.get("tenant_id") or "").strip()
-        try:
-            tenant_id = uuid.UUID(raw_tenant)
-        except ValueError:
-            # tenant_id is stamped by the upload pipeline, so a bad one means a
-            # misconfigured trigger rather than bad customer data — fail loudly.
-            print(f"Row {i + 1}: tenant_id is not a UUID ({raw_tenant!r}); aborting.")
-            sys.exit(1)
+        # --tenant wins over the column. The tenant_id baked into these sample files names a
+        # tenant that does not exist in any real deployment (550e8400-...), because the
+        # upload API takes the tenant from the caller's key rather than from the file. Without
+        # an override the script can only import files that were exported from this same
+        # database, which is the opposite of what a sample file is for.
+        if tenant_override is not None:
+            tenant_id = tenant_override
+        else:
+            raw_tenant = (row.get("tenant_id") or "").strip()
+            try:
+                tenant_id = uuid.UUID(raw_tenant)
+            except ValueError:
+                # tenant_id is stamped by the upload pipeline, so a bad one means a
+                # misconfigured trigger rather than bad customer data — fail loudly.
+                print(f"Row {i + 1}: tenant_id is not a UUID ({raw_tenant!r}); aborting.")
+                sys.exit(1)
 
         raw_customer = (row.get("customer_id") or "").strip()
         if not raw_customer:
@@ -202,11 +230,20 @@ async def run_import(session: AsyncSession, rows: list[dict]) -> None:
             currency=(row.get("currency") or "USD").strip()[:3],
             tx_timestamp=parse_ts(row.get("tx_timestamp", "")),
             merchant_category=(row.get("merchant_category") or "").strip() or None,
+            merchant_name=(row.get("merchant_name") or "").strip() or None,
             merchant_id=(row.get("merchant_id") or row.get("merchant_category") or "").strip() or None,
             device_id=(row.get("device_id") or "").strip() or None,
             ip_address_hash=(row.get("ip_address_hash") or "").strip() or None,
             location_country=(row.get("location_country") or "").strip() or None,
+            location_city=(row.get("location_city") or "").strip() or None,
             channel=(row.get("channel") or "").strip() or None,
+            # The counterparty and the direction are what the network model is built on, and
+            # both were being dropped on the floor here: the live /score endpoint accepts them,
+            # the graph features read them off the table, but nothing carried them in from a
+            # historical file. A tenant's back-book therefore arrived with no transfer edges at
+            # all, so ring detection had nothing to work with until live traffic accumulated.
+            counterparty_ref=(row.get("counterparty_ref") or "").strip() or None,
+            direction=normalise_direction(row.get("direction")),
             status="PENDING",
         )
         session.add(tx)
@@ -241,6 +278,12 @@ async def main() -> None:
     import argparse
     p = argparse.ArgumentParser(description="Import fraud training CSVs into DB")
     p.add_argument("--files", nargs="*", help="CSV paths under backend/app/ml/data or absolute")
+    p.add_argument(
+        "--tenant",
+        help="Import every row for THIS tenant uuid, ignoring the file's tenant_id column. "
+             "Needed for the shipped sample files, whose tenant_id names a tenant that only "
+             "exists in the file.",
+    )
     args = p.parse_args()
     if args.files:
         file_paths = [Path(f) if Path(f).is_absolute() else DATA_DIR / Path(f).name for f in args.files]
@@ -251,8 +294,16 @@ async def main() -> None:
         print("No rows to import. Check CSV paths and content.")
         sys.exit(1)
     print("Total rows to import:", len(rows))
+    tenant_override = None
+    if getattr(args, "tenant", None):
+        try:
+            tenant_override = uuid.UUID(args.tenant.strip())
+        except ValueError:
+            print(f"--tenant is not a UUID: {args.tenant!r}")
+            sys.exit(1)
+        print(f"Importing every row for tenant {tenant_override} (file tenant_id ignored)")
     async with AsyncSessionLocal() as session:
-        await run_import(session, rows)
+        await run_import(session, rows, tenant_override=tenant_override)
     print("Done. Run fraud training: FRAUD_TRAIN_MODE=real python -m app.ml.train")
     print("Or use Admin dashboard -> Trigger fraud train.")
 

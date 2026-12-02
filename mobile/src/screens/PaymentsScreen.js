@@ -14,6 +14,8 @@ import {
 import * as SecureStore from "expo-secure-store";
 import { useAuth } from "../context/AuthContext";
 import { getMyAccounts, transferViaGateway } from "../api";
+import { Screen } from "../components/Glass";
+import { SCROLL_BOTTOM_INSET } from "../theme";
 
 const DEVICE_ID_KEY = "bankai_device_id";
 
@@ -96,127 +98,129 @@ export default function PaymentsScreen() {
   }
 
   return (
-    <KeyboardAvoidingView
-      style={styles.container}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={80}
-    >
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
+    <Screen>
+      <KeyboardAvoidingView
+        style={styles.container}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        keyboardVerticalOffset={80}
       >
-        <Text style={styles.title}>Transfer</Text>
-        <Text style={styles.subtitle}>Send money to another account</Text>
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          <Text style={styles.title}>Transfer</Text>
+          <Text style={styles.subtitle}>Send money to another account</Text>
 
-        <Text style={styles.label}>From account</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
-          {accounts.map((a) => (
-            <TouchableOpacity
-              key={a.account_id}
-              style={[styles.chip, fromAccountId === a.account_id && styles.chipActive]}
-              onPress={() => setFromAccountId(a.account_id)}
-            >
-              <Text style={styles.chipText} numberOfLines={1}>{a.name || a.account_id}</Text>
-            </TouchableOpacity>
-          ))}
+          <Text style={styles.label}>From account</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
+            {accounts.map((a) => (
+              <TouchableOpacity
+                key={a.account_id}
+                style={[styles.chip, fromAccountId === a.account_id && styles.chipActive]}
+                onPress={() => setFromAccountId(a.account_id)}
+              >
+                <Text style={styles.chipText} numberOfLines={1}>{a.name || a.account_id}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+
+          <Text style={styles.label}>Receiver account number</Text>
+          <TextInput
+            style={styles.input}
+            value={toAccountId}
+            onChangeText={setToAccountId}
+            placeholder="Enter receiver's account number"
+            placeholderTextColor="#8AA5A3"
+            keyboardType="default"
+          />
+
+          <Text style={styles.label}>Amount</Text>
+          <TextInput
+            style={styles.input}
+            value={amount}
+            onChangeText={setAmount}
+            placeholder="0.00"
+            placeholderTextColor="#8AA5A3"
+            keyboardType="decimal-pad"
+          />
+
+          <Text style={styles.label}>Currency</Text>
+          <TextInput
+            style={styles.input}
+            value={currency}
+            onChangeText={setCurrency}
+            placeholderTextColor="#8AA5A3"
+          />
+
+          <Text style={styles.label}>Country code (for fraud check)</Text>
+          <TextInput
+            style={styles.input}
+            value={location}
+            onChangeText={setLocation}
+            placeholder="e.g. GH, US, NG"
+            placeholderTextColor="#8AA5A3"
+            maxLength={2}
+            autoCapitalize="characters"
+          />
+
+          <TouchableOpacity style={[styles.btn, loading && styles.btnDisabled]} onPress={submit} disabled={loading}>
+            {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Transfer</Text>}
+          </TouchableOpacity>
+
+          {result && (
+            <View style={[styles.result, result.error && styles.resultError]}>
+              <Text style={styles.resultTitle}>{result.error ? "Result" : "Done"}</Text>
+              <Text style={styles.resultText}>{result.error || result.message}</Text>
+              {result.transaction_id ? <Text style={styles.resultText}>Transaction ID: {result.transaction_id}</Text> : null}
+              {result.decision ? <Text style={styles.resultText}>Decision: {result.decision}</Text> : null}
+              {typeof result.fraud_score === "number" ? (
+                <Text style={styles.resultText}>Fraud score: {result.fraud_score}</Text>
+              ) : null}
+              {Array.isArray(result.reasons) && result.reasons.length ? (
+                <Text style={styles.resultText}>Reasons: {result.reasons.join(", ")}</Text>
+              ) : null}
+            </View>
+          )}
         </ScrollView>
-
-        <Text style={styles.label}>Receiver account number</Text>
-        <TextInput
-          style={styles.input}
-          value={toAccountId}
-          onChangeText={setToAccountId}
-          placeholder="Enter receiver's account number"
-          placeholderTextColor="#64748b"
-          keyboardType="default"
-        />
-
-        <Text style={styles.label}>Amount</Text>
-        <TextInput
-          style={styles.input}
-          value={amount}
-          onChangeText={setAmount}
-          placeholder="0.00"
-          placeholderTextColor="#64748b"
-          keyboardType="decimal-pad"
-        />
-
-        <Text style={styles.label}>Currency</Text>
-        <TextInput
-          style={styles.input}
-          value={currency}
-          onChangeText={setCurrency}
-          placeholderTextColor="#64748b"
-        />
-
-        <Text style={styles.label}>Country code (for fraud check)</Text>
-        <TextInput
-          style={styles.input}
-          value={location}
-          onChangeText={setLocation}
-          placeholder="e.g. GH, US, NG"
-          placeholderTextColor="#64748b"
-          maxLength={2}
-          autoCapitalize="characters"
-        />
-
-        <TouchableOpacity style={[styles.btn, loading && styles.btnDisabled]} onPress={submit} disabled={loading}>
-          {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Transfer</Text>}
-        </TouchableOpacity>
-
-        {result && (
-          <View style={[styles.result, result.error && styles.resultError]}>
-            <Text style={styles.resultTitle}>{result.error ? "Result" : "Done"}</Text>
-            <Text style={styles.resultText}>{result.error || result.message}</Text>
-            {result.transaction_id ? <Text style={styles.resultText}>Transaction ID: {result.transaction_id}</Text> : null}
-            {result.decision ? <Text style={styles.resultText}>Decision: {result.decision}</Text> : null}
-            {typeof result.fraud_score === "number" ? (
-              <Text style={styles.resultText}>Fraud score: {result.fraud_score}</Text>
-            ) : null}
-            {Array.isArray(result.reasons) && result.reasons.length ? (
-              <Text style={styles.resultText}>Reasons: {result.reasons.join(", ")}</Text>
-            ) : null}
-          </View>
-        )}
-      </ScrollView>
-    </KeyboardAvoidingView>
+      </KeyboardAvoidingView>
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#0f172a" },
+  container: { flex: 1, backgroundColor: "transparent" },
   scrollContent: { padding: 20, paddingTop: 24, paddingBottom: 32 },
-  hint: { fontSize: 14, color: "#64748b", padding: 20 },
-  title: { fontSize: 22, fontWeight: "700", color: "#f1f5f9", marginBottom: 4 },
-  subtitle: { fontSize: 14, color: "#64748b", marginBottom: 20 },
-  label: { fontSize: 12, color: "#94a3b8", marginBottom: 6, textTransform: "uppercase" },
+  hint: { fontSize: 14, color: "#8AA5A3", padding: 20 },
+  title: { fontSize: 22, fontWeight: "700", color: "#0F2B2A", marginBottom: 4 },
+  subtitle: { fontSize: 14, color: "#8AA5A3", marginBottom: 20 },
+  label: { fontSize: 12, color: "#4A6B69", marginBottom: 6, textTransform: "uppercase" },
   chipRow: { marginBottom: 12 },
-  chip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: "#1e293b", marginRight: 8 },
-  chipActive: { backgroundColor: "#0f4c75", borderWidth: 1, borderColor: "#38bdf8" },
-  chipText: { color: "#e2e8f0", fontSize: 13 },
+  chip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 16, backgroundColor: "rgba(15,43,42,0.05)", marginRight: 8 },
+  chipActive: { backgroundColor: "#007D77", borderWidth: 1, borderColor: "#00A9A0" },
+  chipText: { color: "#0F2B2A", fontSize: 13 },
   input: {
-    backgroundColor: "#1e293b",
+    backgroundColor: "rgba(15,43,42,0.05)",
     borderWidth: 1,
-    borderColor: "#334155",
-    borderRadius: 10,
+    borderColor: "rgba(0,169,160,0.18)",
+    borderRadius: 16,
     padding: 12,
-    color: "#e2e8f0",
+    color: "#0F2B2A",
     fontSize: 15,
     marginBottom: 14,
   },
-  btn: { backgroundColor: "#22c55e", padding: 14, borderRadius: 10, alignItems: "center", marginTop: 4 },
+  btn: { backgroundColor: "#0E9F6E", padding: 14, borderRadius: 16, alignItems: "center", marginTop: 4 },
   btnDisabled: { opacity: 0.6 },
-  btnText: { color: "#0f172a", fontWeight: "700", fontSize: 15 },
+  btnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 15 },
   result: {
     marginTop: 20,
     padding: 14,
-    backgroundColor: "#1e293b",
-    borderRadius: 10,
+    backgroundColor: "rgba(15,43,42,0.05)",
+    borderRadius: 16,
     borderLeftWidth: 4,
-    borderLeftColor: "#22c55e",
+    borderLeftColor: "#0E9F6E",
   },
-  resultError: { borderLeftColor: "#ef4444" },
-  resultTitle: { fontSize: 14, fontWeight: "600", color: "#94a3b8", marginBottom: 6 },
-  resultText: { fontSize: 13, color: "#e2e8f0", marginBottom: 4 },
+  resultError: { borderLeftColor: "#E02424" },
+  resultTitle: { fontSize: 14, fontWeight: "600", color: "#4A6B69", marginBottom: 6 },
+  resultText: { fontSize: 13, color: "#0F2B2A", marginBottom: 4 },
 });

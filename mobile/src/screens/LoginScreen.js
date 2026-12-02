@@ -2,17 +2,19 @@ import React, { useState } from "react";
 import {
   View,
   Text,
-  TextInput,
-  TouchableOpacity,
+  Pressable,
   StyleSheet,
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
 } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
 import { loginUser, makeBasicAuth } from "../api";
+import { GlassButton, GlassCard, GlassField, Screen } from "../components/Glass";
+import { palette, radius, spacing, type } from "../theme";
 
-export default function LoginScreen({ onRegister, onSuccess }) {
+export default function LoginScreen({ onRegister }) {
   const { setUser } = useAuth();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -40,56 +42,69 @@ export default function LoginScreen({ onRegister, onSuccess }) {
   };
 
   return (
-    <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={styles.container}>
-      <Text style={styles.title}>Sign in</Text>
-      <Text style={styles.subtitle}>Core banking demo</Text>
-      <TextInput
-        style={styles.input}
-        value={username}
-        onChangeText={(t) => { setUsername(t); setError(""); }}
-        placeholder="Username"
-        placeholderTextColor="#64748b"
-        autoCapitalize="none"
-      />
-      <TextInput
-        style={styles.input}
-        value={password}
-        onChangeText={(t) => { setPassword(t); setError(""); }}
-        placeholder="Password"
-        placeholderTextColor="#64748b"
-        secureTextEntry
-      />
-      {error ? <Text style={styles.error}>{error}</Text> : null}
-      <TouchableOpacity style={[styles.btn, loading && styles.btnDisabled]} onPress={submit} disabled={loading}>
-        {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Sign in</Text>}
-      </TouchableOpacity>
-      {onRegister ? (
-        <TouchableOpacity style={styles.link} onPress={onRegister}>
-          <Text style={styles.linkText}>Create account</Text>
-        </TouchableOpacity>
-      ) : null}
-    </KeyboardAvoidingView>
+    <Screen>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        style={styles.container}
+      >
+        <View style={styles.mark}>
+          <Ionicons name="shield-checkmark" size={26} color={palette.accent} />
+        </View>
+        <Text style={styles.title}>Welcome back</Text>
+        <Text style={styles.subtitle}>Sign in to your accounts</Text>
+
+        <GlassCard style={{ marginTop: spacing.lg }}>
+          <GlassField
+            value={username}
+            onChangeText={(t) => { setUsername(t); setError(""); }}
+            placeholder="Username"
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <GlassField
+            style={{ marginTop: spacing.sm }}
+            value={password}
+            onChangeText={(t) => { setPassword(t); setError(""); }}
+            placeholder="Password"
+            secureTextEntry
+          />
+          {error ? <Text style={styles.error}>{error}</Text> : null}
+          <GlassButton
+            style={{ marginTop: spacing.md }}
+            onPress={submit}
+            disabled={loading}
+            title="Sign in"
+          >
+            {loading ? <ActivityIndicator color={palette.ink} /> : null}
+          </GlassButton>
+        </GlassCard>
+
+        {onRegister ? (
+          <Pressable onPress={onRegister} style={styles.link} hitSlop={12}>
+            <Text style={styles.linkText}>Create an account</Text>
+          </Pressable>
+        ) : null}
+      </KeyboardAvoidingView>
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#0f172a", padding: 24, justifyContent: "center" },
-  title: { fontSize: 26, fontWeight: "700", color: "#f1f5f9", marginBottom: 4 },
-  subtitle: { fontSize: 14, color: "#64748b", marginBottom: 24 },
-  input: {
-    backgroundColor: "#1e293b",
+  container: { flex: 1, padding: spacing.lg, justifyContent: "center" },
+  mark: {
+    width: 54,
+    height: 54,
+    borderRadius: radius.md,
+    backgroundColor: "rgba(34,211,238,0.14)",
     borderWidth: 1,
-    borderColor: "#334155",
-    borderRadius: 10,
-    padding: 14,
-    color: "#e2e8f0",
-    fontSize: 16,
-    marginBottom: 12,
+    borderColor: palette.glassBorder,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: spacing.md,
   },
-  error: { fontSize: 13, color: "#f97316", marginBottom: 8 },
-  btn: { backgroundColor: "#0f4c75", padding: 14, borderRadius: 10, alignItems: "center", marginTop: 8 },
-  btnDisabled: { opacity: 0.6 },
-  btnText: { color: "#e2e8f0", fontWeight: "700", fontSize: 16 },
-  link: { marginTop: 20, alignItems: "center" },
-  linkText: { color: "#38bdf8", fontSize: 14 },
+  title: { ...type.display, color: palette.text },
+  subtitle: { ...type.body, color: palette.textDim, marginTop: 4 },
+  error: { ...type.caption, color: palette.danger, marginTop: spacing.sm },
+  link: { marginTop: spacing.lg, alignItems: "center" },
+  linkText: { ...type.body, color: palette.accent },
 });

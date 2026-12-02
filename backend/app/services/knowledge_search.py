@@ -52,12 +52,61 @@ _MODEL_LAST_ATTEMPT = 0.0
 _MODEL_LOCK = threading.Lock()
 
 
+def prefer_cached_encoder() -> bool:
+    """Make a cached encoder load without touching the network. Returns True if cache was found.
+
+    sentence-transformers phones HuggingFace on load even when the weights are already on disk,
+    to check for a newer revision. With no connectivity that check does not fail fast — it
+    hangs, and because the load happens during startup the port never binds. A boot that never
+    finishes is far worse than a stale revision, and this is a bank platform that must come up
+    on a flaky link.
+
+    Observed directly: a boot test stalled past ten minutes on a machine whose network had
+    dropped, with the weights already cached at
+    ~/.cache/huggingface/hub/models--sentence-transformers--all-MiniLM-L6-v2.
+
+    So when the snapshot is present locally, pin HF to offline for this process. When it is
+    NOT present we leave networking on, because then a download is genuinely required — and a
+    clean failure there is fine, since every caller treats a missing encoder as "degrade", not
+    "crash".
+    """
+    import os
+    from pathlib import Path as _Path
+
+    cache = _Path(
+        os.getenv("HF_HOME") or (_Path.home() / ".cache" / "huggingface")
+    ) / "hub" / "models--sentence-transformers--all-MiniLM-L6-v2"
+    if cache.exists() and any(cache.rglob("*.safetensors")):
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+        return True
+    return False
+
+
+
+def _encoder_allowed() -> bool:
+    """Whether this deployment permits loading the encoder at all.
+
+    Read at call time rather than captured at import, so the switch takes effect on a restart
+    without anything else needing to know about it. Defaults to allowed if settings cannot be
+    read — a guard that fails closed would silently disable retrieval everywhere on an
+    unrelated config error, which is precisely the invisible fault this module was rewritten
+    to stop producing.
+    """
+    try:
+        from app.config import settings
+
+        return bool(getattr(settings, "care_kb_encoder_enabled", True))
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def embedder_status() -> str:
     """Why retrieval can or cannot work, without attempting a load.
 
-    ``"loaded"`` | ``"unavailable"`` (will never work here) | ``"exhausted"`` (out of
-    attempts) | ``"cooling"`` (waiting out the gap between attempts) | ``"pending"`` (a load
-    will be attempted on the next call).
+    ``"loaded"`` | ``"disabled"`` (switched off for this deployment) | ``"unavailable"``
+    (will never work here) | ``"exhausted"`` (out of attempts) | ``"cooling"`` (waiting out
+    the gap between attempts) | ``"pending"`` (a load will be attempted on the next call).
 
     Anything that only wants to *report* on the encoder must use this rather than
     ``get_embedder() is not None``: under the retry policy above, asking is no longer free —
@@ -65,6 +114,8 @@ def embedder_status() -> str:
     """
     if _MODEL is not None:
         return "loaded"
+    if not _encoder_allowed():
+        return "disabled"
     if _MODEL_UNAVAILABLE:
         return "unavailable"
     if _MODEL_ATTEMPTS >= EMBEDDER_MAX_ATTEMPTS:
@@ -88,6 +139,8 @@ def get_embedder() -> Any | None:
 
     if _MODEL is not None:
         return _MODEL
+    if not _encoder_allowed():
+        return None
     if embedder_status() != "pending":
         return None
 
@@ -111,8 +164,20 @@ def get_embedder() -> Any | None:
             # torch, so an out-of-memory failure lands on the import as often as on the load —
             # treating everything raised by the import as permanent is what made the first
             # version of this retry latch on exactly the case it was written for.
-            from sentence_transformers import SentenceTransformer
+            try:
+                from sentence_transformers import SentenceTransformer
+            except ImportError:
+                logger.warning(
+                    "knowledge_search: encoder enabled but sentence-transformers is not "
+                    "installed. Install requirements-embeddings.txt, or set "
+                    "CARE_KB_ENCODER_ENABLED=false. Retrieval stays lexical."
+                )
+                # Permanent here: a missing package will not appear on a retry, so mark it
+                # unavailable rather than burning the remaining attempts on the same ImportError.
+                _MODEL_UNAVAILABLE = True
+                return None
 
+            prefer_cached_encoder()
             _MODEL = SentenceTransformer(EMBEDDING_MODEL)
         except ImportError as exc:
             # The package is absent or its dependencies don't resolve. That will not fix itself

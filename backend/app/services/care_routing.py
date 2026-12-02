@@ -185,32 +185,38 @@ class IntentCandidate:
 # See scripts/calibrate_care_routing.py. Re-run it after any change to the intent sheets.
 
 # A message must share at least one token this distinctive with the intent before that intent
-# may be answered — roughly "a token used by at most ~6 of the 31 intents". With MIN_EVIDENCE
-# at 5.0 this is no longer the binding constraint (the sweep gives identical results for every
-# value from 1.2 to 2.4), but it is kept as a cheap independent guard so that lowering the
-# evidence floor cannot on its own re-admit decisions carried by one generic word.
-MIN_TOP_IDF = 1.60
+# may be answered — roughly "a token used by at most ~3 of the 30 intents". This IS now a
+# binding constraint: with the evidence floor lowered to 4.6 (below), raising this from 1.6 to
+# 2.4 is what keeps the sum of two vague words from answering on its own.
+MIN_TOP_IDF = 2.40
 
-# Total evidence required, and the threshold that does nearly all the work.
+# Total evidence required, and the threshold that does most of the work.
 #
-# The maximum any SINGLE token can score is log(31/1) = 3.43, so a floor above that makes one
+# The maximum any SINGLE token can score is log(30/1) = 3.40, so a floor above that makes one
 # shared word insufficient on its own — two corroborating words are needed. That is precisely
 # what stops "who won the football last night?" (TRANSACTION_HISTORY on *last*), "help me
 # balance a chemical equation" (BALANCE_INQUIRY on *balance*) and "are you human"
 # (HUMAN_ESCALATION on *human*).
 #
-# 5.0 is the measured minimum that leaks nothing. From scripts/calibrate_care_routing.py:
+# 4.6 replaced 5.00 on 2026-08-23, and the reason matters more than the number: **the evidence
+# scale itself moved.** Twenty of the thirty intents used to carry exactly one phrase each, so
+# most of the corpus was near-empty and IDF was computed over a vocabulary that barely existed.
+# Filling those intents in changed every IDF, which invalidated the old calibration — a
+# threshold is a property of an index, not a constant. The previous binding case ("do you have
+# access to my account?" at 4.92 into ACCOUNT_LOCKED) no longer scores there at all.
 #
-#   evidence   in-scope   paraphrase   adversarial   out-of-scope
-#     4.6       656/669      8/16         13/14        106/106
-#     4.9       654/669      8/16         13/14        106/106
-#     5.0       654/669      7/16       * 14/14 *      106/106   <- safe
+# Re-swept against the new index (scripts/calibrate_care_routing.py --sweep):
 #
-# Be aware of how tight that boundary is: the last adversarial probe to fall is "do you have
-# access to my account?", which scores 4.92 against ACCOUNT_LOCKED. The threshold is therefore
-# pinned by a single example, so treat 5.0 as a floor rather than a finely-tuned optimum, and
-# re-run the calibration whenever the intent sheet changes — new phrases move every IDF.
-MIN_EVIDENCE = 5.00
+#   top_idf  evidence   in-scope   paraphrase   adversarial   out-of-scope
+#     2.4      4.6      973/992      12/16         14/14        106/106   <- chosen
+#     1.6      4.6      969/992      12/16         14/14        106/106
+#     1.6      5.0      968/992      10/16         14/14        106/106   (previous setting)
+#
+# Safety is not being traded away for recall here: adversarial and out-of-scope both stay
+# perfect. The recall came from giving the router a vocabulary, not from relaxing its guard.
+# Re-run the sweep whenever the intent sheets change — new phrases move every IDF, and this
+# episode is the demonstration.
+MIN_EVIDENCE = 4.60
 
 # How much of the matched phrase's own content must be covered. Guards the case where a long
 # message clips one word off a short phrase.
@@ -227,6 +233,134 @@ AMBIGUITY_RATIO = 1.25
 # Absolute floor under which we do not even offer suggestions from a candidate — below this
 # the "closest" intent is noise and listing it would mislead.
 MIN_SUGGESTION_EVIDENCE = 0.80
+
+
+# --- Stage two: semantic fallback -----------------------------------------------------
+# Everything above is a bag-of-words evidence sum, and there is a class of perfectly ordinary
+# question it structurally CANNOT route, however many phrases you write:
+#
+#     "which of your offices is closest to me"   -> shares no token at all with BRANCH_ATM
+#     "I no longer want to bank with you"        -> shares no token with ACCOUNT_CLOSURE
+#
+# No amount of vocabulary fixes those, because the customer used none of the intent's words.
+# Meaning, not spelling, is what connects them, and that needs an encoder.
+#
+# So a second stage runs ONLY on messages stage one refused. That ordering is the whole safety
+# argument: every confident lexical answer still passes the anchor / evidence / ambiguity
+# gates unchanged, and the encoder is never able to override them — it can only pick up
+# messages that would otherwise have been abstained, which is the failure mode with the
+# lowest cost and the highest volume.
+#
+# It is deliberately held to a much higher bar than a KB lookup would be. Cosine similarity
+# always returns *something*, and the whole point of this router is that "nothing" is a valid
+# and frequent answer.
+SEMANTIC_ENABLED = True
+
+# Cosine similarity a phrase must reach before the semantic stage may answer. Calibrated by
+# scripts/calibrate_care_routing.py --sweep-semantic against the same adversarial and
+# out-of-scope corpora as stage one.
+#
+# 0.70 is the lowest value that leaks nothing *once the topic guard below is in place*. The
+# sweep without that guard has NO safe row at any threshold, which is worth understanding
+# before anyone lowers this: the leaks are not noise that a higher bar filters out, they are a
+# structural property of what an embedding measures.
+SEMANTIC_MIN_SCORE = 0.70
+
+# The runner-up must be a clear step behind, and only counts when it names a DIFFERENT intent.
+# Two phrases from the same intent agreeing is corroboration, not ambiguity.
+SEMANTIC_MARGIN = 0.045
+
+# How many neighbours to fetch. Enough to see a competing intent behind the leader.
+SEMANTIC_TOP_K = 5
+
+# The topic guard, and the reason stage two is shippable at all.
+#
+# An embedding answers "is this message ABOUT that topic". Routing needs "is this customer
+# ASKING THE BANK TO ACT on that topic". Those are different questions, and cosine similarity
+# cannot tell them apart — measured, not assumed:
+#
+#   "explain bitcoin to me"                        -> INVESTMENTS          0.814
+#   "can you see my transactions?"                 -> TRANSACTION_HISTORY  0.835
+#   "mortgage is a word in this novel, explain it" -> MORTGAGE             0.684
+#   "describe a savings culture for my essay"      -> SAVINGS_PRODUCTS     0.695
+#
+# Every one is topically spot on and none is a service request. Raising the threshold does not
+# separate them, because they score *higher* than the legitimate paraphrases we are trying to
+# rescue ("which of your offices is closest to me"). The sweep confirms it: with no guard there
+# is no safe threshold anywhere on the grid.
+#
+# So the two classes are excluded explicitly instead. Both are recognisable from surface form
+# rather than topic — a request to define/explain something, and a question about the assistant
+# itself rather than about the customer's money. Kept as a short reviewable list, not a
+# cleverness: each pattern below corresponds to a probe that actually leaked.
+SEMANTIC_TOPIC_ONLY_PATTERNS = (
+    # Definitional / educational: about the word, not the product.
+    r"\b(explain|define|describe|translate|summaris\w*|summariz\w*)\b",
+    r"\bwhat (does|do|is) .*\b(mean|means|word)\b",
+    r"\bfor (my|an|a|the) (essay|homework|assignment|book|novel|article|paper|project|class)\b",
+    r"\b(in|from) (this|the|a|my) (novel|book|film|movie|song|article|story|poem)\b",
+    # About the assistant, not about the customer's banking.
+    r"\bare you\b|\bwho are you\b|\bwhat can you do\b",
+    r"\bcan you (see|access|read|view|look at)\b",
+    r"\bdo you (have access|know|like|think)\b",
+)
+_TOPIC_ONLY_RE = tuple(re.compile(p, re.I) for p in SEMANTIC_TOPIC_ONLY_PATTERNS)
+
+
+def is_topic_only(message: str) -> bool:
+    """True when the message discusses a banking topic rather than requesting a banking action.
+
+    Only consulted by the semantic stage. The lexical stage does not need it: evidence sums
+    already refuse these, which is precisely why they sit in the abstain pool waiting for
+    stage two to pick them up by mistake.
+    """
+    return any(r.search(message or "") for r in _TOPIC_ONLY_RE)
+
+
+def semantic_candidate(
+    message: str,
+    *,
+    min_score: float | None = None,
+    margin: float | None = None,
+) -> tuple[str, float, str] | None:
+    """Nearest intent phrase by meaning, or None if nothing is close enough.
+
+    Returns (intent_id, score, matched_phrase). Never raises: the encoder is a few hundred MB
+    of torch that legitimately fails to load on a memory-tight box, and a router that stops
+    routing because a nice-to-have could not initialise is worse than one that stays lexical.
+    """
+    min_score = SEMANTIC_MIN_SCORE if min_score is None else min_score
+    margin = SEMANTIC_MARGIN if margin is None else margin
+    if not (message or "").strip():
+        return None
+    # Checked before encoding: it is both the cheaper test and the one that decides most of
+    # the leaks.
+    if is_topic_only(message):
+        return None
+    try:
+        from app.ml.intent_search import find_similar_phrases, index_ready
+
+        # Only if the encoder is ALREADY loaded. route() is called synchronously from an async
+        # request handler, so building the index here would block the event loop on a torch
+        # load — the failure app/main.py documents at length. An unwarmed index simply means
+        # stage one's abstain stands, which is the pre-existing, safe behaviour.
+        if not index_ready():
+            return None
+        hits = find_similar_phrases(message, top_k=SEMANTIC_TOP_K, min_score=0.0)
+    except Exception:  # noqa: BLE001 — see docstring; degrade to lexical-only
+        return None
+    if not hits:
+        return None
+
+    phrase, intent_id, score = hits[0]
+    if score < min_score:
+        return None
+    # First neighbour belonging to a different intent. If it is nearly as close, the message
+    # genuinely reads as two things and stage one's abstain stands.
+    rival = next((h for h in hits[1:] if h[1] != intent_id), None)
+    if rival is not None and (score - rival[2]) < margin:
+        return None
+    return intent_id, score, phrase
 
 
 def score_candidates(message: str, index: IntentIndex) -> List[IntentCandidate]:
@@ -258,8 +392,21 @@ def score_candidates(message: str, index: IntentIndex) -> List[IntentCandidate]:
                 # Fuzzy match so misspellings ("passwor", "phishng") still count. Only
                 # against tokens of comparable length, so short words don't match everything.
                 # Takes the FIRST match in sorted order, so which token is credited is stable.
+                #
+                # 0.90, raised from 0.87 on 2026-08-23. At 0.87 the window was wide enough to
+                # admit pairs that are not misspellings of each other but different words:
+                # "payment"/"repayment" (0.875) and "read"/"ready" (0.889). Both caused real
+                # misroutes — "cancel the monthly payment going to the gym" was answered
+                # confidently as LOAN_APPLICATION off *repayment*, and "recommend a book to
+                # read" as CHEQUE_BOOK off *ready*. A confident wrong answer is the exact
+                # failure this module exists to prevent, so the bar belongs above them.
+                #
+                # Nothing is lost by tightening: the genuine typos this guard is for still
+                # clear it ("passwor"/"password" and "phishng"/"phishing" both score 0.933),
+                # and plurals never needed it because `_stem` already folds them
+                # ("cards" -> "card") before the comparison happens.
                 for pt in sorted_p_tokens:
-                    if abs(len(pt) - len(token)) <= 2 and difflib.SequenceMatcher(None, token, pt).ratio() >= 0.87:
+                    if abs(len(pt) - len(token)) <= 2 and difflib.SequenceMatcher(None, token, pt).ratio() >= 0.90:
                         shared.add(pt)
                         break
             similarity = difflib.SequenceMatcher(None, msg_norm, normalize(phrase)).ratio()
@@ -340,6 +487,9 @@ def decide(
     min_coverage: float | None = None,
     ambiguity_ratio: float | None = None,
     verbatim_similarity: float | None = None,
+    semantic: bool | None = None,
+    semantic_min_score: float | None = None,
+    semantic_margin: float | None = None,
 ) -> RouteDecision:
     """Apply the decision thresholds to already-scored candidates.
 
@@ -354,9 +504,29 @@ def decide(
     min_coverage = MIN_COVERAGE if min_coverage is None else min_coverage
     ambiguity_ratio = AMBIGUITY_RATIO if ambiguity_ratio is None else ambiguity_ratio
     verbatim_similarity = VERBATIM_SIMILARITY if verbatim_similarity is None else verbatim_similarity
+    semantic = SEMANTIC_ENABLED if semantic is None else semantic
+
+    # Every lexical refusal funnels through here on its way out, so stage two gets exactly one
+    # attachment point instead of being repeated at eight return statements. Wrapping the
+    # refusals rather than pre-empting them is what guarantees the encoder can only ever turn
+    # an abstain into an answer, never an answer into a different one.
+    def _refuse(outcome: str, cands: List[IntentCandidate], reason: str) -> RouteDecision:
+        if semantic and message:
+            hit = semantic_candidate(
+                message,
+                min_score=semantic_min_score,
+                margin=semantic_margin,
+            )
+            if hit is not None:
+                intent_id, score, phrase = hit
+                return RouteDecision(
+                    ANSWER, intent_id, cands,
+                    f"semantic match {score:.3f} to {phrase!r} (lexical: {reason})",
+                )
+        return RouteDecision(outcome, None, cands, reason)
 
     if not candidates:
-        return RouteDecision(ABSTAIN, None, [], "no intent shares any distinctive token")
+        return _refuse(ABSTAIN, [], "no intent shares any distinctive token")
 
     top = candidates[0]
 
@@ -384,32 +554,32 @@ def decide(
     # about the history of rome" there too, on "history". Both share a word that is rare
     # across intents yet incidental to the phrase that contains it.
     if not top.anchored:
-        return RouteDecision(
-            ABSTAIN, None, candidates,
+        return _refuse(
+            ABSTAIN, candidates,
             f"shared words are incidental to the matched phrase (missing its key term); "
             f"shared={top.shared}",
         )
     if top.top_idf < min_top_idf:
-        return RouteDecision(
-            ABSTAIN, None, candidates,
+        return _refuse(
+            ABSTAIN, candidates,
             f"shared words are too generic (best token idf {top.top_idf:.2f} < {min_top_idf})",
         )
     if top.evidence < min_evidence:
-        return RouteDecision(
-            ABSTAIN, None, candidates,
+        return _refuse(
+            ABSTAIN, candidates,
             f"insufficient evidence ({top.evidence:.2f} < {min_evidence})",
         )
     if top.coverage < min_coverage:
-        return RouteDecision(
-            ABSTAIN, None, candidates,
+        return _refuse(
+            ABSTAIN, candidates,
             f"only {top.coverage:.0%} of the matched phrase was covered (< {min_coverage:.0%})",
         )
 
     runner_up = next((c for c in candidates[1:] if c.intent_id != top.intent_id), None)
     if runner_up is not None and runner_up.evidence > 0:
         if top.evidence < runner_up.evidence * ambiguity_ratio:
-            return RouteDecision(
-                AMBIGUOUS, None, candidates,
+            return _refuse(
+                AMBIGUOUS, candidates,
                 f"{top.intent_id} ({top.evidence:.2f}) too close to "
                 f"{runner_up.intent_id} ({runner_up.evidence:.2f})",
             )

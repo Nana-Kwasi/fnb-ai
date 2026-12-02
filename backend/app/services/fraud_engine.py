@@ -721,6 +721,15 @@ async def _dynamic_thresholds_from_history(
     otp_q = float(fraud_policy_cfg.get("dynamic_threshold_otp_percentile", 0.90))
     max_block_delta = float(fraud_policy_cfg.get("dynamic_threshold_max_block_delta", 0.20))
     max_otp_delta = float(fraud_policy_cfg.get("dynamic_threshold_max_otp_delta", 0.20))
+    # Loosening is capped far tighter than tightening. The percentiles are taken over recent
+    # traffic, attacker traffic included, so a slow build-up of high-scoring attempts used to
+    # drag the 98th percentile, and with it the block line, up by as much as 0.20 — the attack
+    # paying for its own way through. Lowering a threshold in response to riskier traffic is
+    # the safe direction and keeps the full delta; raising it is limited to a small nudge.
+    max_block_raise = float(fraud_policy_cfg.get("dynamic_threshold_max_block_raise", 0.05))
+    max_otp_raise = float(fraud_policy_cfg.get("dynamic_threshold_max_otp_raise", 0.05))
+    max_block_raise = min(max(max_block_raise, 0.0), max_block_delta)
+    max_otp_raise = min(max(max_otp_raise, 0.0), max_otp_delta)
 
     # Defensive bounds (percentiles and ordering).
     block_q = min(max(block_q, 0.7), 0.999)
@@ -742,6 +751,8 @@ async def _dynamic_thresholds_from_history(
         otp_q,
         max_block_delta,
         max_otp_delta,
+        max_block_raise,
+        max_otp_raise,
     )
     cached = _DYN_THRESH_CACHE.get(cache_key)
     if cached:
@@ -804,8 +815,8 @@ async def _dynamic_thresholds_from_history(
     dyn_block = max(0.50, min(0.99, dyn_block))
     dyn_otp = max(0.25, min(0.90, dyn_otp))
 
-    dyn_block = min(base_block_threshold + max_block_delta, max(base_block_threshold - max_block_delta, dyn_block))
-    dyn_otp = min(base_otp_threshold + max_otp_delta, max(base_otp_threshold - max_otp_delta, dyn_otp))
+    dyn_block = min(base_block_threshold + max_block_raise, max(base_block_threshold - max_block_delta, dyn_block))
+    dyn_otp = min(base_otp_threshold + max_otp_raise, max(base_otp_threshold - max_otp_delta, dyn_otp))
 
     _DYN_THRESH_CACHE[cache_key] = (dyn_block, dyn_otp, time.time() + _DYN_THRESH_CACHE_TTL_SECONDS)
     return dyn_block, dyn_otp, {

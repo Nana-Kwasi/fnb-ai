@@ -268,12 +268,38 @@ async def set_card_status(
     )
 
 
+#: What a customer typed to ask for this is not a reason, and it is stored in the audit log
+#: anyway. Passed through verbatim, a card blocked by somebody typing "unblock my card" — the
+#: request that *started* the conversation, before they chose the other action — ended up with
+#: "Reason on file: unblock my card" shown back to them beside the word "blocked".
+_CANNED_REASON = {
+    True: "Blocked at the customer's request in chat",
+    False: "Unblocked at the customer's request in chat",
+}
+
+
+def _looks_like_a_reason(text: str | None) -> bool:
+    """Whether this explains anything, as opposed to being the customer's own request.
+
+    A reason worth recording comes from an operator or a system ("reported stolen", "issuer
+    fraud hold"). A chat message is a request; it belongs in the audit trail, which has it.
+    """
+    t = " ".join(str(text or "").lower().split())
+    if not t:
+        return False
+    return not any(
+        t.startswith(p) or t == p.strip()
+        for p in ("block", "unblock", "freeze", "unfreeze", "please block", "please unblock",
+                  "can you block", "can you unblock", "i want to block", "i want to unblock",
+                  "yes", "no", "do it")
+    )
+
+
 def _apply_local(card: CustomerCard, status: str, reason: str | None, *, actor: str) -> None:
     card.status = status
-    card.status_reason = (reason or "")[:255] or (
-        "Blocked by customer via chat assistant"
-        if status == CARD_STATUS_BLOCKED
-        else "Unblocked by customer via chat assistant"
+    blocked = status == CARD_STATUS_BLOCKED
+    card.status_reason = (
+        (reason or "")[:255] if _looks_like_a_reason(reason) else _CANNED_REASON[blocked]
     )
     card.status_actor = actor
     card.status_changed_at = datetime.now(timezone.utc)

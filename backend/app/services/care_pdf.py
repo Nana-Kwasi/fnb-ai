@@ -50,9 +50,40 @@ _STATEMENT_CACHE_TTL_SECONDS = 300
 _STATEMENT_CACHE_MAX = 4
 
 
-def statement_cache_key(tenant_id: str, customer_external_id: str, range_key: str) -> str:
-    """Identity of a statement: who it is for and what period it covers."""
-    return f"{tenant_id}|{customer_external_id}|{range_key}"
+#: What a statement is allowed to contain. "all" is every transaction; the rest narrow by what
+#: the fraud model decided, because that is the distinction customers actually ask for —
+#: "just the ones you stopped", "only the ones that needed a code".
+STATEMENT_CONTENTS = ("all", "fraud", "otp", "normal")
+
+
+def statement_cache_key(
+    tenant_id: str, customer_external_id: str, range_key: str, content: str = "all"
+) -> str:
+    """Identity of a statement: who it is for, what period, and what it includes.
+
+    ``content`` is part of the identity. Without it a filtered statement and a full one for the
+    same period share a cache entry, and whichever was built first is served to both.
+    """
+    return f"{tenant_id}|{customer_external_id}|{range_key}|{content or 'all'}"
+
+
+def statement_rows_for_content(rows: list, content: str) -> list:
+    """Narrow rows to what the customer asked for. Unknown content means everything."""
+    c = (content or "all").lower()
+    if c == "all":
+        return rows
+
+    def decision_of(r) -> str:
+        return str(getattr(r, "decision", None) or "").upper()
+
+    if c == "fraud":
+        # Anything the model did not wave through.
+        return [r for r in rows if decision_of(r) not in ("", "APPROVE")]
+    if c == "otp":
+        return [r for r in rows if decision_of(r) == "REQUEST_OTP"]
+    if c == "normal":
+        return [r for r in rows if decision_of(r) in ("", "APPROVE")]
+    return rows
 
 
 def cache_statement(key: str, pdf_bytes: bytes) -> None:

@@ -2,10 +2,15 @@
 @tailwind components;
 @tailwind utilities;
 
+/* The console is a light surface. The default ink is #171B21 — the charcoal the page ground used
+   to be — so the palette's two ends simply swapped roles. The background is set here as well as
+   on the app shell: overscroll and the area behind a short page both show the body, and a white
+   console framed in the browser's own grey looked like a rendering fault. */
 body {
   margin: 0;
   font-family: "DM Mono", "Courier New", monospace;
-  color: #f1f5f9;
+  color: #171b21;
+  background: #ffffff;
 }
 
 @layer base {

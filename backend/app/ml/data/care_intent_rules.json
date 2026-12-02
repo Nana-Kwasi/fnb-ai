@@ -38,7 +38,13 @@
         "display balance",
         "current account balance",
         "savings balance",
-        "checking balance"
+        "checking balance",
+        "how much is sitting in my account",
+        "sitting in my account",
+        "what's left in my account",
+        "money in my current account",
+        "how much have i got left",
+        "how much is left"
       ],
       "response": "I don't have direct access to your live account balance, but you can see it in your mobile app or online banking under Accounts or Overview. If you'd like, I can help with the steps or connect you with a human agent.",
       "short_phrases": [
@@ -96,7 +102,21 @@
         "identity theft",
         "card compromised",
         "report suspicious",
-        "missing money"
+        "missing money",
+        "i never made this payment",
+        "a payment i never made",
+        "i never spent that",
+        "never spent",
+        "didn't spend",
+        "money was taken",
+        "someone took money",
+        "took money off my card",
+        "money went out that i didn't authorise",
+        "i don't recognise this payment",
+        "this is not my transaction",
+        "i never authorised this",
+        "charge i did not make",
+        "spent without my permission"
       ],
       "response": "If you see a transaction you don't recognise, please freeze the card or account in your app and raise a dispute from the transaction details screen. Our fraud team will review it and keep you updated. For urgent cases, contact support immediately so they can block further activity.",
       "short_phrases": [
@@ -147,7 +167,10 @@
         "reactivate account",
         "account disabled",
         "enable my account",
-        "get back into account"
+        "get back into account",
+        "unblock my account",
+        "unblock account",
+        "unblock my login"
       ],
       "response": "Locked accounts can only be unlocked after we verify your identity. In the app, look for 'Unlock account' or 'Reset access', or contact support with your ID so they can complete the checks and restore access.",
       "suggested_actions": [
@@ -340,7 +363,33 @@
         "lock card",
         "secure my card",
         "card security",
-        "prevent card use"
+        "prevent card use",
+        "unblock",
+        "unblock it",
+        "unblock this",
+        "unblock that",
+        "unblock card",
+        "unblock my card",
+        "unblock the card",
+        "unblock my debit card",
+        "unblock my credit card",
+        "unfreeze",
+        "unfreeze it",
+        "unfreeze card",
+        "unfreeze my card",
+        "unlock my card",
+        "unlock the card",
+        "activate my card",
+        "reactivate my card",
+        "re-activate my card",
+        "turn my card back on",
+        "turn the card back on",
+        "lift the block",
+        "lift the block on my card",
+        "remove the block on my card",
+        "enable my card",
+        "use my card again",
+        "start using my card again"
       ],
       "response": "You can block your card instantly in the app under Card settings or Security. For lost or stolen cards, block first then request a replacement. If you need help, contact support.",
       "suggested_actions": [
@@ -377,7 +426,16 @@
         "how to reset pin",
         "forgot my pin",
         "recover pin",
-        "get new pin"
+        "get new pin",
+        "four digits",
+        "four digit code",
+        "4 digit code",
+        "the digits for my card",
+        "number for my card",
+        "can't remember my pin",
+        "cannot remember my pin",
+        "forgotten the digits",
+        "the code for the machine"
       ],
       "response": "You can reset or change your PIN in the app under Card or Security settings, or at an ATM. If you've forgotten your PIN, visit a branch with ID to set a new one, or use the app option if available.",
       "suggested_actions": [
@@ -499,7 +557,17 @@
         "2fa",
         "do not share credentials",
         "never share password",
-        "never share passcode"
+        "never share passcode",
+        "one time code",
+        "one time password",
+        "otp",
+        "verification code",
+        "someone asked me for my code",
+        "a text asked me to confirm a code",
+        "should i share my otp",
+        "asked to confirm a code",
+        "code sent by text",
+        "text message asking for my details"
       ],
       "response": "To keep your online banking safe, follow these security tips (especially for Internet banking / mobile app):\n\n1) Protect your login (most important)\n- Never share your password, passcode, or any one-time codes (OTP / verification codes).\n- Never share your full card details, PIN, CVV, or credentials.\n- Only sign in using the official bank app or by typing the official website address yourself (do not open banking from links in SMS/email).\n- If you suspect someone has your credentials, change your password immediately and sign out of other devices.\n\n2) OTP / approvals safety (OTP scams)\n- Banks will never ask you to share OTP/verification codes with anyone (including “bank staff”, “fraud team”, or “IT support”).\n- If someone asks for your OTP, treat it as a scam and stop immediately.\n- If you already shared an OTP (or you received an OTP you didn’t request):\n  a) Stop talking to the caller/scammer.\n  b) Change your password right away.\n  c) Check your recent transactions/beneficiaries in the app.\n  d) Freeze your card / block suspicious activity if available.\n  e) Contact support so they can secure your account and review activity.\n\n3) Beware of phishing (SMS/email/calls) and fake bank pages\n- Don’t click links or open attachments from unexpected messages.\n- Check the sender and the exact message wording; scammers often mimic urgency and official language.\n- If a message claims something like “your account will be locked” or “verify now”, don’t panic.\n- Open the bank app directly instead of using a link.\n- If you clicked a link:\n  a) Do not enter OTP/password.\n  b) Close the page/app and go to the official app/website manually.\n  c) If you entered credentials, change your password.\n  d) If your phone feels compromised (popups, unknown apps), secure your device and contact support.\n\n4) Safe transfers and payment scams\nScammers often try to trick you into approving transfers you didn’t intend.\n- Always verify the beneficiary/recipient details inside the app before confirming.\n- If anyone pressures you to act fast (\"act now\", \"urgent transfer\", \"payment pending\"), pause and verify in the app.\n- If you’re asked to change beneficiary details or share screen/remote access: stop.\n- If you suspect a transfer scam:\n  a) Do not confirm any new transfer.\n  b) Check the transaction list in your app for recent outflows.\n  c) If you see an unauthorized transaction, freeze/block cards (if relevant) and raise a dispute.\n  d) Contact support immediately for investigation.\n\n5) Secure your device (reduce takeover risk)\n- Keep your phone updated (OS updates) and keep the bank app updated.\n- Install apps only from trusted stores.\n- Avoid banking on public/shared Wi‑Fi when possible; if you must, use a trusted connection.\n- Watch for signs of compromise: frequent popups, unknown admin access, unexpected apps, browser redirects.\n- If compromised: remove unknown apps, run security checks, and change your password.\n\n6) SIM swap / number takeover (when scammers can intercept OTP)\n- Never share your SIM/phone verification PIN or any OTP.\n- If you notice sudden loss of network or your number is “not registered”, treat it as possible SIM swap.\n- Contact your telecom provider quickly, and then contact bank support so they can secure your account.\n\n7) What to do right now (quick checklist)\nReply with the closest option:\n- \"OTP requested\" (someone asked for OTP/verification code)\n- \"Clicked a link\" (phishing site / suspicious URL)\n- \"Transfer scam\" (someone pushed me to transfer or change beneficiary)\n- \"Device looks compromised\" (popups/unknown apps)\n- \"I think my account was accessed\" (unknown login or changes)\n\nThen I’ll guide you step-by-step on the exact actions to take in the app and what to report.\n\nIf you want, tell me what happened in one sentence (example: \"I got an sms asking for otp\" or \"someone asked me to transfer money\"), and I’ll tailor the steps.",
       "short_phrases": [
@@ -556,7 +624,20 @@
         "money machine",
         "withdrawal machine",
         "branch finder",
-        "atm finder"
+        "atm finder",
+        "what time do you open",
+        "what time do you close",
+        "opening times",
+        "closing time",
+        "are you open on saturday",
+        "saturday",
+        "sunday",
+        "weekend opening",
+        "working hours",
+        "business hours",
+        "bank holiday",
+        "open today",
+        "what days are you open"
       ],
       "response": "You can find branches and ATMs in the app under Locations or Services, or on our website. For opening times and services, use the app or call our contact centre.",
       "suggested_actions": [
@@ -597,12 +678,395 @@
         "dissatisfied",
         "unacceptable",
         "want my complaint heard",
-        "escalate to complaints"
+        "escalate to complaints",
+        "the agent was rude",
+        "the agent acted rude",
+        "your agent was rude to me",
+        "the person i spoke to was rude",
+        "rude staff",
+        "treated me badly",
+        "poor service from your agent",
+        "unhappy with the agent"
       ],
       "response": "I'm sorry to hear that. You can submit a formal complaint in the app under Support or Complaints, or I can escalate you to a human agent who can log it and follow up. Reply 'yes' to be connected to an agent.",
       "suggested_actions": [
         "Submit complaint in app",
         "Talk to agent"
+      ]
+    },
+    {
+      "id": "LOAN_APPLICATION",
+      "phrases": [
+        "apply for a loan",
+        "loan application",
+        "personal loan",
+        "i need a loan",
+        "take out a loan",
+        "how much can i borrow",
+        "am i eligible for a loan",
+        "loan eligibility",
+        "loan requirements",
+        "what do i need for a loan",
+        "loan interest rate",
+        "loan repayment",
+        "repayment plan",
+        "monthly repayment",
+        "salary loan",
+        "emergency loan",
+        "quick loan",
+        "business loan",
+        "small business loan",
+        "status of my loan",
+        "my loan application",
+        "apply for credit",
+        "lend me money",
+        "can the bank lend me"
+      ]
+    },
+    {
+      "id": "MORTGAGE",
+      "phrases": [
+        "mortgage",
+        "mortgage rate",
+        "mortgage rates",
+        "home loan",
+        "house loan",
+        "housing loan",
+        "buy a house",
+        "buy a home",
+        "buying a property",
+        "borrow to buy a house",
+        "loan to buy a house",
+        "property loan",
+        "apply for a mortgage",
+        "mortgage application",
+        "mortgage calculator",
+        "how much deposit do i need",
+        "deposit for a house",
+        "home financing",
+        "first time buyer",
+        "mortgage repayment",
+        "mortgage term",
+        "remortgage",
+        "refinance my house",
+        "land purchase loan"
+      ]
+    },
+    {
+      "id": "NEW_ACCOUNT",
+      "phrases": [
+        "new account",
+        "create an account",
+        "sign up for an account",
+        "account opening",
+        "how do i become a customer",
+        "start banking with you",
+        "documents needed for a new account",
+        "requirements for a new account",
+        "what do i need to sign up",
+        "minimum deposit for a new account",
+        "register for an account",
+        "set up an account",
+        "second account",
+        "another account",
+        "student account",
+        "joint account"
+      ]
+    },
+    {
+      "id": "SAVINGS_PRODUCTS",
+      "phrases": [
+        "savings",
+        "savings account",
+        "savings products",
+        "save money",
+        "start saving",
+        "savings plan",
+        "interest on savings",
+        "savings interest rate",
+        "best savings rate",
+        "how much interest will i earn",
+        "children's savings",
+        "target savings",
+        "susu account",
+        "grow my savings",
+        "put money aside",
+        "regular saver",
+        "32 day interest plus",
+        "interest plus",
+        "day interest plus account"
+      ]
+    },
+    {
+      "id": "CURRENCY_EXCHANGE",
+      "phrases": [
+        "exchange rate",
+        "exchange rates",
+        "currency exchange",
+        "forex",
+        "foreign exchange",
+        "convert currency",
+        "change money",
+        "buy dollars",
+        "sell dollars",
+        "dollar rate",
+        "pound rate",
+        "euro rate",
+        "cedi to dollar",
+        "dollar to cedi",
+        "todays rate",
+        "fx rate",
+        "convert my money",
+        "change pounds to cedis"
+      ]
+    },
+    {
+      "id": "WIRE_TRANSFER",
+      "phrases": [
+        "wire transfer",
+        "wire money",
+        "international transfer",
+        "send money abroad",
+        "send money overseas",
+        "transfer to another country",
+        "foreign transfer",
+        "telegraphic transfer",
+        "swift transfer",
+        "remittance",
+        "send money to the uk",
+        "receive money from abroad",
+        "how long does an international transfer take",
+        "cross border payment"
+      ]
+    },
+    {
+      "id": "TRANSFER_FEES",
+      "phrases": [
+        "transfer fee",
+        "transfer fees",
+        "transfer charges",
+        "cost to transfer",
+        "how much to send money",
+        "charges for sending money",
+        "international transfer fee",
+        "fee for sending money abroad",
+        "is there a charge to transfer",
+        "what does it cost to transfer",
+        "commission on transfer",
+        "hidden charges",
+        "transfer cost"
+      ]
+    },
+    {
+      "id": "DIRECT_DEBIT",
+      "phrases": [
+        "direct debit",
+        "standing order",
+        "recurring payment",
+        "automatic payment",
+        "set up direct debit",
+        "cancel direct debit",
+        "stop a standing order",
+        "change my standing order",
+        "automatic bill payment",
+        "pay my bill automatically",
+        "scheduled payment",
+        "recurring transfer",
+        "monthly payment setup",
+        "subscription payment"
+      ]
+    },
+    {
+      "id": "SWIFT_CODE",
+      "phrases": [
+        "swift code",
+        "swift",
+        "bic",
+        "bic code",
+        "swift bic",
+        "what is your swift code",
+        "bank swift code",
+        "code for international transfer",
+        "identifier for the bank",
+        "swift number"
+      ]
+    },
+    {
+      "id": "INVESTMENTS",
+      "phrases": [
+        "invest",
+        "investment",
+        "investments",
+        "investment options",
+        "how do i invest",
+        "where should i invest",
+        "grow my money",
+        "treasury bills",
+        "t bills",
+        "tbills",
+        "government bonds",
+        "bonds",
+        "mutual funds",
+        "unit trust",
+        "shares",
+        "stocks",
+        "equities",
+        "portfolio",
+        "crypto",
+        "cryptocurrency",
+        "bitcoin",
+        "investment advice",
+        "return on investment",
+        "wealth management"
+      ]
+    },
+    {
+      "id": "ACCOUNT_CLOSURE",
+      "phrases": [
+        "close my account",
+        "close account",
+        "closing my account",
+        "shut my account",
+        "cancel my account",
+        "terminate my account",
+        "i want to leave the bank",
+        "stop banking with you",
+        "delete my account",
+        "end my relationship with the bank",
+        "how do i close",
+        "withdraw everything and close"
+      ]
+    },
+    {
+      "id": "OVERDRAFT",
+      "phrases": [
+        "overdraft",
+        "overdrawn",
+        "overdraft facility",
+        "overdraft limit",
+        "arranged overdraft",
+        "unarranged overdraft",
+        "go into overdraft",
+        "overdraft charges",
+        "overdraft interest",
+        "extend my overdraft",
+        "apply for an overdraft",
+        "borrow on my current account",
+        "negative balance",
+        "spend more than i have"
+      ]
+    },
+    {
+      "id": "CREDIT_LIMIT",
+      "phrases": [
+        "credit limit",
+        "increase my credit limit",
+        "raise my limit",
+        "lower my credit limit",
+        "reduce my limit",
+        "spending limit",
+        "card limit",
+        "maximum on my card",
+        "limit increase",
+        "limit request",
+        "why is my limit so low",
+        "available credit"
+      ]
+    },
+    {
+      "id": "ADDRESS_UPDATE",
+      "phrases": [
+        "update my address",
+        "change my address",
+        "new address",
+        "i have moved",
+        "moved house",
+        "change of address",
+        "update my details",
+        "wrong address on my account",
+        "correct my address",
+        "change my postal address",
+        "residential address change",
+        "update where i live"
+      ]
+    },
+    {
+      "id": "PHONE_UPDATE",
+      "phrases": [
+        "update my phone number",
+        "change my phone number",
+        "new phone number",
+        "new number",
+        "change my mobile",
+        "update my mobile number",
+        "wrong number on my account",
+        "change contact number",
+        "i lost my sim",
+        "changed my sim",
+        "update my contact details",
+        "not receiving sms",
+        "sms going to my old number"
+      ]
+    },
+    {
+      "id": "SORT_CODE",
+      "phrases": [
+        "sort code",
+        "sortcode",
+        "branch code",
+        "what is the sort code",
+        "bank sort code",
+        "code for my branch",
+        "routing number",
+        "six digit bank code"
+      ]
+    },
+    {
+      "id": "CHEQUE_BOOK",
+      "phrases": [
+        "cheque book",
+        "chequebook",
+        "check book",
+        "order a cheque book",
+        "request a cheque book",
+        "new cheque book",
+        "run out of cheques",
+        "how do i get cheques",
+        "write a cheque",
+        "stop a cheque",
+        "cheque clearing time",
+        "how long does a cheque take to clear",
+        "when will my cheque clear",
+        "cheque clearance",
+        "clearing time for cheques"
+      ]
+    },
+    {
+      "id": "IBAN",
+      "phrases": [
+        "iban",
+        "iban number",
+        "what is my iban",
+        "bank iban",
+        "international bank account number",
+        "iban for my account",
+        "need my iban for a transfer"
+      ]
+    },
+    {
+      "id": "TRAVEL_INSURANCE",
+      "phrases": [
+        "travel insurance",
+        "insurance for travel",
+        "trip insurance",
+        "travel cover",
+        "insured when i travel",
+        "does my card cover travel",
+        "travel policy",
+        "medical cover abroad",
+        "insurance abroad",
+        "holiday insurance",
+        "claim on travel insurance"
       ]
     }
   ],

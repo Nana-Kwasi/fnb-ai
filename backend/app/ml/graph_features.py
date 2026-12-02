@@ -294,23 +294,31 @@ async def _save_snapshot(db, tenant_id: str, ref, edges, fraud_nodes, G) -> None
         from sqlalchemy import select, and_
         from app.models import GraphSnapshot
 
-        exists = (await db.execute(
-            select(GraphSnapshot.id).where(
-                and_(GraphSnapshot.tenant_id == tenant_id, GraphSnapshot.as_of_date == ref)
-            )
-        )).first()
-        if exists:
-            return
-        db.add(GraphSnapshot(
-            tenant_id=tenant_id,
-            as_of_date=ref,
-            window_days=_GRAPH_WINDOW_DAYS,
-            edges=[[a, b, w] for a, b, w in edges],
-            fraud_nodes=sorted(fraud_nodes),
-            node_count=G.number_of_nodes(),
-            edge_count=G.number_of_edges(),
-        ))
-        await db.flush()
+        # Inside a SAVEPOINT, so "best-effort" is actually true.
+        #
+        # Catching the exception is not enough on Postgres: a failed statement aborts the whole
+        # surrounding transaction, and every later query in that request fails with "current
+        # transaction is aborted" no matter who caught what. That is how a caching optimisation
+        # turned into a 500 on the customer's fraud score. A nested transaction gives this write
+        # its own scope to roll back, leaving the caller's transaction usable.
+        async with db.begin_nested():
+            exists = (await db.execute(
+                select(GraphSnapshot.id).where(
+                    and_(GraphSnapshot.tenant_id == tenant_id, GraphSnapshot.as_of_date == ref)
+                )
+            )).first()
+            if exists:
+                return
+            db.add(GraphSnapshot(
+                tenant_id=tenant_id,
+                as_of_date=ref,
+                window_days=_GRAPH_WINDOW_DAYS,
+                edges=[[a, b, w] for a, b, w in edges],
+                fraud_nodes=sorted(fraud_nodes),
+                node_count=G.number_of_nodes(),
+                edge_count=G.number_of_edges(),
+            ))
+            await db.flush()
     except Exception as exc:  # noqa: BLE001
         try:
             from app.observability import get_logger
@@ -482,8 +490,12 @@ async def get_graph_risk_score_from_db(
             # while sharing a handset can be a household or a resold phone.
             for cust_id, cp_id, n in p2p_rows:
                 edges.append((f"acct:{str(cust_id)}", f"acct:{str(cp_id)}", 1.5 * float(n)))
-            for cust_id, ref, n in ext_rows:
-                edges.append((f"acct:{str(cust_id)}", f"ext:{ref}", 0.75 * float(n)))
+            # Named cp_ref, not ref: `ref` is the quantised as-of date this whole build keys
+            # off, and binding it here left the snapshot save comparing a timestamp column to
+            # a counterparty string. That failed the statement, which aborted the surrounding
+            # transaction, which turned the customer's fraud score into a 500.
+            for cust_id, cp_ref, n in ext_rows:
+                edges.append((f"acct:{str(cust_id)}", f"ext:{cp_ref}", 0.75 * float(n)))
 
             # Loud rather than silent if a tenant's graph ever gets genuinely large. The old
             # LIMIT quietly returned a partial graph; a partial graph produces confident,

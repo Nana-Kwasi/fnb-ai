@@ -11,6 +11,8 @@ import {
 } from "react-native";
 import { useAuth } from "../context/AuthContext";
 import { getMyAccounts, deposit, updateLimit } from "../api";
+import { Screen } from "../components/Glass";
+import { SCROLL_BOTTOM_INSET } from "../theme";
 
 export default function ProfileScreen() {
   const { user, authHeader, setUser } = useAuth();
@@ -90,92 +92,94 @@ export default function ProfileScreen() {
   if (loading && accounts.length === 0) {
     return (
       <View style={styles.centered}>
-        <ActivityIndicator size="large" color="#38bdf8" />
+        <ActivityIndicator size="large" color="#00A9A0" />
       </View>
     );
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-      <View style={styles.header}>
-        <View style={styles.avatar}>
-          <Text style={styles.avatarText}>{(user?.username || "?").charAt(0).toUpperCase()}</Text>
+    <Screen>
+      <ScrollView contentContainerStyle={[styles.scroll, { paddingBottom: SCROLL_BOTTOM_INSET }]} showsVerticalScrollIndicator={false}>
+        <View style={styles.header}>
+          <View style={styles.avatar}>
+            <Text style={styles.avatarText}>{(user?.username || "?").charAt(0).toUpperCase()}</Text>
+          </View>
+          <Text style={styles.name}>{user?.username}</Text>
+          <Text style={styles.subtitle}>Account holder</Text>
         </View>
-        <Text style={styles.name}>{user?.username}</Text>
-        <Text style={styles.subtitle}>Account holder</Text>
-      </View>
 
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Deposit</Text>
-        <Text style={styles.cardDesc}>Add funds to your account</Text>
-        <Text style={styles.label}>Account</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
-          {accounts.map((a) => (
-            <TouchableOpacity
-              key={a.account_id}
-              style={[styles.chip, depositAcc === a.account_id && styles.chipActive]}
-              onPress={() => setDepositAcc(a.account_id)}
-            >
-              <Text style={styles.chipText} numberOfLines={1}>{a.name || a.account_id}</Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-        <Text style={styles.label}>Amount</Text>
-        <TextInput
-          style={styles.input}
-          value={depositAmount}
-          onChangeText={setDepositAmount}
-          placeholder="0.00"
-          placeholderTextColor="#64748b"
-          keyboardType="decimal-pad"
-        />
-        <TouchableOpacity style={[styles.primaryBtn, submitting && styles.btnDisabled]} onPress={doDeposit} disabled={submitting}>
-          {submitting ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.primaryBtnText}>Deposit</Text>}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Deposit</Text>
+          <Text style={styles.cardDesc}>Add funds to your account</Text>
+          <Text style={styles.label}>Account</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
+            {accounts.map((a) => (
+              <TouchableOpacity
+                key={a.account_id}
+                style={[styles.chip, depositAcc === a.account_id && styles.chipActive]}
+                onPress={() => setDepositAcc(a.account_id)}
+              >
+                <Text style={styles.chipText} numberOfLines={1}>{a.name || a.account_id}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+          <Text style={styles.label}>Amount</Text>
+          <TextInput
+            style={styles.input}
+            value={depositAmount}
+            onChangeText={setDepositAmount}
+            placeholder="0.00"
+            placeholderTextColor="#8AA5A3"
+            keyboardType="decimal-pad"
+          />
+          <TouchableOpacity style={[styles.primaryBtn, submitting && styles.btnDisabled]} onPress={doDeposit} disabled={submitting}>
+            {submitting ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.primaryBtnText}>Deposit</Text>}
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Daily transfer limit</Text>
+          <Text style={styles.cardDesc}>Set a daily cap for transfers</Text>
+          <Text style={styles.label}>Account</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
+            {accounts.map((a) => (
+              <TouchableOpacity
+                key={a.account_id}
+                style={[styles.chip, limitAcc === a.account_id && styles.chipActive]}
+                onPress={() => setLimitAcc(a.account_id)}
+              >
+                <Text style={styles.chipText} numberOfLines={1}>{a.name || a.account_id}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+          <Text style={styles.label}>Limit amount (leave empty for no limit)</Text>
+          <TextInput
+            style={styles.input}
+            value={limitValue}
+            onChangeText={setLimitValue}
+            placeholder="e.g. 5000"
+            placeholderTextColor="#8AA5A3"
+            keyboardType="decimal-pad"
+          />
+          <TouchableOpacity style={[styles.secondaryBtn, submitting && styles.btnDisabled]} onPress={doSetLimit} disabled={submitting}>
+            <Text style={styles.secondaryBtnText}>Update limit</Text>
+          </TouchableOpacity>
+        </View>
+
+        {msg ? <Text style={styles.msg}>{msg}</Text> : null}
+
+        <TouchableOpacity style={styles.logoutBtn} onPress={logout} activeOpacity={0.8}>
+          <Text style={styles.logoutText}>Sign out</Text>
         </TouchableOpacity>
-      </View>
-
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Daily transfer limit</Text>
-        <Text style={styles.cardDesc}>Set a daily cap for transfers</Text>
-        <Text style={styles.label}>Account</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
-          {accounts.map((a) => (
-            <TouchableOpacity
-              key={a.account_id}
-              style={[styles.chip, limitAcc === a.account_id && styles.chipActive]}
-              onPress={() => setLimitAcc(a.account_id)}
-            >
-              <Text style={styles.chipText} numberOfLines={1}>{a.name || a.account_id}</Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-        <Text style={styles.label}>Limit amount (leave empty for no limit)</Text>
-        <TextInput
-          style={styles.input}
-          value={limitValue}
-          onChangeText={setLimitValue}
-          placeholder="e.g. 5000"
-          placeholderTextColor="#64748b"
-          keyboardType="decimal-pad"
-        />
-        <TouchableOpacity style={[styles.secondaryBtn, submitting && styles.btnDisabled]} onPress={doSetLimit} disabled={submitting}>
-          <Text style={styles.secondaryBtnText}>Update limit</Text>
-        </TouchableOpacity>
-      </View>
-
-      {msg ? <Text style={styles.msg}>{msg}</Text> : null}
-
-      <TouchableOpacity style={styles.logoutBtn} onPress={logout} activeOpacity={0.8}>
-        <Text style={styles.logoutText}>Sign out</Text>
-      </TouchableOpacity>
-      <View style={styles.bottomPad} />
-    </ScrollView>
+        <View style={styles.bottomPad} />
+      </ScrollView>
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
   scroll: { padding: 20, paddingTop: 16, paddingBottom: 32 },
-  centered: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#0f172a" },
+  centered: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "transparent" },
   header: {
     alignItems: "center",
     paddingVertical: 24,
@@ -185,72 +189,72 @@ const styles = StyleSheet.create({
     width: 72,
     height: 72,
     borderRadius: 36,
-    backgroundColor: "#0f4c75",
+    backgroundColor: "#007D77",
     justifyContent: "center",
     alignItems: "center",
     marginBottom: 12,
   },
-  avatarText: { fontSize: 28, fontWeight: "700", color: "#e2e8f0" },
-  name: { fontSize: 20, fontWeight: "700", color: "#f1f5f9", marginBottom: 2 },
-  subtitle: { fontSize: 13, color: "#64748b" },
+  avatarText: { fontSize: 28, fontWeight: "700", color: "#0F2B2A" },
+  name: { fontSize: 20, fontWeight: "700", color: "#0F2B2A", marginBottom: 2 },
+  subtitle: { fontSize: 13, color: "#8AA5A3" },
   card: {
-    backgroundColor: "#1e293b",
+    backgroundColor: "rgba(15,43,42,0.05)",
     borderRadius: 16,
     padding: 20,
     marginBottom: 16,
     borderWidth: 1,
-    borderColor: "#334155",
+    borderColor: "rgba(0,169,160,0.18)",
   },
-  cardTitle: { fontSize: 17, fontWeight: "700", color: "#f1f5f9", marginBottom: 4 },
-  cardDesc: { fontSize: 13, color: "#94a3b8", marginBottom: 16 },
-  label: { fontSize: 12, color: "#94a3b8", marginBottom: 6, textTransform: "uppercase" },
+  cardTitle: { fontSize: 17, fontWeight: "700", color: "#0F2B2A", marginBottom: 4 },
+  cardDesc: { fontSize: 13, color: "#4A6B69", marginBottom: 16 },
+  label: { fontSize: 12, color: "#4A6B69", marginBottom: 6, textTransform: "uppercase" },
   chipRow: { marginBottom: 12 },
   chip: {
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 10,
-    backgroundColor: "#0f172a",
+    borderRadius: 16,
+    backgroundColor: "transparent",
     marginRight: 10,
   },
-  chipActive: { backgroundColor: "#0f4c75", borderWidth: 1.5, borderColor: "#38bdf8" },
-  chipText: { color: "#e2e8f0", fontSize: 14 },
+  chipActive: { backgroundColor: "#007D77", borderWidth: 1.5, borderColor: "#00A9A0" },
+  chipText: { color: "#0F2B2A", fontSize: 14 },
   input: {
-    backgroundColor: "#0f172a",
+    backgroundColor: "transparent",
     borderWidth: 1,
-    borderColor: "#334155",
-    borderRadius: 12,
+    borderColor: "rgba(0,169,160,0.18)",
+    borderRadius: 16,
     padding: 14,
-    color: "#e2e8f0",
+    color: "#0F2B2A",
     fontSize: 16,
     marginBottom: 14,
   },
   primaryBtn: {
-    backgroundColor: "#16a34a",
+    backgroundColor: "#0E9F6E",
     padding: 14,
-    borderRadius: 12,
+    borderRadius: 16,
     alignItems: "center",
   },
   secondaryBtn: {
     backgroundColor: "transparent",
     padding: 14,
-    borderRadius: 12,
+    borderRadius: 16,
     alignItems: "center",
     borderWidth: 1.5,
-    borderColor: "#475569",
+    borderColor: "#8AA5A3",
   },
   btnDisabled: { opacity: 0.6 },
   primaryBtnText: { color: "#fff", fontWeight: "700", fontSize: 16 },
-  secondaryBtnText: { color: "#e2e8f0", fontWeight: "600", fontSize: 15 },
-  msg: { fontSize: 14, color: "#34d399", marginBottom: 16, textAlign: "center" },
+  secondaryBtnText: { color: "#0F2B2A", fontWeight: "600", fontSize: 15 },
+  msg: { fontSize: 14, color: "#0E9F6E", marginBottom: 16, textAlign: "center" },
   logoutBtn: {
     marginTop: 8,
     padding: 16,
     alignItems: "center",
-    borderRadius: 12,
+    borderRadius: 16,
     backgroundColor: "rgba(248,113,113,0.12)",
     borderWidth: 1,
-    borderColor: "#f87171",
+    borderColor: "#E02424",
   },
-  logoutText: { color: "#f87171", fontSize: 16, fontWeight: "600" },
+  logoutText: { color: "#E02424", fontSize: 16, fontWeight: "600" },
   bottomPad: { height: 24 },
 });

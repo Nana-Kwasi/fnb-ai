@@ -121,6 +121,18 @@ def load_from_xlsx(path: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
             phrase = str(phrase_raw).strip()
             if not intent_id or not phrase:
                 continue
+            # OUT_OF_SCOPE is the fallback copy, not a destination. The other two sheet
+            # layouts already peel it off here; this branch did not, so its row became a
+            # routable intent carrying whatever phrase sat in that cell. In the shipped sheet
+            # the last row is a copy-paste of the travel-insurance question, which put
+            # OUT_OF_SCOPE in direct competition with TRAVEL_INSURANCE for the same words —
+            # a customer asking a real product question could be told it is out of scope.
+            if intent_id.upper() == "OUT_OF_SCOPE":
+                if idx_response is not None and idx_response < len(row) and row[idx_response]:
+                    out_of_scope["response"] = str(row[idx_response]).strip()
+                if idx_suggested is not None and idx_suggested < len(row) and row[idx_suggested]:
+                    out_of_scope["suggested_actions"] = _split_cell(row[idx_suggested])
+                continue
             r = by_intent.setdefault(intent_id, {"id": intent_id, "phrases": []})
             r["phrases"].append(phrase)
             if idx_response is not None and not r.get("response") and idx_response < len(row) and row[idx_response]:

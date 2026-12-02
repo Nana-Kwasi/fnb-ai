@@ -43,5 +43,24 @@ async def resolve_end_user(
     customer_external_id = payload.get("customer_external_id")
     if not customer_external_id:
         raise HTTPException(status_code=401, detail="Token missing customer id")
+
+    # Protective lockdown: the "detach". While the attack detector (or the bank) holds the bank
+    # in LOCKDOWN, customer app sessions are refused here, so a stolen session cannot be used
+    # to reach account data or actions through this platform until the incident is over.
+    from app.services import crisis_controls
+    from app.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as _db:
+        _state = await crisis_controls.current_state(_db, bank.id)
+    if _state["enforced_level"] == crisis_controls.LOCKDOWN:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "PROTECTIVE_LOCKDOWN",
+                "message": "The bank has paused app services while it handles a security incident. "
+                           "Your money is safe. Please try again later.",
+            },
+            headers={"Retry-After": "300"},
+        )
     return str(customer_external_id)
 

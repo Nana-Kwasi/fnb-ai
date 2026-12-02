@@ -1,0 +1,13 @@
+# Knowledge-base encoder and semantic intent routing.
+#
+# Install only when CARE_KB_ENCODER_ENABLED=true. Without it the care engine routes lexically,
+# which is the deployment's current setting and works — held-out paraphrase recall is the cost:
+# 79% with the encoder, 14% without.
+#
+#   pip install -r requirements.txt -r requirements-embeddings.txt
+#
+# On AWS, consider Bedrock Titan Embeddings instead of carrying torch in the image at all: it
+# removes 393 MB and the CPU inference, at the price of a network call per retrieval.
+transformers==4.41.0
+torch>=2.2.0,<2.4
+sentence-transformers==3.0.0

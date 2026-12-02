@@ -21,11 +21,21 @@
     "extra": {
       "eas": {
         "projectId": "fcda37e5-a771-459e-bb63-d7101eee9afb"
-      }
+      },
+      "devHostname": "Nanas-MacBook-Air.local"
     },
     "owner": "francis-work-station",
     "plugins": [
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Allow $(PRODUCT_NAME) to use your location to find the nearest branch or ATM.",
+          "locationWhenInUsePermission": "Allow $(PRODUCT_NAME) to use your location to find the nearest branch or ATM.",
+          "isAndroidBackgroundLocationEnabled": false
+        }
+      ],
+      "expo-audio"
     ]
   }
 }

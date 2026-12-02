@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from pydantic import BaseModel
+from pydantic import BaseModel, computed_field
 from sqlalchemy import select, func, and_, text
 
 from app.database import get_db
@@ -26,6 +26,7 @@ from app.models import (
 )
 from app.models.calibration import CalibrationArtifact
 from app.models.model_registry import InferenceTrace, TenantMapper
+from app.services import crisis_controls, fraud_escalation
 from app.services.calibration import apply_calibration
 from app.services.feature_engine import build_feature_vector
 from app.services.feature_store import build_feature_vector_online
@@ -92,8 +93,29 @@ class TransactionIn(BaseModel):
     # Both optional — a card purchase has neither.
     counterparty_account_id: str | None = None
     counterparty_ref: str | None = None
+    # "debit" or "credit". Optional: a card-authorisation feed is all debits and may not say so,
+    # and a bank that omits it gets NULL rather than a guess.
+    direction: str | None = None
     # Optional behavioral biometrics from mobile SDK
     biometrics: dict | None = None
+
+
+def _direction_of(payload: "TransactionIn") -> str | None:
+    """"debit", "credit", or None when the bank's feed does not say.
+
+    Normalised rather than stored raw: feeds spell this a dozen ways ("DR", "OUT", "outgoing",
+    "C", "credit"), and a column holding all of them is a column nothing can filter on. Anything
+    unrecognised becomes NULL, which the assistant reports honestly — better than mapping an
+    unknown token onto "debit" and quietly relabelling somebody's salary as spending.
+    """
+    raw = str(getattr(payload, "direction", "") or "").strip().lower()
+    if not raw:
+        return None
+    if raw in ("debit", "dr", "d", "out", "outgoing", "outflow", "withdrawal", "payment"):
+        return "debit"
+    if raw in ("credit", "cr", "c", "in", "incoming", "inflow", "deposit", "receipt"):
+        return "credit"
+    return None
 
 
 def _feature_store_serving_enabled() -> bool:
@@ -224,6 +246,15 @@ def _env_bool_shadow() -> bool:
     return str(os.getenv("FEATURE_STORE_SHADOW_ENABLED", "")).strip().lower() in {"1", "true", "yes", "on"}
 
 
+#: The only decisions that let money move. Everything else, including a decision added to the
+#: engine after an integration was written, means "do not complete this payment yet".
+PROCEED_DECISIONS = frozenset({"APPROVE", "LIMITED_APPROVAL"})
+
+
+def proceed_for(decision: str | None) -> bool:
+    return (decision or "").strip().upper() in PROCEED_DECISIONS
+
+
 class FraudScoreOut(BaseModel):
     transaction_id: str
     decision: str
@@ -247,6 +278,27 @@ class FraudScoreOut(BaseModel):
     network_risk_score: float | None = None
     graph_risk_score: float | None = None
 
+    # What the model would have done if it were enforcing. Present only while the tenant is in
+    # shadow mode or has scoring switched off; `decision` is APPROVE in both those states.
+    #
+    # This field is the whole reason those states are usable. Without it a shadow tenant gets an
+    # unbroken run of APPROVE and learns nothing, which is indistinguishable from having no
+    # model at all — so the judgement is reported here and enforcement is what gets withheld.
+    shadow_decision: str | None = None
+    #: "shadow" (judging, not enforcing) or "off" (not scoring at all). None when enforcing.
+    enforcement: str | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def proceed(self) -> bool:
+        """True only for APPROVE and LIMITED_APPROVAL. Integrate on this, not on `decision`.
+
+        Gateways that check `decision` against a list of "stop" values let anything they did not
+        list straight through: MANUAL_REVIEW, an empty string, or a decision added later. This
+        flag is an allowlist, so an unknown decision fails closed.
+        """
+        return proceed_for(self.decision)
+
 
 # Values accepted by ?include= on POST /fraud/score.
 _SCORE_INCLUDE_SHAP = "shap"
@@ -261,6 +313,96 @@ _SCORE_INCLUDE_FIELDS = {
         "network_risk_score", "graph_risk_score",
     ),
 }
+
+
+
+# ── Enforcement state ────────────────────────────────────────────────────────
+# Two ways a tenant can be non-enforcing, and they mean different things:
+#
+#   shadow mode  — the model runs, scores, and records its judgement. It simply does not get
+#                  to act on it. This is what a bank is put into for the first weeks: you can
+#                  measure exactly what it would have stopped without a single real customer
+#                  being turned away.
+#   scoring off  — the model does not run at all. The switch for "something is wrong, take it
+#                  out of the path now" and for a tenant who has not gone live yet.
+#
+# Both return APPROVE, and neither is allowed to touch a payment. That last part is the fix:
+# shadow mode used to return the real BLOCK and only suppress the alerts, so a bank honouring
+# the response declined real customers while nobody was told — no case, no notification, no
+# question to the customer. It was the one combination worse than either extreme.
+
+
+def _fraud_policy(bank) -> dict:
+    pol = (getattr(bank, "tone_config", None) or {}).get("fraud_policy")
+    return pol if isinstance(pol, dict) else {}
+
+
+def _enforcement_state(bank) -> str | None:
+    """"off", "shadow", or None when the tenant is enforcing normally."""
+    pol = _fraud_policy(bank)
+    if not bool(pol.get("scoring_enabled", True)):
+        return "off"
+    from app.services.security_governance import shadow_mode_active
+
+    # A one-person break-glass shadow mode expires by itself (see security_governance).
+    if shadow_mode_active(pol):
+        return "shadow"
+    return None
+
+
+def _held_back(decision: str, state: str | None) -> tuple[str, str | None]:
+    """Split a judgement into (what we return, what we would have done).
+
+    Returns APPROVE whenever the tenant is not enforcing, so no caller can decline a payment
+    on the strength of a decision the tenant never authorised us to act on.
+    """
+    if state is None:
+        return decision, None
+    return "APPROVE", decision
+
+
+
+def _scoring_enabled(bank) -> bool:
+    """False when the tenant has fraud scoring switched off entirely.
+
+    Defaults to True, so an existing tenant with no such key set is unaffected.
+    """
+    return bool(_fraud_policy(bank).get("scoring_enabled", True))
+
+
+def _scoring_off_response(payload, t0: float) -> dict:
+    """The response when the model is not in the path.
+
+    APPROVE with an explicit reason rather than a silent pass: a caller reading only
+    `decision` behaves correctly, and a caller reading `reasons` or `enforcement` can tell
+    this apart from a transaction the model looked at and liked. Those two must never be
+    indistinguishable — it is the difference between "checked, fine" and "not checked".
+    """
+    return FraudScoreOut(
+        transaction_id=payload.transaction_id,
+        decision="APPROVE",
+        fraud_score=0.0,
+        confidence="low",
+        reasons=["SCORING_DISABLED: fraud scoring is switched off for this tenant"],
+        recommended_action=recommended_action("APPROVE"),
+        processing_time_ms=int((time.perf_counter() - t0) * 1000),
+        degraded_features=[],
+        enforcement="off",
+    ).model_dump()
+
+
+def _crisis_block_response(payload, t0: float, reason: str) -> dict:
+    """BLOCK from an emergency control (account lock or bank lockdown), not from the model."""
+    return FraudScoreOut(
+        transaction_id=payload.transaction_id,
+        decision="BLOCK",
+        fraud_score=1.0,
+        confidence="HIGH",
+        reasons=[reason],
+        recommended_action=recommended_action("BLOCK"),
+        processing_time_ms=int((time.perf_counter() - t0) * 1000),
+        degraded_features=[],
+    ).model_dump()
 
 
 def _apply_score_include(data: dict, include_parts: set[str]) -> dict:
@@ -319,10 +461,24 @@ class PredictOut(BaseModel):
     risk_score: float
     decision: str
     reason: str
+    #: See FraudScoreOut. APPROVE is returned while non-enforcing; the judgement lands here.
+    shadow_decision: str | None = None
+    enforcement: str | None = None
     model_score: float | None = None
     anomaly_score: float | None = None
     rule_score: float | None = None
     processing_time_ms: int
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def proceed(self) -> bool:
+        """True only for APPROVE and LIMITED_APPROVAL. Integrate on this, not on `decision`.
+
+        Gateways that check `decision` against a list of "stop" values let anything they did not
+        list straight through: MANUAL_REVIEW, an empty string, or a decision added later. This
+        flag is an allowlist, so an unknown decision fails closed.
+        """
+        return proceed_for(self.decision)
 
 
 class ScoreDetailOut(BaseModel):
@@ -334,6 +490,9 @@ class ScoreDetailOut(BaseModel):
     network_risk_score: float | None = None
     graph_risk_score: float | None = None
     decision: str
+    #: See FraudScoreOut. APPROVE is returned while non-enforcing; the judgement lands here.
+    shadow_decision: str | None = None
+    enforcement: str | None = None
     reasons: list[str]
     rule_reasons: list[str]
     shap_values: dict
@@ -343,6 +502,17 @@ class ScoreDetailOut(BaseModel):
     # fraud. Investigator-facing ONLY — it describes other customers' accounts, so it is
     # deliberately absent from FraudScoreOut, which the gateway forwards to the customer app.
     graph_evidence: dict = {}
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def proceed(self) -> bool:
+        """True only for APPROVE and LIMITED_APPROVAL. Integrate on this, not on `decision`.
+
+        Gateways that check `decision` against a list of "stop" values let anything they did not
+        list straight through: MANUAL_REVIEW, an empty string, or a decision added later. This
+        flag is an allowlist, so an unknown decision fails closed.
+        """
+        return proceed_for(self.decision)
 
 
 class AlertOut(BaseModel):
@@ -610,6 +780,11 @@ def _enforce_decision_controls(
     ensemble_score: float,
     network_risk_score: float | None,
     decision: str,
+    #: Recipient-based risk from momo_risk, 0–1, and the human-readable reasons behind it.
+    #: Passed in rather than computed here because it needs the database, and this function is
+    #: deliberately pure so its decisions can be reasoned about from its inputs alone.
+    momo_risk: float = 0.0,
+    momo_reasons: list[str] | None = None,
 ) -> tuple[str, list[str]]:
     """
     Enforce hard controls so decisions are policy-backed, not just labels.
@@ -629,6 +804,32 @@ def _enforce_decision_controls(
 
     if _policy_bool(cfg, "kill_switch", False):
         return "BLOCK", ["Kill switch enabled: all transactions are blocked."]
+
+    # Recipient risk, for transfer networks.
+    #
+    # The model scores the sender's behaviour: amount, velocity, device, merchant. On a network
+    # where money moves between people rather than to shops, that misses the thing that
+    # actually identifies fraud — the recipient. One number collecting from many senders, or
+    # three payments to a stranger inside ten minutes, is the documented shape of a mule
+    # account and of somebody being talked through a transfer on the phone. Ghana's own numbers
+    # say this is where the fraud is: 97% of 2025's cases were at payment providers, not banks.
+    #
+    # Applied as a control rather than folded into the score, because the score is calibrated
+    # and these are rules with no probability behind them. Off unless a tenant turns it on:
+    # a card issuer has no recipients to reason about, and silently changing an existing
+    # tenant's decisions is not something a deploy should do.
+    if _policy_bool(cfg, "momo_recipient_rules", False):
+        otp_at = _policy_float(cfg, "momo_recipient_otp_risk", 0.5)
+        block_at = _policy_float(cfg, "momo_recipient_block_risk", 0.85)
+        # The note says why the decision moved; the detail lives on the score row, which the
+        # caller populates. Returning both put the same finding on screen twice.
+        if momo_risk >= block_at and decision in ("APPROVE", "LIMITED_APPROVAL", "REQUEST_OTP"):
+            return "BLOCK", [f"Recipient risk {momo_risk:.2f} at or above {block_at:.2f}."]
+        if momo_risk >= otp_at and decision in ("APPROVE", "LIMITED_APPROVAL"):
+            return "REQUEST_OTP", [f"Recipient risk {momo_risk:.2f} at or above {otp_at:.2f}."]
+        # Below the thresholds the signals are recorded on the score row by the caller, which
+        # is where an analyst reads them. Repeating them in the decision note would print the
+        # same finding twice and make one pattern look like two.
 
     amount = float(getattr(payload, "amount", 0.0) or 0.0)
     txn_count_1h = float(feature_vector.get("txn_count_1h", 0.0) or 0.0)
@@ -820,6 +1021,48 @@ def _shadow_decision_from_policy(score: float, policy_snapshot: dict | None) -> 
     return "APPROVE"
 
 
+
+def _checked_tx_timestamp(raw: str | None) -> datetime:
+    """The transaction time the scorer will use, or a 422.
+
+    Every velocity window ("transactions in the hour before this one") is measured back from
+    this value, and it comes from the caller. It used to be taken on trust, and an unreadable
+    value silently became "now". Spreading a burst of payments across made-up past timestamps
+    put each one in an empty window, so velocity rules never fired. Now a timestamp must parse
+    and must be close to the server clock; anything else is refused rather than guessed.
+
+    The window is FRAUD_TIMESTAMP_MAX_PAST_SECONDS / FRAUD_TIMESTAMP_MAX_FUTURE_SECONDS
+    (default 15 minutes behind, 2 minutes ahead): enough for authorisation queues and clock
+    drift, too little to step outside a one-hour velocity window.
+    """
+    from datetime import timezone as _tz
+
+    try:
+        ts = datetime.fromisoformat(str(raw or "").strip().replace("Z", "+00:00"))
+    except Exception:  # noqa: BLE001
+        raise HTTPException(
+            status_code=422,
+            detail="timestamp must be an ISO-8601 datetime, e.g. 2026-12-02T10:15:00Z",
+        )
+    ts_utc = ts.astimezone(_tz.utc) if ts.tzinfo else ts.replace(tzinfo=_tz.utc)
+    now = datetime.now(_tz.utc)
+    max_past = int(getattr(settings, "fraud_timestamp_max_past_seconds", 900) or 900)
+    max_future = int(getattr(settings, "fraud_timestamp_max_future_seconds", 120) or 120)
+    if ts_utc < now - timedelta(seconds=max_past):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"timestamp is more than {max_past}s in the past. Real-time scoring needs the "
+                "authorisation time; send historical transactions through the training upload."
+            ),
+        )
+    if ts_utc > now + timedelta(seconds=max_future):
+        raise HTTPException(
+            status_code=422,
+            detail=f"timestamp is more than {max_future}s in the future; check the caller's clock.",
+        )
+    return ts
+
 @router.post(
     "/predict",
     response_model=PredictOut,
@@ -889,6 +1132,27 @@ async def predict(
     )
     db.add(txn)
     await db.flush()
+    # Scoring switched off for this tenant — the model is not consulted. See the note on
+    # the same short-circuit in /fraud/score.
+    _crisis_reason = await crisis_controls.pre_score_block(db, bank, customer)
+    if _crisis_reason:
+        txn.status = "DECLINED"
+        await db.commit()
+        return PredictOut(
+            risk_score=1.0,
+            decision="BLOCK",
+            reason=_crisis_reason,
+            processing_time_ms=int((time.perf_counter() - t0) * 1000),
+        )
+    if not _scoring_enabled(bank):
+        await db.commit()
+        return PredictOut(
+            risk_score=0.0,
+            decision="APPROVE",
+            reason="SCORING_DISABLED: fraud scoring is switched off for this tenant",
+            processing_time_ms=int((time.perf_counter() - t0) * 1000),
+            enforcement="off",
+        )
 
     fv = await build_feature_vector(
         db, str(bank.id), str(customer.id),
@@ -948,6 +1212,11 @@ async def predict(
         network_risk_score=float(network_risk) if network_risk is not None else None,
         decision=decision,
     )
+    effective_decision, _crisis_notes, _crisis_force = await crisis_controls.post_score_adjust(
+        db, bank=bank, customer=customer, txn=txn, payload=payload, fv=fv,
+        decision=effective_decision, ensemble=float(ensemble),
+    )
+    control_notes = list(control_notes or []) + list(_crisis_notes)
     reason = "; ".join(rule_reasons) if rule_reasons else "; ".join(reason_codes[:3])
     if not reason:
         reason = "Model and rule evaluation"
@@ -973,14 +1242,20 @@ async def predict(
     )
     score_row.model_version = route.model_version or MODEL_VERSION
     db.add(score_row)
-    _add_alert_if_needed(
-        db=db,
-        bank=bank,
-        customer=customer,
-        txn=txn,
-        decision=effective_decision,
-        risk_score=float(ensemble),
+    enforcement = _enforcement_state(bank)
+    # Emergency step-ups and automatic account locks are enforced even in shadow mode.
+    returned_decision, would_have = (
+        (effective_decision, None) if _crisis_force else _held_back(effective_decision, enforcement)
     )
+    if enforcement is None or _crisis_force:
+        _add_alert_if_needed(
+            db=db,
+            bank=bank,
+            customer=customer,
+            txn=txn,
+            decision=effective_decision,
+            risk_score=float(ensemble),
+        )
     await update_entity_maps(db, bank.id, customer.id, payload.device_id, ip_hash, payload.merchant_id, tx_ts)
     fp_id = fv.get("_fingerprint_id") or compute_transaction_fingerprint(
         str(customer.id), payload.device_id, ip_hash, payload.merchant_id,
@@ -1014,8 +1289,10 @@ async def predict(
     await db.flush()
     return PredictOut(
         risk_score=round(ensemble, 4),
-        decision=effective_decision,
+        decision=returned_decision,
         reason=reason,
+        shadow_decision=would_have,
+        enforcement=enforcement,
         model_score=round(lgbm, 4),
         anomaly_score=round(iso_sc, 4) if iso_sc is not None else None,
         rule_score=round(rule_sc, 4),
@@ -1084,10 +1361,7 @@ async def score_transaction(
             detail="amount must be greater than zero; refunds and reversals are not scored here.",
         )
 
-    try:
-        tx_ts = datetime.fromisoformat(payload.timestamp.replace("Z", "+00:00"))
-    except Exception:
-        tx_ts = datetime.utcnow()
+    tx_ts = _checked_tx_timestamp(payload.timestamp)
 
     customer = await _ensure_customer(db, bank, payload.account_id)
     route = await resolve_model_route(
@@ -1134,11 +1408,39 @@ async def score_transaction(
         ip_address_hash=ip_hash,
         location_country=loc_country,
         channel=payload.channel,
+        direction=_direction_of(payload),
+        # Who was on the other side. The column and the request field both existed and nothing
+        # ever joined them, so `counterparty_ref` sat empty on all 461,268 rows — which is
+        # survivable for card fraud, where the merchant is the signal, and disqualifying for
+        # mobile money, where the receiving number *is* the fraud: one wallet draining fifty,
+        # a mule cashing out within minutes, "wrong transfer, please send it back".
+        counterparty_ref=(getattr(payload, "counterparty_ref", None) or None),
         tx_timestamp=tx_ts,
         status="PENDING",
     )
     db.add(txn)
     await db.flush()
+
+    # Scoring switched off for this tenant. Everything is approved and the model is not
+    # consulted at all — no features, no inference, no alert. The transaction is still written,
+    # because a hole in the history is not free: velocity, baselines and the customer's own
+    # statement are all built from these rows, and a gap in them outlives the outage that
+    # caused it.
+    # Emergency controls come before everything, including shadow mode and scoring-off: a
+    # locked account or a bank in lockdown is not a model judgement to be held back.
+    _crisis_reason = await crisis_controls.pre_score_block(db, bank, customer)
+    if _crisis_reason:
+        txn.status = "DECLINED"
+        _crisis_out = _crisis_block_response(payload, t0, _crisis_reason)
+        await _remember_fraud_score(db, bank.id, payload, _crisis_out)
+        await db.commit()
+        return FraudScoreOut(**_apply_score_include(_crisis_out, include_parts))
+    if not _scoring_enabled(bank):
+        await _remember_fraud_score(db, bank.id, payload, _scoring_off_response(payload, t0))
+        await db.commit()
+        return FraudScoreOut(
+            **_apply_score_include(_scoring_off_response(payload, t0), include_parts)
+        )
 
     # Features come from the online store: one indexed lookup instead of the 17 sequential
     # aggregates the offline builder runs, which were 98% of authorisation latency. A shadow
@@ -1217,6 +1519,29 @@ async def score_transaction(
                 "candidate_calibration_id": str(shadow_cal.id) if shadow_cal else None,
                 "candidate_calibration_method": shadow_cal.method if shadow_cal else "none",
             }
+    # Look at who is receiving the money. Only when the tenant has asked for it, and only when
+    # this payment names a recipient — a card purchase has none, and paying to query for one
+    # would be a round trip per authorisation for nothing.
+    momo_risk, momo_reasons = 0.0, []
+    if (
+        ((bank.tone_config or {}).get("fraud_policy") or {}).get("momo_recipient_rules")
+        and getattr(payload, "counterparty_ref", None)
+    ):
+        try:
+            from app.services import momo_risk as _momo
+
+            _sigs = await _momo.signals_for(
+                db,
+                tenant_id=bank.id,
+                customer=customer,
+                amount=payload.amount,
+                counterparty_ref=payload.counterparty_ref,
+                at=tx_ts,
+            )
+            momo_risk = _momo.combine(_sigs)
+            momo_reasons = [sig.detail for sig in _sigs]
+        except Exception:  # noqa: BLE001 — a recipient lookup must never fail an authorisation
+            _logger.warning("momo_recipient_rules_failed", exc_info=True)
     effective_decision, control_notes = _enforce_decision_controls(
         bank=bank,
         payload=payload,
@@ -1224,14 +1549,44 @@ async def score_transaction(
         ensemble_score=float(ensemble_score),
         network_risk_score=float(network_risk_score) if network_risk_score is not None else None,
         decision=decision,
+        momo_risk=momo_risk,
+        momo_reasons=momo_reasons,
     )
+    effective_decision, _crisis_notes, _crisis_force = await crisis_controls.post_score_adjust(
+        db, bank=bank, customer=customer, txn=txn, payload=payload, fv=fv,
+        decision=effective_decision, ensemble=float(ensemble_score),
+    )
+    control_notes = list(control_notes or []) + list(_crisis_notes)
+    if momo_reasons:
+        # On the score row, so the console and the case snapshot show them next to the model's
+        # own reasons rather than only in the decision note.
+        #
+        # De-duplicated: below the escalation thresholds the control layer already adds these
+        # to its notes, and a reason printed twice reads as two findings when it is one.
+        _seen = set(reason_codes or [])
+        reason_codes = list(reason_codes or []) + [
+            r for r in momo_reasons if r not in _seen
+        ]
     # Persist network_risk_score inside the feature vector for analytics.
     fv["network_risk_score"] = float(network_risk_score)
-    if effective_decision == "BLOCK":
+
+    # What the model decided, and what we are actually allowed to do about it. `effective_decision`
+    # stays the judgement throughout — it is what gets scored, stored and reported — while
+    # `returned_decision` is what the bank is told. They differ only when this tenant is not
+    # enforcing, and the transaction status follows the latter: a payment we did not stop must
+    # not be recorded as declined.
+    enforcement = _enforcement_state(bank)
+    shadow_mode = enforcement is not None and not _crisis_force
+    # Emergency step-ups and automatic account locks are enforced even in shadow mode.
+    returned_decision, would_have = (
+        (effective_decision, None) if _crisis_force else _held_back(effective_decision, enforcement)
+    )
+
+    if returned_decision == "BLOCK":
         txn.status = "DECLINED"
-    elif effective_decision == "REQUEST_OTP":
+    elif returned_decision == "REQUEST_OTP":
         txn.status = "PENDING_REVIEW"
-    elif effective_decision == "LIMITED_APPROVAL":
+    elif returned_decision == "LIMITED_APPROVAL":
         txn.status = "PENDING_REVIEW"
 
     decision_db = DECISION_NORMALIZATION.get((effective_decision or ""), (effective_decision or ""))
@@ -1268,7 +1623,6 @@ async def score_transaction(
     )
     db.add(score_row)
 
-    shadow_mode = bool((bank.tone_config or {}).get("fraud_policy", {}).get("shadow_mode", False))
     if not shadow_mode:
         _add_alert_if_needed(
             db=db,
@@ -1329,6 +1683,102 @@ async def score_transaction(
         )
     )
     await db.flush()
+
+    # A stopped payment that nobody is told about is the worst thing this endpoint can produce: the
+    # customer finds out from the merchant, and the fraud team finds out when they phone in. Open
+    # the case and write the explanation into their conversation now, while the context is here.
+    #
+    # Skipped while the tenant is not enforcing. The payment really did go through — APPROVE is
+    # what the bank was told — so telling the customer it was stopped would be a lie.
+    if not shadow_mode:
+        blocked_case = await fraud_escalation.escalate_blocked_transaction(
+            db,
+            bank,
+            customer_external_id=payload.account_id,
+            decision=effective_decision,
+            amount=payload.amount,
+            currency=getattr(payload, "currency", None),
+            merchant=getattr(payload, "merchant_name", None) or getattr(payload, "merchant_id", None),
+            transaction_id=payload.transaction_id,
+            risk_score=float(ensemble_score),
+            reasons=list(reason_codes or []),
+            confidence=confidence_db,
+        )
+        # The customer hears about it by email too, or is told in chat that they have no email.
+        if str(effective_decision or "").upper() in (
+            fraud_escalation.BLOCKING_DECISIONS | fraud_escalation.HELD_DECISIONS
+        ):
+            from app.services.fraud_hold import notify_customer_of_hold
+
+            notify_customer_of_hold(
+                bank,
+                customer_external_id=payload.account_id,
+                decision=effective_decision,
+                amount=payload.amount,
+                currency=getattr(payload, "currency", None),
+                transaction_id=payload.transaction_id,
+            )
+        if blocked_case is not None:
+            await fraud_escalation.notify_blocked(
+                db,
+                bank,
+                customer_external_id=payload.account_id,
+                amount=payload.amount,
+                currency=getattr(payload, "currency", None),
+            )
+        else:
+            # Not blocked, but challenged — an OTP step-up or a partial approval. The customer
+            # was silently made to jump through a hoop and told nothing about why; the payment
+            # they were confirming is exactly the one worth mentioning, and it is also the one
+            # most likely to be fraud they can spot faster than any analyst.
+            told = await fraud_escalation.notify_challenged(
+                db,
+                bank,
+                customer_external_id=payload.account_id,
+                decision=effective_decision,
+                amount=payload.amount,
+                currency=getattr(payload, "currency", None),
+                merchant=getattr(payload, "merchant_name", None)
+                or getattr(payload, "merchant_id", None),
+                transaction_id=payload.transaction_id,
+            )
+            if told:
+                await fraud_escalation.notify_challenged_push(
+                    db,
+                    bank,
+                    customer_external_id=payload.account_id,
+                    amount=payload.amount,
+                    currency=getattr(payload, "currency", None),
+                )
+
+    # Ask the account holder directly, now, whether this was them.
+    #
+    # The confirmation flow existed but only spoke when spoken to: the question waited until
+    # the customer next opened the chat, which for a payment being challenged this second is
+    # hours too late. The whole value of asking is that the one person who knows can answer in
+    # seconds, before a second attempt goes through — and a "no" freezes the card and opens the
+    # case on their word rather than on a threshold.
+    if not shadow_mode:
+        asked = await fraud_escalation.ask_customer_about_transaction(
+            db,
+            bank,
+            customer_external_id=payload.account_id,
+            decision=effective_decision,
+            amount=payload.amount,
+            currency=getattr(payload, "currency", None),
+            merchant=getattr(payload, "merchant_name", None)
+            or getattr(payload, "merchant_id", None),
+            transaction_id=payload.transaction_id,
+        )
+        if asked:
+            await fraud_escalation.notify_confirm_request_push(
+                db,
+                bank,
+                customer_external_id=payload.account_id,
+                amount=payload.amount,
+                currency=getattr(payload, "currency", None),
+            )
+
     processing_ms = int((time.perf_counter() - t0) * 1000)
 
     # Emit Prometheus metrics
@@ -1371,12 +1821,16 @@ async def score_transaction(
     # the caller's selection is applied on the way out.
     full = FraudScoreOut(
         transaction_id=payload.transaction_id,
-        decision=effective_decision,
+        # The held-back decision, not the raw judgement. In shadow mode and with scoring off
+        # this is always APPROVE; `shadow_decision` below carries what the model actually said.
+        decision=returned_decision,
         fraud_score=float(ensemble_score),
         confidence=confidence,
         reasons=reason_codes + rule_reasons + control_notes,
-        recommended_action=recommended_action(effective_decision),
+        recommended_action=recommended_action(returned_decision),
         processing_time_ms=processing_ms,
+        shadow_decision=would_have,
+        enforcement=enforcement,
         degraded_features=list(fv.get("_degraded_features") or []),
         shap_values=shap_values or {},
         model_score=float(lgbm_score),
@@ -1421,10 +1875,7 @@ async def score_transaction_detail(
     replay behaviour, so treat it as an analyst tool rather than an authorisation-path call.
     """
     t0 = time.perf_counter()
-    try:
-        tx_ts = datetime.fromisoformat(payload.timestamp.replace("Z", "+00:00"))
-    except Exception:
-        tx_ts = datetime.utcnow()
+    tx_ts = _checked_tx_timestamp(payload.timestamp)
     customer = await _ensure_customer(db, bank, payload.account_id)
     route = await resolve_model_route(
         db,
@@ -1469,11 +1920,51 @@ async def score_transaction_detail(
         ip_address_hash=ip_hash,
         location_country=loc_country,
         channel=None,
+        direction=_direction_of(payload),
+        # Who was on the other side. The column and the request field both existed and nothing
+        # ever joined them, so `counterparty_ref` sat empty on all 461,268 rows — which is
+        # survivable for card fraud, where the merchant is the signal, and disqualifying for
+        # mobile money, where the receiving number *is* the fraud: one wallet draining fifty,
+        # a mule cashing out within minutes, "wrong transfer, please send it back".
+        counterparty_ref=(getattr(payload, "counterparty_ref", None) or None),
         tx_timestamp=tx_ts,
         status="PENDING",
     )
     db.add(txn)
     await db.flush()
+    # Scoring switched off for this tenant — the model is not consulted. See the note on
+    # the same short-circuit in /fraud/score.
+    _crisis_reason = await crisis_controls.pre_score_block(db, bank, customer)
+    if _crisis_reason:
+        txn.status = "DECLINED"
+        await db.commit()
+        return ScoreDetailOut(
+            transaction_id=payload.transaction_id,
+            risk_score=1.0,
+            model_score=0.0,
+            anomaly_score=None,
+            rule_score=0.0,
+            decision="BLOCK",
+            reasons=[_crisis_reason],
+            rule_reasons=[],
+            shap_values={},
+            processing_time_ms=int((time.perf_counter() - t0) * 1000),
+        )
+    if not _scoring_enabled(bank):
+        await db.commit()
+        return ScoreDetailOut(
+            transaction_id=payload.transaction_id,
+            risk_score=0.0,
+            model_score=0.0,
+            anomaly_score=None,
+            rule_score=0.0,
+            decision="APPROVE",
+            enforcement="off",
+            reasons=["SCORING_DISABLED: fraud scoring is switched off for this tenant"],
+            rule_reasons=[],
+            shap_values={},
+            processing_time_ms=int((time.perf_counter() - t0) * 1000),
+        )
     fv = await build_feature_vector(
         db, str(bank.id), str(customer.id),
         payload.amount, payload.currency, payload.merchant_category, merchant_entity_id,
@@ -1532,6 +2023,11 @@ async def score_transaction_detail(
         network_risk_score=float(network_risk_score) if network_risk_score is not None else None,
         decision=decision,
     )
+    effective_decision, _crisis_notes, _crisis_force = await crisis_controls.post_score_adjust(
+        db, bank=bank, customer=customer, txn=txn, payload=payload, fv=fv,
+        decision=effective_decision, ensemble=float(ensemble_score),
+    )
+    control_notes = list(control_notes or []) + list(_crisis_notes)
     fv["network_risk_score"] = float(network_risk_score)
     await update_entity_maps(db, bank.id, customer.id, payload.device_id, ip_hash, merchant_entity_id, tx_ts)
     fp_id = fv.get("_fingerprint_id") or compute_transaction_fingerprint(
@@ -1558,8 +2054,12 @@ async def score_transaction_detail(
     )
     score_row.model_version = route.model_version or MODEL_VERSION
     db.add(score_row)
-    shadow_mode = bool((bank.tone_config or {}).get("fraud_policy", {}).get("shadow_mode", False))
-    if not shadow_mode:
+    enforcement = _enforcement_state(bank)
+    # Emergency step-ups and automatic account locks are enforced even in shadow mode.
+    returned_decision, would_have = (
+        (effective_decision, None) if _crisis_force else _held_back(effective_decision, enforcement)
+    )
+    if enforcement is None or _crisis_force:
         _add_alert_if_needed(
             db=db,
             bank=bank,
@@ -1611,7 +2111,9 @@ async def score_transaction_detail(
         rule_score=float(rule_score_val),
         network_risk_score=float(network_risk_score),
         graph_risk_score=float(graph_risk_score),
-        decision=effective_decision,
+        decision=returned_decision,
+        shadow_decision=would_have,
+        enforcement=enforcement,
         reasons=reason_codes + control_notes,
         rule_reasons=rule_reasons,
         shap_values=shap_values,
@@ -2475,6 +2977,45 @@ async def report_unrecognised_transaction(
         db, tenant_id=bank.id, transaction_id=tx.id,
         reported_by=payload.reported_by, notes=payload.notes,
     )
+    # The account holder says they did not make this payment, so someone else can move money
+    # from their account. Lock it now; the bank releases it after verifying the customer.
+    if tx.customer_id is not None:
+        _state = await crisis_controls.current_state(db, bank.id)
+        await crisis_controls.lock_account(
+            db, tenant_id=bank.id, customer_id=tx.customer_id,
+            reason="Customer reported a transaction they did not make",
+            source="auto:customer_report", actor="auto:crisis_controls",
+            mode="observe" if _state["auto_mode"] == "observe" else "enforce",
+            evidence={"external_tx_id": payload.external_tx_id},
+        )
+        result = {**result, "account_locked": _state["auto_mode"] != "observe"}
+    await db.commit()
+    return result
+
+
+class CustomerConfirmedIn(BaseModel):
+    transaction_id: str
+    account_id: str | None = None
+    via: str = "app"
+
+
+@router.post("/outcomes/customer-confirmed")
+async def customer_confirmed_payment(
+    payload: CustomerConfirmedIn,
+    bank: TenantBank = Depends(resolve_tenant),
+    db=Depends(get_db),
+):
+    """The bank sent a held payment because its owner said it was them.
+
+    Called by the bank after the money moved, never before: this records what happened, it does
+    not authorise anything. Closes the alert with the customer's word as the label, and resolves
+    the case the hold opened so the fraud desk does not work a finished payment.
+    """
+    from app.services.fraud_hold import record_customer_confirmation
+
+    result = await record_customer_confirmation(
+        db, bank, external_tx_id=payload.transaction_id, via=payload.via
+    )
     await db.commit()
     return result
 
@@ -2488,3 +3029,116 @@ async def feedback_loop_health(
     from app.services.fraud_feedback import label_health
 
     return await label_health(db, tenant_id=bank.id)
+
+
+# ── Crisis controls: what the bank's app and gateway ask, and how the bank reports compromise ──
+
+
+class ProtectionStatusOut(BaseModel):
+    #: NORMAL | HEIGHTENED | LOCKDOWN — the level being enforced right now.
+    level: str
+    #: normal | step_up | suspended. "suspended" is the detach signal: the bank's app should show
+    #: a protective-maintenance screen and the gateway should refuse payment initiation.
+    app_access: str
+    #: Present when account_id was given.
+    account_locked: bool | None = None
+    account_in_cooldown: bool | None = None
+    message: str
+    #: Seconds the caller may cache this answer.
+    cache_seconds: int = 15
+
+
+@router.get("/protection-status", response_model=ProtectionStatusOut)
+async def protection_status(
+    account_id: str | None = Query(None, description="Optional: also report this account's lock state."),
+    bank: TenantBank = Depends(resolve_tenant),
+    db=Depends(get_db),
+):
+    """
+    Should the bank's app and gateway be open right now?
+
+    Poll this from the gateway (and on app launch / resume). When `app_access` is `suspended`
+    the platform has detected a serious attack and put the bank into protective lockdown: stop
+    payment initiation and show customers a maintenance screen until it returns `normal`.
+    `step_up` means heightened protection — keep the app open, expect more OTP challenges.
+
+    Lockdown is decided automatically by the attack detector from live scoring evidence, and
+    released automatically when the evidence clears.
+    """
+    state = await crisis_controls.current_state(db, bank.id)
+    level = state["enforced_level"]
+    access = {"NORMAL": "normal", "HEIGHTENED": "step_up", "LOCKDOWN": "suspended"}[level]
+    message = {
+        "NORMAL": "Normal operation.",
+        "HEIGHTENED": "Heightened protection: some payments need extra verification.",
+        "LOCKDOWN": "Protective lockdown: payments are paused while a security incident is handled.",
+    }[level]
+    out = ProtectionStatusOut(level=level, app_access=access, message=message)
+    if account_id:
+        cust = (await db.execute(select(Customer).where(
+            Customer.tenant_id == bank.id, Customer.external_id == account_id))).scalars().first()
+        if cust is None:
+            out.account_locked, out.account_in_cooldown = False, False
+        else:
+            out.account_locked = await crisis_controls.active_lock(db, bank.id, cust.id) is not None
+            out.account_in_cooldown = await crisis_controls.in_cooldown(db, bank.id, cust.id)
+    return out
+
+
+class AccountLockIn(BaseModel):
+    account_id: str
+    reason: str
+
+
+class AccountReleaseIn(BaseModel):
+    account_id: str
+    #: How the bank re-verified the customer, e.g. branch_id_check, video_kyc, biometric_rebind.
+    verification_method: str
+
+
+@router.post("/accounts/lock")
+async def bank_lock_account(
+    payload: AccountLockIn,
+    bank: TenantBank = Depends(resolve_tenant),
+    db=Depends(get_db),
+):
+    """The bank believes this account is compromised. Every payment from it is blocked until released."""
+    cust = await _ensure_customer(db, bank, payload.account_id)
+    row = await crisis_controls.lock_account(
+        db, tenant_id=bank.id, customer_id=cust.id, reason=payload.reason[:500],
+        source="bank_api", actor=f"bank_api:{bank.id}", mode="enforce",
+    )
+    await db.commit()
+    return {"status": "locked", "account_id": payload.account_id, "locked_at": row.locked_at.isoformat()}
+
+
+@router.post("/accounts/release")
+async def bank_release_account(
+    payload: AccountReleaseIn,
+    bank: TenantBank = Depends(resolve_tenant),
+    db=Depends(get_db),
+):
+    """
+    The bank has re-verified the customer: unlock the account.
+
+    The account then enters a cooldown (default 72h) in which payments from a new device, to a
+    new payee, from a new location or above the cap still need step-up, because a thief who
+    phished the customer once may still hold their details.
+    """
+    method = (payload.verification_method or "").strip()
+    if len(method) < 3:
+        raise HTTPException(status_code=422, detail="verification_method is required (how the customer was re-verified).")
+    cust = (await db.execute(select(Customer).where(
+        Customer.tenant_id == bank.id, Customer.external_id == payload.account_id))).scalars().first()
+    if cust is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    cfg = crisis_controls.policy(bank)
+    row = await crisis_controls.release_account(
+        db, tenant_id=bank.id, customer_id=cust.id, actor=f"bank_api:{bank.id}",
+        method=method[:100], cooldown_hours=int(cfg["cooldown_hours"]),
+    )
+    await db.commit()
+    if row is None:
+        return {"status": "not_locked", "account_id": payload.account_id}
+    return {"status": "released", "account_id": payload.account_id,
+            "cooldown_until": row.cooldown_until.isoformat() if row.cooldown_until else None}

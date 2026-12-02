@@ -33,3 +33,6 @@ models/*.gguf
 **/*.safetensors
 **/*.bin
 models/*.lgb
+
+# local process ids written by start.sh
+.run/

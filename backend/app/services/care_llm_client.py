@@ -98,7 +98,16 @@ class LocalLlamaClient(CareLLMClient):
             if self._llm is not None or self._load_error is not None:
                 return self._llm
             try:
-                from llama_cpp import Llama
+                try:
+                    from llama_cpp import Llama
+                except ImportError as exc:
+                    self._load_error = (
+                        "CARE_LLM_PROVIDER=local needs llama-cpp-python: install "
+                        "requirements-local-llm.txt, or point CARE_LLM_PROVIDER at a hosted "
+                        "endpoint."
+                    )
+                    _logger.error("care_llm_local_dependency_missing", detail=str(exc)[:120])
+                    return None
 
                 path = self._resolve_model_path()
                 if not path:

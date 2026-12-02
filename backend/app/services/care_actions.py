@@ -194,6 +194,27 @@ _UNBLOCK_VERB_RE = re.compile(
     + _CARD_QUALIFIER
     + r"card\b"
 )
+# "unblock it" — the object as a pronoun, which is how anyone refers to a card they and the
+# assistant were just discussing. Every pattern above demands the literal word "card", so the
+# commonest follow-up in the whole flow matched nothing and fell through to a handler that saw
+# "block" inside "unblock" and answered with a transaction histogram.
+#
+# Only the verbs with one meaning in a banking chat. "stop it", "cancel it" and "lock it" are
+# deliberately excluded: those are things people say about a conversation, a payment or a phone,
+# and reading them as a card instruction is the kind of guess a consent gate exists to avoid.
+_PRONOUN_OBJ = r"(?:it|this|that|them|the card|my card|the cards|my cards)"
+_UNBLOCK_PRONOUN_RE = re.compile(
+    r"\b(?:unblock|unfreeze|reactivate|re activate|reenable|re enable)\s+" + _PRONOUN_OBJ + r"\b"
+)
+_BLOCK_PRONOUN_RE = re.compile(r"\b(?:block|freeze)\s+" + _PRONOUN_OBJ + r"\b")
+#: The whole message is the verb. Unambiguous, and common as a reply to "shall I unblock it?".
+_BARE_UNBLOCK = {"unblock", "unfreeze", "reactivate", "unblock please", "unfreeze please"}
+#: Chip labels offered by the card-status answer. They are the customer's own words coming
+#: back, so they have to resolve to the same intent the chip promised.
+_LEAVE_ALONE = {"leave it blocked", "leave it", "no leave it blocked", "leave my card blocked",
+                "no, leave it blocked", "keep it blocked"}
+_BARE_BLOCK = {"block it", "block", "freeze", "freeze it"}
+
 # Loss and theft, in any order: "lost my ATM card", "my card was stolen", "card is missing".
 _LOST_CARD_RE = re.compile(
     r"\b(?:lost|stolen|misplaced|missing|took|taken|snatched)\b[^.]{0,30}?\bcard\b"
@@ -211,9 +232,20 @@ def detect_card_action(message: str) -> ActionKind | None:
     t = _norm(message)
     if not t:
         return None
-    if any(p in t for p in _UNBLOCK_PHRASES) or _UNBLOCK_VERB_RE.search(t):
+    if (
+        any(p in t for p in _UNBLOCK_PHRASES)
+        or _UNBLOCK_VERB_RE.search(t)
+        or _UNBLOCK_PRONOUN_RE.search(t)
+        or t in _BARE_UNBLOCK
+    ):
         return "CARD_UNBLOCK"
-    if any(p in t for p in _BLOCK_PHRASES) or _BLOCK_VERB_RE.search(t) or _LOST_CARD_RE.search(t):
+    if (
+        any(p in t for p in _BLOCK_PHRASES)
+        or _BLOCK_VERB_RE.search(t)
+        or _BLOCK_PRONOUN_RE.search(t)
+        or t in _BARE_BLOCK
+        or _LOST_CARD_RE.search(t)
+    ):
         return "CARD_BLOCK"
     return None
 
@@ -230,6 +262,8 @@ def _is_affirmative(message: str) -> bool:
 
 def _is_negative(message: str) -> bool:
     t = _norm(message)
+    if t in _LEAVE_ALONE:
+        return True
     return bool(t) and (t in _NEGATIVE or t.startswith("no ") or t.startswith("dont ") or t.startswith("do not "))
 
 

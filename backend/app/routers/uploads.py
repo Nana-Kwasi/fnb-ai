@@ -7,7 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.platform_deps import AdminContext, ensure_tenant_access, require_platform_roles
+from app.auth.permissions import REPORTS_MANAGE
+from app.auth.platform_deps import AdminContext, ensure_tenant_access, require_capability
 from app.config import settings
 from app.database import get_db
 from app.services.cloudinary_store import upload_bytes, signed_download_url
@@ -30,7 +31,7 @@ async def upload_to_cloudinary(
     tenant_id: uuid.UUID = Query(..., description="Tenant to associate this upload with"),
     kind: str = Query("user_upload", description="Folder kind: user_upload|report_attachment|other"),
     file: UploadFile = File(...),
-    admin: AdminContext = Depends(require_platform_roles({"editor", "owner"})),
+    admin: AdminContext = Depends(require_capability(REPORTS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ):
     await ensure_tenant_access(db, admin, tenant_id)
