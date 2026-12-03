@@ -23,10 +23,10 @@
  */
 
 // ── First National Bank brand ────────────────────────────────────────────────────────
-const FNB_TEAL = "#00A9A0";        // primary
+const FNB_TEAL = "#00A9AC";        // primary
 const FNB_TEAL_DEEP = "#007D77";   // pressed states, text on light teal
-const FNB_ORANGE = "#F58220";      // secondary / calls to action
-const FNB_ORANGE_DEEP = "#D96A0B";
+const FNB_ORANGE = "#FA9D1E";      // secondary / calls to action
+const FNB_ORANGE_DEEP = "#E2860A";
 
 export const brand = { teal: FNB_TEAL, tealDeep: FNB_TEAL_DEEP, orange: FNB_ORANGE, orangeDeep: FNB_ORANGE_DEEP };
 

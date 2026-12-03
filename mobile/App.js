@@ -16,7 +16,7 @@ import { AuthProvider, useAuth } from "./src/context/AuthContext";
 import SettingsScreen from "./src/screens/SettingsScreen";
 import AccountsScreen from "./src/screens/AccountsScreen";
 import CardsScreen from "./src/screens/CardsScreen";
-import MoveMoneyScreen from "./src/screens/MoveMoneyScreen";
+import PayReceiveScreen from "./src/screens/PayReceiveScreen";
 import ProfileScreen from "./src/screens/ProfileScreen";
 import LoginScreen from "./src/screens/LoginScreen";
 import { EnrolScreen, OpenAccountScreen } from "./src/screens/Onboarding";
@@ -120,10 +120,10 @@ function MainTabs({ onRouteChange }) {
       }}
     >
       <Tab.Screen name="Home" component={AccountsScreen} options={{ title: "Home", headerShown: false }} />
-      <Tab.Screen name="Cards" component={CardsScreen} options={{ title: "Cards" }} />
-      <Tab.Screen name="Pay" component={MoveMoneyScreen} options={{ title: "Pay/Transfer", headerShown: false }} />
-      <Tab.Screen name="Settings" component={SettingsScreen} options={{ title: "Settings" }} />
-      <Tab.Screen name="Me" component={ProfileScreen} options={{ title: "Me" }} />
+      <Tab.Screen name="Cards" component={CardsScreen} options={{ title: "Cards", headerShown: false }} />
+      <Tab.Screen name="Pay" component={PayReceiveScreen} options={{ title: "Pay/Receive", headerShown: false }} />
+      <Tab.Screen name="Settings" component={SettingsScreen} options={{ title: "Settings", headerShown: false }} />
+      <Tab.Screen name="Me" component={ProfileScreen} options={{ title: "Me", headerShown: false }} />
     </Tab.Navigator>
   );
 }
@@ -153,7 +153,7 @@ function SignedInApp() {
       <MainTabs onRouteChange={setRoute} />
       {/* Hidden only while the sheet is open: a button that opens what you are already
           looking at is clutter. */}
-      <CareFab hidden={careOpen} onPress={() => setCareOpen(true)} />
+      <CareFab hidden={careOpen || route === "Pay"} onPress={() => setCareOpen(true)} />
       <CareSheet visible={careOpen} onClose={() => setCareOpen(false)} />
     </View>
   );

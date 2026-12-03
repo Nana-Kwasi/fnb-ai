@@ -1,3 +1,4 @@
+import { Ionicons } from "@expo/vector-icons";
 import React, { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { useAuth } from "../context/AuthContext";
@@ -77,7 +78,10 @@ export default function SecuritySettings() {
   return (
     <>
     <View style={s.card}>
-      <Text style={s.title}>Security & alerts</Text>
+<View style={s.headRow}>
+        <View style={s.headIcon}><Ionicons name="shield-checkmark-outline" size={18} color={brand.tealDeep} /></View>
+        <Text style={s.title}>Security & alerts</Text>
+      </View>
       <View style={s.row}>
         <View style={{ flex: 1 }}>
           <Text style={s.name}>Face ID / fingerprint unlock</Text>
@@ -106,17 +110,20 @@ export default function SecuritySettings() {
       {msg ? <Text style={s.msg}>{msg}</Text> : null}
     </View>
     <View style={s.card}>
-      <Text style={s.title}>Devices</Text>
+<View style={s.headRow}>
+        <View style={s.headIcon}><Ionicons name="phone-portrait-outline" size={18} color={brand.tealDeep} /></View>
+        <Text style={s.title}>Devices</Text>
+      </View>
       <Text style={s.sub}>Phones signed in to your account. Remove any you don't recognise — then change your password.</Text>
       {devices.map((d) => (
         <View key={d.id} style={s.row}>
           <View style={{ flex: 1 }}>
-            <Text style={s.name}>{d.name}{d.this_device ? " (this phone)" : ""}</Text>
+            <Text style={s.name}>{d.name}{d.this_device ? "  ·  this phone" : ""}</Text>
             <Text style={s.sub}>Last used {new Date(d.last_seen).toLocaleString()}</Text>
           </View>
           {d.this_device ? null : (
-            <Pressable onPress={() => removeDevice(authHeader, d.id).then(loadDevices)} hitSlop={8}>
-              <Text style={{ color: "#B3392E", fontWeight: "700" }}>Remove</Text>
+            <Pressable onPress={() => removeDevice(authHeader, d.id).then(loadDevices)} hitSlop={8} style={s.removeBtn}>
+              <Text style={s.removeText}>Remove</Text>
             </Pressable>
           )}
         </View>
@@ -124,7 +131,10 @@ export default function SecuritySettings() {
     </View>
     {prefs ? (
       <View style={s.card}>
+<View style={s.headRow}>
+        <View style={s.headIcon}><Ionicons name="notifications-outline" size={18} color={brand.tealDeep} /></View>
         <Text style={s.title}>Notifications</Text>
+      </View>
         <Text style={s.sub}>What we tell you about</Text>
         {Object.keys(prefs.categories).map((k) => (
           <View key={k} style={s.row}>
@@ -150,21 +160,27 @@ export default function SecuritySettings() {
 
 const s = StyleSheet.create({
   card: {
-    backgroundColor: "rgba(255,255,255,0.9)", borderRadius: 24, padding: 16, marginBottom: 18,
-    borderWidth: 1, borderColor: "#FFFFFF",
+    backgroundColor: "rgba(255,255,255,0.62)", borderRadius: 24, padding: 18, marginBottom: 14,
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
+    shadowColor: "#00585A", shadowOpacity: 0.07, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 2,
   },
-  title: { fontSize: 17, fontWeight: "800", color: fx.ink, marginBottom: 4 },
-  row: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 12 },
+  headRow: { flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 6 },
+  headIcon: { width: 34, height: 34, borderRadius: 12, backgroundColor: "rgba(0,169,172,0.12)", alignItems: "center", justifyContent: "center" },
+  title: { fontSize: 16, fontWeight: "800", color: fx.ink, letterSpacing: -0.2 },
+  row: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 12, borderTopWidth: 1, borderTopColor: "rgba(0,125,119,0.07)" },
   name: { fontSize: 15, fontWeight: "600", color: fx.ink },
   sub: { fontSize: 12.5, color: fx.inkSoft, marginTop: 2, lineHeight: 17 },
   input: {
     width: 96, textAlign: "right", fontSize: 15, fontWeight: "700", color: fx.ink,
-    paddingVertical: 8, paddingHorizontal: 10, borderRadius: 10, backgroundColor: "#F4FAF9",
+    paddingVertical: 9, paddingHorizontal: 10, borderRadius: 12, backgroundColor: "rgba(255,255,255,0.85)",
+    borderWidth: 1, borderColor: "rgba(0,125,119,0.12)",
   },
   save: {
-    marginTop: 4, height: 44, borderRadius: 14, alignItems: "center", justifyContent: "center",
-    borderWidth: 1, borderColor: "rgba(0,125,119,0.3)",
+    marginTop: 6, height: 48, borderRadius: 16, alignItems: "center", justifyContent: "center",
+    backgroundColor: brand.tealDeep,
   },
-  saveText: { fontSize: 15, fontWeight: "700", color: brand.tealDeep },
+  saveText: { fontSize: 15, fontWeight: "700", color: "#FFFFFF" },
+  removeBtn: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 12, backgroundColor: "rgba(179,57,46,0.08)" },
+  removeText: { color: "#B3392E", fontWeight: "700", fontSize: 13 },
   msg: { marginTop: 10, fontSize: 13, color: brand.tealDeep },
 });

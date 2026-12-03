@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getReceipt, searchTransactions } from "../api";
 import { brand } from "../theme";
 import { IconTile, fx } from "./Fintech";
+import { GlassSheetBg } from "./Glass";
 import { money } from "./Pickers";
 
 function iconFor(t) {
@@ -95,6 +96,7 @@ export function ReceiptSheet({ visible, authHeader, transactionId, onClose }) {
       <View style={s.sheetRoot}>
         <Pressable style={s.backdrop} onPress={onClose} />
         <View style={[s.sheet, { paddingBottom: insets.bottom + 18 }]}>
+          <GlassSheetBg />
           <View style={s.handle} />
           {!r && !err ? <ActivityIndicator color={brand.tealDeep} style={{ marginVertical: 40 }} /> : null}
           {err ? <Text style={s.err}>{err}</Text> : null}
@@ -139,7 +141,7 @@ export function ReceiptSheet({ visible, authHeader, transactionId, onClose }) {
 }
 
 /** Full-screen search across every account. */
-export function TransactionSearchSheet({ visible, authHeader, onClose, onOpenReceipt }) {
+export function TransactionSearchSheet({ visible, authHeader, onClose, onOpenReceipt, initialQuery = "" }) {
   const insets = useSafeAreaInsets();
   const [q, setQ] = useState("");
   const [rows, setRows] = useState([]);
@@ -155,8 +157,10 @@ export function TransactionSearchSheet({ visible, authHeader, onClose, onOpenRec
   };
 
   useEffect(() => {
-    if (visible) run("");
-    else setQ("");
+    if (visible) {
+      setQ(initialQuery);
+      run(initialQuery);
+    } else setQ("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
 
@@ -208,7 +212,7 @@ const s = StyleSheet.create({
   sheetRoot: { flex: 1, justifyContent: "flex-end" },
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(6,38,37,0.34)" },
   sheet: {
-    backgroundColor: "#F7FBFB", borderTopLeftRadius: 28, borderTopRightRadius: 28,
+    backgroundColor: "transparent", borderTopLeftRadius: 28, borderTopRightRadius: 28,
     paddingHorizontal: 20, paddingTop: 10, alignItems: "stretch",
   },
   handle: {
@@ -222,15 +226,15 @@ const s = StyleSheet.create({
   amount: { textAlign: "center", fontSize: 32, fontWeight: "800", color: fx.ink, marginTop: 12, letterSpacing: -0.8 },
   to: { textAlign: "center", fontSize: 15, color: fx.inkSoft, marginTop: 4 },
   card: {
-    marginTop: 18, backgroundColor: "#FFFFFF", borderRadius: 20, paddingHorizontal: 16,
-    borderWidth: 1, borderColor: "rgba(11,31,30,0.06)",
+    marginTop: 18, backgroundColor: "rgba(255,255,255,0.8)", borderRadius: 20, paddingHorizontal: 16,
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
   },
   kv: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 13 },
   kvLine: { borderTopWidth: 1, borderTopColor: "#EEF4F3" },
   k: { fontSize: 14, color: fx.inkSoft },
   v: { fontSize: 14, fontWeight: "700", color: fx.ink, maxWidth: "62%" },
   share: {
-    marginTop: 18, height: 52, borderRadius: 16, backgroundColor: brand.tealDeep,
+    marginTop: 18, height: 54, borderRadius: 18, backgroundColor: brand.tealDeep,
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
   },
   shareText: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },

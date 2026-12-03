@@ -84,6 +84,48 @@ export function GlassCard({ children, style, intensity = 30, strong = false, pad
   );
 }
 
+/**
+ * The standard frosted pane: real blur, a translucent white body, a bright edge and a soft
+ * teal shadow. Every card in the app is one of these.
+ */
+export function GlassPane({ children, style, intensity = 40, tint = "rgba(255,255,255,0.58)", padded = true }) {
+  const flat = StyleSheet.flatten(style) || {};
+  const r = flat.borderRadius ?? 24;
+  return (
+    <View style={[styles.paneShadow, { borderRadius: r }, style]}>
+      <View style={[StyleSheet.absoluteFill, { borderRadius: r, overflow: "hidden" }]}>
+        <BlurView intensity={Platform.OS === "android" ? 18 : intensity} tint="light" style={StyleSheet.absoluteFill} />
+        <View style={[StyleSheet.absoluteFill, { backgroundColor: tint }]} />
+      </View>
+      <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.paneEdge, { borderRadius: r }]} />
+      <View style={padded ? styles.paneInner : null}>{children}</View>
+    </View>
+  );
+}
+
+/** Frosted background for bottom sheets and pop-ups. Put it first inside the sheet. */
+export function GlassSheetBg({ radius: r = 28 }) {
+  return (
+    <View pointerEvents="none" style={[StyleSheet.absoluteFill, { borderTopLeftRadius: r, borderTopRightRadius: r, overflow: "hidden" }]}>
+      <BlurView intensity={Platform.OS === "android" ? 25 : 60} tint="light" style={StyleSheet.absoluteFill} />
+      <View style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(247,252,252,0.82)" }]} />
+      <View style={[StyleSheet.absoluteFill, { borderTopLeftRadius: r, borderTopRightRadius: r, borderWidth: 1, borderColor: "rgba(255,255,255,0.95)" }]} />
+    </View>
+  );
+}
+
+/** Round frosted icon button (back, close, bell). */
+export function GlassIconButton({ icon, onPress, size = 42, color = "#0B1F1E", label, children }) {
+  const { Ionicons } = require("@expo/vector-icons");
+  return (
+    <Pressable onPress={onPress} hitSlop={8} accessibilityLabel={label}
+      style={({ pressed }) => [styles.iconBtn, { width: size, height: size, borderRadius: size / 2 }, pressed && { opacity: 0.8 }]}>
+      <Ionicons name={icon} size={Math.round(size * 0.48)} color={color} />
+      {children}
+    </Pressable>
+  );
+}
+
 /** Section heading above a group of cards. */
 export function SectionLabel({ children, style }) {
   return <Text style={[styles.sectionLabel, style]}>{String(children).toUpperCase()}</Text>;
@@ -159,6 +201,17 @@ export function GlassField({ style, ...props }) {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: palette.bg0 },
+  paneShadow: {
+    marginBottom: 14,
+    shadowColor: "#00585A", shadowOpacity: 0.09, shadowRadius: 20, shadowOffset: { width: 0, height: 10 }, elevation: 3,
+  },
+  paneEdge: { borderWidth: 1, borderColor: "rgba(255,255,255,0.92)" },
+  paneInner: { padding: 18 },
+  iconBtn: {
+    alignItems: "center", justifyContent: "center", backgroundColor: "rgba(255,255,255,0.72)",
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
+    shadowColor: "#00585A", shadowOpacity: 0.08, shadowRadius: 10, shadowOffset: { width: 0, height: 4 },
+  },
   cardWrap: {
     borderRadius: radius.lg,
     overflow: "hidden",
@@ -207,4 +260,4 @@ const styles = StyleSheet.create({
   field: { ...type.body, color: palette.text, paddingVertical: 14 },
 });
 
-export default { Screen, GlassCard, GlassButton, GlassField, Pill, SectionLabel };
+export default { Screen, GlassCard, GlassPane, GlassSheetBg, GlassIconButton, GlassButton, GlassField, Pill, SectionLabel };

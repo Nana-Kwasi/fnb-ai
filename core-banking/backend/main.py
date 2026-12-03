@@ -347,6 +347,9 @@ async def on_startup() -> None:
         await conn.execute(text("ALTER TABLE cb_transactions ADD COLUMN IF NOT EXISTS counterparty_account_id VARCHAR(255) NULL"))
         for _stmt in _HELD_BACKFILL:
             await conn.execute(sa_text(_stmt))
+        import features4 as _f4qr
+        for _stmt in _f4qr.QR_BACKFILL:
+            await conn.execute(sa_text(_stmt))
     # Releases approved payments once their scam cooling-off has run out.
     asyncio.get_running_loop().create_task(_cooling_release_loop())
     # Runs due scheduled payments / standing orders and expires cash vouchers, every minute.

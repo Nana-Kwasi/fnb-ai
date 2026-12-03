@@ -39,7 +39,7 @@ import NotificationsSheet from "../components/NotificationsSheet";
 import { AmountField, ListPickerSheet, SelectRow, WhenField, money } from "../components/Pickers";
 import FraudDecisionModal from "../components/FraudDecisionModal";
 import { Ionicons } from "@expo/vector-icons";
-import { Screen } from "../components/Glass";
+import { GlassIconButton, Screen } from "../components/Glass";
 import { ChipTabs, GlowButton, IconTile, StepProgress, TopBar, fx } from "../components/Fintech";
 import { ReceiptSheet, TxRow } from "../components/Banking";
 import { openCare } from "../careOpener";
@@ -88,7 +88,7 @@ const TABS = [
   { key: "recipients", label: "Recipients" },
 ];
 
-export default function MoveMoneyScreen({ navigation }) {
+export default function MoveMoneyScreen({ navigation, onBack }) {
   const insets = useSafeAreaInsets();
   const { user, authHeader } = useAuth();
   // A payment the fraud model stopped, shown over the screen once its sheet has closed.
@@ -143,13 +143,16 @@ export default function MoveMoneyScreen({ navigation }) {
 
   return (
     <Screen>
-      <TopBar
-        topInset={insets.top}
-        name={String(user?.username || "").toUpperCase()}
-        subtitle="Pay & transfer"
-        unread={unread}
-        onBell={() => setNotesOpen(true)}
-      />
+      <View style={[st.topHead, { paddingTop: insets.top + 8 }]}>
+        {onBack ? <GlassIconButton icon="arrow-back" onPress={onBack} label="Back" /> : <View style={{ width: 42 }} />}
+        <View style={{ flex: 1, alignItems: "center" }}>
+          <Text style={st.topTitle}>Transfer</Text>
+          <Text style={st.topSub}>Own accounts, other banks and abroad</Text>
+        </View>
+        <GlassIconButton icon="notifications-outline" onPress={() => setNotesOpen(true)} label="Notifications">
+          {unread > 0 ? <View style={st.bellDot} /> : null}
+        </GlassIconButton>
+      </View>
       <ChipTabs items={TABS} value={tab} onChange={setTab} />
 
       {loading ? (
@@ -398,11 +401,9 @@ function SheetShell({ visible, title, onClose, children, footer, step }) {
           behavior={Platform.OS === "ios" ? "padding" : "height"}
         >
           <View style={[st.sheetHeader, { paddingTop: insets.top + 6 }]}>
-            <Pressable onPress={() => onClose(false)} hitSlop={12} accessibilityLabel="Back">
-              <Ionicons name="arrow-back" size={24} color={fx.ink} />
-            </Pressable>
+            <GlassIconButton icon="arrow-back" onPress={() => onClose(false)} label="Back" />
             <Text style={st.sheetTitle}>{title}</Text>
-            <View style={{ width: 24 }} />
+            <View style={{ width: 42 }} />
           </View>
           <ScrollView
             contentContainerStyle={[st.sheetBody, { paddingBottom: 30 }]}
@@ -1237,6 +1238,13 @@ function HistoryTab({ accounts, insets, authHeader, onOpenReceipt }) {
 }
 
 const st = StyleSheet.create({
+  topHead: { flexDirection: "row", alignItems: "center", paddingHorizontal: 16, paddingBottom: 12 },
+  topTitle: { fontSize: 20, fontWeight: "800", color: fx.ink, letterSpacing: -0.4 },
+  topSub: { fontSize: 12.5, color: fx.inkSoft, marginTop: 2 },
+  bellDot: {
+    position: "absolute", top: 9, right: 10, width: 9, height: 9, borderRadius: 5,
+    backgroundColor: brand.orange, borderWidth: 1.5, borderColor: "#FFFFFF",
+  },
   body: { padding: 16 },
   searchBox: {
     flexDirection: "row", alignItems: "center", gap: 8, marginTop: 12, paddingHorizontal: 12,
@@ -1249,17 +1257,17 @@ const st = StyleSheet.create({
   errorText: { color: "#A8521A" },
   retry: { color: brand.tealDeep, fontWeight: "700", marginTop: 8 },
 
-  groupLabel: { fontSize: 14, fontWeight: "700", color: fx.inkSoft, marginBottom: 10, marginTop: 4 },
+  groupLabel: { fontSize: 12, fontWeight: "800", color: fx.inkSoft, marginBottom: 10, marginTop: 6, letterSpacing: 0.8, textTransform: "uppercase", marginLeft: 4 },
   card: {
-    backgroundColor: "rgba(255,255,255,0.88)", borderRadius: 24, padding: 16, marginBottom: 18,
-    borderWidth: 1, borderColor: "rgba(255,255,255,1)",
+    backgroundColor: "rgba(255,255,255,0.62)", borderRadius: 24, padding: 16, marginBottom: 18,
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
     shadowColor: brand.tealDeep, shadowOpacity: 0.08, shadowRadius: 18,
     shadowOffset: { width: 0, height: 8 }, elevation: 3,
   },
-  divider: { height: 1, backgroundColor: "#EFF5F4", marginVertical: 4 },
+  divider: { height: 1, backgroundColor: "rgba(0,125,119,0.08)", marginVertical: 2, marginLeft: 62 },
 
   action: { flexDirection: "row", alignItems: "center", paddingVertical: 12 },
-  actionTitle: { fontSize: 17, fontWeight: "700", color: fx.ink },
+  actionTitle: { fontSize: 16, fontWeight: "700", color: fx.ink, letterSpacing: -0.2 },
   actionSub: { fontSize: 14, color: "#5C7A78", marginTop: 2 },
 
   arrowRow: { flexDirection: "row", alignItems: "center", marginVertical: 8 },
@@ -1270,10 +1278,10 @@ const st = StyleSheet.create({
   },
   arrowGlyph: { fontSize: 17, color: "#5C7A78" },
 
-  fieldLabel: { fontSize: 17, fontWeight: "700", color: "#0F2B2A", marginTop: 18, marginBottom: 8 },
+  fieldLabel: { fontSize: 14, fontWeight: "700", color: fx.inkSoft, marginTop: 18, marginBottom: 8, marginLeft: 2 },
   input: {
-    borderWidth: 1, borderColor: "rgba(11,31,30,0.08)", borderRadius: 18, paddingHorizontal: 16,
-    paddingVertical: 18, fontSize: 16, color: fx.ink, backgroundColor: "rgba(255,255,255,0.92)",
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.95)", borderRadius: 18, paddingHorizontal: 16,
+    paddingVertical: 17, fontSize: 16, color: fx.ink, backgroundColor: "rgba(255,255,255,0.7)",
     justifyContent: "center",
   },
   inputText: { fontSize: 16, color: "#0F2B2A" },
@@ -1286,17 +1294,20 @@ const st = StyleSheet.create({
     flexDirection: "row", alignItems: "center", paddingHorizontal: 18, paddingBottom: 14,
   },
   sheetClose: { fontSize: 20, color: "#0F2B2A", width: 22 },
-  sheetTitle: { flex: 1, textAlign: "center", fontSize: 20, fontWeight: "700", color: fx.ink },
+  sheetTitle: { flex: 1, textAlign: "center", fontSize: 19, fontWeight: "800", color: fx.ink, letterSpacing: -0.3 },
   sheetBody: { paddingHorizontal: 16, paddingTop: 4 },
-  sheetFooter: { paddingHorizontal: 16, paddingTop: 10 },
+  sheetFooter: {
+    paddingHorizontal: 16, paddingTop: 12, backgroundColor: "rgba(255,255,255,0.7)",
+    borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.95)",
+  },
 
   primary: {
-    backgroundColor: "#111111", borderRadius: 30, paddingVertical: 17, alignItems: "center",
+    backgroundColor: brand.tealDeep, borderRadius: 18, paddingVertical: 17, alignItems: "center",
   },
   primaryOff: { opacity: 0.4 },
   primaryText: { color: "#FFFFFF", fontSize: 17, fontWeight: "700" },
 
-  reviewTitle: { fontSize: 20, fontWeight: "800", color: "#0F2B2A", marginTop: 14, marginBottom: 12 },
+  reviewTitle: { fontSize: 18, fontWeight: "800", color: "#0F2B2A", marginTop: 14, marginBottom: 12, letterSpacing: -0.3 },
   reviewRow: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 12 },
   reviewRowDivided: { borderTopWidth: 1, borderTopColor: "#EFF5F4" },
   reviewKey: { fontSize: 15, color: "#5C7A78", flex: 1 },

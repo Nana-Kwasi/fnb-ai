@@ -1059,32 +1059,77 @@ async def enrol_complete(application_id: str, payload: EnrolCompleteIn, session=
 
 # ── QR payments ─────────────────────────────────────────────────────────────────────────────
 #
-# Security design (after November 2026's phishing and supplier-compromise attacks):
-#   1. Bank-signed codes only. A QR carries "FNBQR1.<code id>.<signature>": nothing a fraudster
-#      can edit. Amount, payee and expiry live in the bank's database, not in the picture.
-#   2. Links are never opened. Anything that isn't a valid signed code — a URL above all — is
-#      reported as unverified, so a fake "log in to verify" QR leads nowhere.
-#   3. The payee shown is the bank's own record of the account, masked, not text from the code.
-#   4. Request codes expire (15 minutes) and pay once; a screenshot cannot be replayed.
-#   5. Every QR payment is fraud-scored with the payee as counterparty, like any transfer.
-#   6. Merchant codes can be reported; three reports suspend the code for review.
+# Security design, against the known QR attacks (quishing, sticker-over-code swaps, replayed
+# screenshots, tampered payloads, double-spend races, account-takeover cash-out):
+#
+#   1. Bank-signed codes only. A QR carries "FNBQR1.<random id>.<HMAC>" and nothing else — no
+#      name, no account number, no amount. Payee, amount and expiry live in the bank's database,
+#      so there is nothing in the picture a fraudster can edit, and nothing private to read.
+#      Strict format: anything that is not exactly that shape is rejected before any lookup.
+#   2. Links are never opened. A QR holding a web address is reported as a phishing warning —
+#      the defence against "scan to verify your account" quishing.
+#   3. The payee name the payer sees is the bank's own record of the account (masked), never
+#      text from the code. A sticker placed over a genuine code shows the fraudster's name.
+#   4. One code, one payment. Every receive code pays once and expires after 15 minutes;
+#      making a new code voids the customer's older unused ones. A screenshot can't be replayed.
+#   5. No double spend: the code and both accounts are row-locked while a payment runs, so two
+#      payers racing the same code can't both succeed.
+#   6. Limits: GHS 5,000 per QR payment and GHS 10,000 a day; GHS 1,000 a day from a phone
+#      added in the last 24 hours (the usual shape of an account-takeover cash-out).
+#   7. Rate limits on scanning and paying, so codes can't be enumerated or hammered.
+#   8. Every QR payment is fraud-scored with the payee as counterparty, like any transfer.
+#   9. Codes can be reported; three reports suspend one.
+#  10. The signing key is separate from every other secret and can be rotated: the previous key
+#      keeps verifying until its codes have expired (15 minutes).
+
+QR_TTL_MINUTES = 15
+QR_MAX_PAYMENT = 5000.0
+QR_DAILY_LIMIT = 10000.0
+QR_NEW_DEVICE_DAILY = 1000.0
+_QR_RE = re.compile(r"^FNBQR1\.[0-9a-f]{24}\.[A-Za-z0-9_-]{24}$")
 
 
-def _qr_key() -> bytes:
-    secret = os.getenv("QR_SIGNING_KEY") or os.getenv("CORE_BANKING_SERVICE_KEY") or "dev-qr"
-    return hashlib.sha256(("qr:" + secret).encode()).digest()
+def _qr_keys() -> list[bytes]:
+    keys = []
+    for name in ("QR_SIGNING_KEY", "QR_SIGNING_KEY_PREVIOUS"):
+        v = os.getenv(name)
+        if v:
+            keys.append(hashlib.sha256(("qr:" + v).encode()).digest())
+    if not keys:  # local development only; production sets QR_SIGNING_KEY
+        keys.append(hashlib.sha256(("qr:" + (os.getenv("CORE_BANKING_SERVICE_KEY") or "dev-qr")).encode()).digest())
+    return keys
+
+
+def _qr_sig(key: bytes, code_id: str) -> str:
+    return base64.urlsafe_b64encode(hmac.new(key, ("FNBQR1." + code_id).encode(), hashlib.sha256).digest()[:18]).decode()
 
 
 def sign_qr(code_id: str) -> str:
-    sig = base64.urlsafe_b64encode(hmac.new(_qr_key(), code_id.encode(), hashlib.sha256).digest()[:18]).decode().rstrip("=")
-    return f"FNBQR1.{code_id}.{sig}"
+    return f"FNBQR1.{code_id}.{_qr_sig(_qr_keys()[0], code_id)}"
 
 
 def verify_qr(payload: str) -> str | None:
-    parts = (payload or "").strip().split(".")
-    if len(parts) != 3 or parts[0] != "FNBQR1":
+    text = (payload or "").strip()
+    if len(text) > 64 or not _QR_RE.match(text):
         return None
-    return parts[1] if hmac.compare_digest(sign_qr(parts[1]), payload.strip()) else None
+    _, code_id, sig = text.split(".")
+    ok = False
+    for key in _qr_keys():  # every key is checked, so timing doesn't reveal which one matched
+        ok = hmac.compare_digest(_qr_sig(key, code_id), sig) or ok
+    return code_id if ok else None
+
+
+# Sliding-window limits per customer, in memory (one ledger process; Redis when there are more).
+_qr_hits: dict[tuple[str, str], list[float]] = {}
+
+
+def _qr_limit(username: str, kind: str, limit: int, window: int = 600) -> None:
+    now = time.time()
+    hits = [t for t in _qr_hits.get((username, kind), []) if now - t < window]
+    if len(hits) >= limit:
+        raise HTTPException(status_code=429, detail="Too many attempts. Wait a few minutes and try again.")
+    hits.append(now)
+    _qr_hits[(username, kind)] = hits
 
 
 class QrCode(m.Base):
@@ -1098,31 +1143,28 @@ class QrCode(m.Base):
     note: Mapped[str | None] = mapped_column(String, nullable=True)
     single_use: Mapped[bool] = mapped_column(Boolean, default=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # ACTIVE | USED | SUSPENDED | EXPIRED
+    # ACTIVE | USED | SUSPENDED | EXPIRED | REPLACED
     status: Mapped[str] = mapped_column(String, default="ACTIVE")
     reports: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    paid_tx: Mapped[str | None] = mapped_column(String, nullable=True)
+    paid_amount: Mapped[float | None] = mapped_column(Numeric(18, 2), nullable=True)
+    paid_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+QR_BACKFILL = (
+    "ALTER TABLE cb_qr_codes ADD COLUMN IF NOT EXISTS paid_tx VARCHAR",
+    "ALTER TABLE cb_qr_codes ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(18,2)",
+    "ALTER TABLE cb_qr_codes ADD COLUMN IF NOT EXISTS paid_by VARCHAR",
+    "ALTER TABLE cb_qr_codes ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ",
+)
 
 
 class QrRequestIn(BaseModel):
-    account_id: str
-    amount: float | None = Field(None, gt=0)
-    note: str | None = None
-
-
-@router.post("/api/qr/request")
-async def qr_request(payload: QrRequestIn, username: str = Depends(m._get_current_username), session=Depends(m.get_session)):
-    """A code someone else scans to pay you. With an amount it expires in 15 minutes and pays once."""
-    acc = await m._owned_account(session, username, payload.account_id)
-    if acc.currency != "GHS":
-        raise HTTPException(status_code=422, detail="QR payments are in cedis")
-    q = QrCode(code_id=uuid.uuid4().hex[:16], kind="REQUEST", username=username, account_id=acc.account_id,
-               amount=payload.amount, note=(payload.note or "")[:60] or None, single_use=payload.amount is not None,
-               expires_at=_now() + timedelta(minutes=15) if payload.amount else _now() + timedelta(days=30),
-               status="ACTIVE", reports=0, created_at=_now())
-    session.add(q)
-    await session.commit()
-    return {"payload": sign_qr(q.code_id), "expires_at": q.expires_at.isoformat(), "amount": payload.amount}
+    account_id: str = Field(..., max_length=64)
+    amount: float | None = Field(None, gt=0, le=QR_MAX_PAYMENT)
+    note: str | None = Field(None, max_length=60)
 
 
 def _mask_name(name: str) -> str:
@@ -1132,7 +1174,30 @@ def _mask_name(name: str) -> str:
     return " ".join([parts[0]] + [p[0] + "•" * min(4, len(p) - 1) for p in parts[1:]])
 
 
-async def _resolve(session, payload: str):
+@router.post("/api/qr/request")
+async def qr_request(payload: QrRequestIn, username: str = Depends(m._get_current_username), session=Depends(m.get_session)):
+    """A fresh code someone scans to pay you: pays once, expires in 15 minutes, voids older ones."""
+    _qr_limit(username, "request", 30)
+    acc = await m._owned_account(session, username, payload.account_id)
+    if acc.currency != "GHS":
+        raise HTTPException(status_code=422, detail="QR payments are in cedis")
+    # One live code per customer: an older unused code (a screenshot, a printed copy) stops working.
+    olds = (await session.execute(select(QrCode).where(QrCode.username == username, QrCode.status == "ACTIVE",
+                                                       QrCode.kind == "REQUEST"))).scalars().all()
+    for o in olds:
+        o.status = "REPLACED"
+    q = QrCode(code_id=secrets.token_hex(12), kind="REQUEST", username=username, account_id=acc.account_id,
+               amount=payload.amount, note=(payload.note or "").strip()[:60] or None, single_use=True,
+               expires_at=_now() + timedelta(minutes=QR_TTL_MINUTES), status="ACTIVE", reports=0, created_at=_now())
+    session.add(q)
+    owner = await session.get(m.CBUser, username)
+    await session.commit()
+    return {"payload": sign_qr(q.code_id), "code_ref": q.code_id[-6:], "expires_at": q.expires_at.isoformat(),
+            "amount": payload.amount, "note": q.note, "account_ending": acc.account_id[-4:],
+            "shown_as": _mask_name(getattr(owner, "full_name", "") or username)}
+
+
+async def _resolve(session, payload: str, lock: bool = False):
     text = (payload or "").strip()
     code_id = verify_qr(text)
     if code_id is None:
@@ -1141,9 +1206,16 @@ async def _resolve(session, payload: str):
                       "warning": ("This QR code opens a web link. First National Bank QR codes never do — this may "
                                   "be a phishing attempt. Don't enter your details anywhere it leads.")
                       if looks_link else "This is not a verified First National Bank QR code. Don't pay it."}
-    q = await session.get(QrCode, code_id)
+    stmt = select(QrCode).where(QrCode.code_id == code_id)
+    if lock:
+        stmt = stmt.with_for_update()
+    q = (await session.execute(stmt)).scalar_one_or_none()
     if q is None:
         return None, {"verified": False, "kind": "unknown", "warning": "This code isn't recognised. Don't pay it."}
+    if q.status == "USED":
+        return None, {"verified": False, "kind": "inactive", "warning": "This code has already been paid. Ask for a new one."}
+    if q.status in ("REPLACED", "EXPIRED"):
+        return None, {"verified": False, "kind": "expired", "warning": "This code is no longer valid. Ask for a new one."}
     if q.status != "ACTIVE":
         return None, {"verified": False, "kind": "inactive", "warning": f"This code is {q.status.lower()} and can't be paid."}
     if q.expires_at and q.expires_at < _now():
@@ -1154,11 +1226,12 @@ async def _resolve(session, payload: str):
 
 
 class QrResolveIn(BaseModel):
-    payload: str
+    payload: str = Field(..., max_length=2048)
 
 
 @router.post("/api/qr/resolve")
 async def qr_resolve(body: QrResolveIn, username: str = Depends(m._get_current_username), session=Depends(m.get_session)):
+    _qr_limit(username, "resolve", 40)
     q, problem = await _resolve(session, body.payload)
     if problem:
         return problem
@@ -1166,32 +1239,63 @@ async def qr_resolve(body: QrResolveIn, username: str = Depends(m._get_current_u
     return {"verified": True, "kind": q.kind, "payee": _mask_name(getattr(owner, "full_name", "") or q.username),
             "account_ending": q.account_id[-4:], "bank": "First National Bank", "amount": float(q.amount) if q.amount else None,
             "note": q.note, "expires_at": q.expires_at.isoformat() if q.expires_at else None,
-            "own_code": q.username == username}
+            "own_code": q.username == username, "max_amount": QR_MAX_PAYMENT}
 
 
 class QrPayIn(BaseModel):
-    payload: str
-    from_account_id: str
+    payload: str = Field(..., max_length=64)
+    from_account_id: str = Field(..., max_length=64)
     amount: float | None = Field(None, gt=0)
-    device_id: str | None = None
+    device_id: str | None = Field(None, max_length=128)
+
+
+async def _qr_paid_today(session, account_ids: list[str]) -> float:
+    start = _now().replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = (await session.execute(select(m.Transaction.amount).where(
+        m.Transaction.account_id.in_(account_ids), m.Transaction.at >= start,
+        m.Transaction.merchant.like("QR payment to %")))).scalars().all()
+    return sum(-float(a) for a in rows if float(a) < 0)
 
 
 @router.post("/api/qr/pay")
 async def qr_pay(body: QrPayIn, username: str = Depends(m._get_current_username), session=Depends(m.get_session)):
-    q, problem = await _resolve(session, body.payload)
+    _qr_limit(username, "pay", 10)
+    q, problem = await _resolve(session, body.payload, lock=True)
     if problem:
         raise HTTPException(status_code=422, detail=problem["warning"])
     if q.username == username:
         raise HTTPException(status_code=422, detail="This is your own code")
-    amount = float(q.amount) if q.amount else float(body.amount or 0)
+    amount = round(float(q.amount) if q.amount else float(body.amount or 0), 2)
     if amount <= 0:
         raise HTTPException(status_code=422, detail="Enter the amount")
     if body.amount and q.amount and abs(float(body.amount) - float(q.amount)) > 0.001:
         raise HTTPException(status_code=422, detail="The amount on this code can't be changed")
+    if amount > QR_MAX_PAYMENT:
+        raise HTTPException(status_code=422, detail=f"QR payments are up to GHS {QR_MAX_PAYMENT:,.0f}. Use Transfer for more.")
+
+    mine = (await session.execute(select(m.Account.account_id).where(m.Account.username == username))).scalars().all()
+    today = await _qr_paid_today(session, list(mine) or [body.from_account_id])
+    limit = QR_DAILY_LIMIT
+    if body.device_id:
+        dev = (await session.execute(select(Device).where(Device.username == username, Device.device_id == body.device_id))).scalar_one_or_none()
+        if dev is None or dev.first_seen > _now() - timedelta(hours=24):
+            limit = QR_NEW_DEVICE_DAILY
+    if today + amount > limit:
+        left = max(0.0, limit - today)
+        raise HTTPException(status_code=422, detail=(
+            f"That would pass your QR limit for today (GHS {limit:,.0f}"
+            + (", lower on a phone added in the last 24 hours" if limit == QR_NEW_DEVICE_DAILY else "")
+            + f"). You can still send GHS {left:,.2f} by QR today."))
+
     src = await m._owned_account(session, username, body.from_account_id)
+    # Lock both balances for the length of this payment (in a fixed order, so two payments
+    # between the same accounts can't deadlock).
+    ids = sorted({src.account_id, q.account_id})
+    locked = {a.account_id: a for a in (await session.execute(
+        select(m.Account).where(m.Account.account_id.in_(ids)).order_by(m.Account.account_id).with_for_update())).scalars().all()}
+    src, dst = locked[src.account_id], locked[q.account_id]
     if float(src.balance) < amount:
         raise HTTPException(status_code=409, detail="There is not enough in that account")
-    dst = (await session.execute(select(m.Account).where(m.Account.account_id == q.account_id))).scalar_one()
     ref = _id("cb-qr")
     try:
         await m.score_for_fraud(transaction_id=ref, account_id=src.account_id, amount=amount, currency=src.currency,
@@ -1203,36 +1307,54 @@ async def qr_pay(body: QrPayIn, username: str = Depends(m._get_current_username)
         raise
     owner = await session.get(m.CBUser, q.username)
     payee = _mask_name(getattr(owner, "full_name", "") or q.username)
+    payer = await session.get(m.CBUser, username)
+    payer_name = _mask_name(getattr(payer, "full_name", "") or username)
     src.balance = float(src.balance) - amount
     dst.balance = float(dst.balance) + amount
     session.add(m.Transaction(transaction_id=ref, account_id=src.account_id, amount=-amount, currency="GHS",
                               merchant=f"QR payment to {payee}", at=_now(), status="COMPLETED", type="payment_out",
                               counterparty_account_id=dst.account_id))
-    payer = await session.get(m.CBUser, username)
     session.add(m.Transaction(transaction_id=ref, account_id=dst.account_id, amount=amount, currency="GHS",
-                              merchant=f"QR payment from {_mask_name(getattr(payer, 'full_name', '') or username)}",
-                              at=_now(), status="COMPLETED", type="transfer_in"))
-    if q.single_use:
-        q.status = "USED"
+                              merchant=f"QR payment from {payer_name}", at=_now(), status="COMPLETED", type="transfer_in"))
+    q.status = "USED"
+    q.paid_tx, q.paid_amount, q.paid_by, q.paid_at = ref, amount, payer_name, _now()
     await m._notify(session, username, title="QR payment sent", body=f"GHS {amount:,.2f} to {payee}",
                     category="Transactions", amount=amount, currency="GHS")
-    await m._notify(session, q.username, title="Money in", body=f"GHS {amount:,.2f} by QR",
+    await m._notify(session, q.username, title="Money in", body=f"GHS {amount:,.2f} from {payer_name} by QR",
                     category="Transactions", amount=amount, currency="GHS")
     await session.commit()
-    return {"status": "COMPLETED", "transaction_id": ref, "payee": payee, "amount": amount}
+    return {"status": "COMPLETED", "transaction_id": ref, "payee": payee, "amount": amount,
+            "account_ending": dst.account_id[-4:]}
+
+
+@router.get("/api/qr/status")
+async def qr_status(payload: str = Query(..., max_length=64), username: str = Depends(m._get_current_username),
+                    session=Depends(m.get_session)):
+    """For the person showing the code: has it been paid yet? Only the code's owner can ask."""
+    code_id = verify_qr(payload)
+    q = await session.get(QrCode, code_id) if code_id else None
+    if q is None or q.username != username:
+        raise HTTPException(status_code=404, detail="Not found")
+    status = q.status
+    if status == "ACTIVE" and q.expires_at and q.expires_at < _now():
+        status = "EXPIRED"
+    return {"status": status, "paid_amount": float(q.paid_amount) if q.paid_amount else None,
+            "paid_by": q.paid_by, "transaction_id": q.paid_tx,
+            "expires_at": q.expires_at.isoformat() if q.expires_at else None}
 
 
 class QrReportIn(BaseModel):
-    payload: str
-    reason: str | None = None
+    payload: str = Field(..., max_length=2048)
+    reason: str | None = Field(None, max_length=200)
 
 
 @router.post("/api/qr/report")
 async def qr_report(body: QrReportIn, username: str = Depends(m._get_current_username), session=Depends(m.get_session)):
+    _qr_limit(username, "report", 10)
     code_id = verify_qr(body.payload)
     if code_id:
         q = await session.get(QrCode, code_id)
-        if q is not None:
+        if q is not None and q.username != username:
             q.reports = int(q.reports or 0) + 1
             if q.reports >= 3:
                 q.status = "SUSPENDED"

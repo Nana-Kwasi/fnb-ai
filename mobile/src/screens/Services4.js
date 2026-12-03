@@ -21,7 +21,6 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import QRCode from "react-native-qrcode-svg";
 import { useAuth } from "../context/AuthContext";
 import {
   cancelVoucher,
@@ -37,18 +36,13 @@ import {
   linkWallet,
   momoTopUp,
   orderChequebook,
-  qrPay,
-  qrReport,
-  qrRequest,
-  qrResolve,
   stopCheque,
   unlinkWallet,
   verifyDocument,
 } from "../api";
-import { Screen } from "../components/Glass";
+import { GlassIconButton, Screen } from "../components/Glass";
 import { GlowButton, IconTile, fx } from "../components/Fintech";
 import { ListPickerSheet, SelectRow, money } from "../components/Pickers";
-import { ReceiptSheet } from "../components/Banking";
 import { brand } from "../theme";
 
 // ── Shared bits (same look as Services.js) ──────────────────────────────────────────────────
@@ -60,11 +54,9 @@ export function Sheet({ visible, title, onClose, children, footer }) {
       <Screen>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
           <View style={[s.head, { paddingTop: insets.top + 6 }]}>
-            <Pressable onPress={onClose} hitSlop={12} accessibilityLabel="Back">
-              <Ionicons name="arrow-back" size={24} color={fx.ink} />
-            </Pressable>
+            <GlassIconButton icon="arrow-back" onPress={onClose} label="Back" />
             <Text style={s.headTitle}>{title}</Text>
-            <View style={{ width: 24 }} />
+            <View style={{ width: 42 }} />
           </View>
           <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 30 }} keyboardShouldPersistTaps="handled">
             {children}
@@ -452,166 +444,16 @@ export function VerifySheet({ visible, onClose, initialCode }) {
   );
 }
 
-// ── QR: scan to pay ─────────────────────────────────────────────────────────────────────────
-
-export function QrScanSheet({ visible, onClose }) {
-  const { authHeader } = useAuth();
-  const [accounts, reload] = useAccounts(authHeader, visible);
-  const [permission, setPermission] = useState(null);
-  const [payload, setPayload] = useState(null);
-  const [res, setRes] = useState(null);
-  const [from, setFrom] = useState(null);
-  const [amount, setAmount] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
-  const [receipt, setReceipt] = useState(null);
-  const [verifyCode, setVerifyCode] = useState(null);
-  const scanned = useRef(false);
-  const Camera = useRef(null);
-  if (!Camera.current) {
-    try {
-      Camera.current = require("expo-camera");
-    } catch {
-      Camera.current = {};
-    }
-  }
-  useEffect(() => {
-    if (!visible) return;
-    setPayload(null); setRes(null); setErr(""); setAmount(""); scanned.current = false;
-    Camera.current.Camera?.requestCameraPermissionsAsync?.().then((p) => setPermission(p?.granted)).catch(() => setPermission(false));
-  }, [visible]);
-
-  const onScan = async ({ data }) => {
-    if (scanned.current) return;
-    scanned.current = true;
-    const text = String(data || "");
-    if (text.startsWith("FNB-VERIFY:")) {
-      setVerifyCode(text.slice(11));
-      return;
-    }
-    setPayload(text);
-    try { setRes(await qrResolve(authHeader, text)); } catch (e) { setErr(e?.message || "Could not check this code"); }
-  };
-  const pay = async () => {
-    setBusy(true); setErr("");
-    try {
-      const r = await qrPay(authHeader, { payload, from_account_id: from, amount: res.amount ? null : Number(amount) });
-      setReceipt(r.transaction_id); reload();
-    } catch (e) { setErr(e?.message || "Payment failed"); } finally { setBusy(false); }
-  };
-  const CameraView = Camera.current.CameraView;
-
-  return (
-    <Sheet visible={visible} title="Scan to pay" onClose={onClose}>
-      {!payload ? (
-        permission === false ? (
-          <Text style={s.err}>Camera access is off. Turn it on in your phone's Settings to scan.</Text>
-        ) : CameraView ? (
-          <View style={s.scanner}>
-            <CameraView style={StyleSheet.absoluteFill} facing="back" barcodeScannerSettings={{ barcodeTypes: ["qr"] }} onBarcodeScanned={onScan} />
-            <View style={s.scanFrame} />
-          </View>
-        ) : <ActivityIndicator color={brand.tealDeep} />
-      ) : !res ? (
-        <ActivityIndicator color={brand.tealDeep} style={{ marginTop: 30 }} />
-      ) : res.verified ? (
-        <>
-          <Card style={{ alignItems: "center" }}>
-            <View style={s.okBadge}><Ionicons name="shield-checkmark" size={26} color="#FFFFFF" /></View>
-            <Text style={[s.cardTitle, { marginTop: 10 }]}>Verified First National Bank code</Text>
-            <Text style={s.big}>{res.payee}</Text>
-            <Text style={s.small}>{res.bank} · account ending {res.account_ending}</Text>
-            {res.note ? <Text style={s.small}>“{res.note}”</Text> : null}
-            {res.amount ? <Text style={[s.big, { marginTop: 8 }]}>{money(res.amount, "GHS")}</Text> : null}
-          </Card>
-          {res.own_code ? <Text style={s.err}>This is your own code.</Text> : (
-            <Card>
-              <AccountPick label="Pay from" accounts={accounts} value={from} onChange={setFrom} filter={cedi} />
-              {!res.amount ? (
-                <TextInput style={[s.input, { marginTop: 12 }]} value={amount} keyboardType="decimal-pad" onChangeText={(t) => setAmount(t.replace(/[^0-9.]/g, ""))} placeholder="Amount (GHS)" placeholderTextColor="#9BB3B1" />
-              ) : null}
-              <GlowButton label={`Pay ${res.payee}`} style={{ marginTop: 12 }} disabled={!from || (!res.amount && !(Number(amount) > 0))} busy={busy} onPress={pay} />
-              <Text style={s.note}>Check the name matches who you mean to pay. We show the bank's record, not what the code says.</Text>
-            </Card>
-          )}
-        </>
-      ) : (
-        <Card style={{ borderColor: "#B3392E", borderWidth: 1.5 }}>
-          <View style={[s.okBadge, { backgroundColor: "#B3392E" }]}><Ionicons name="warning" size={26} color="#FFFFFF" /></View>
-          <Text style={[s.cardTitle, { color: "#B3392E", marginTop: 10 }]}>
-            {res.kind === "link" ? "This QR code is a web link" : "Not a verified First National Bank code"}
-          </Text>
-          <Text style={s.small}>{res.warning}</Text>
-          <Text style={s.note}>We have not opened it. First National Bank will never ask you to log in through a QR code.</Text>
-          <View style={[s.chips, { marginTop: 8 }]}>
-            <Chip label="Report this code" onPress={() => qrReport(authHeader, payload, res.kind).then(() => setErr("Reported. Thank you."))} />
-            <Chip label="Scan again" onPress={() => { setPayload(null); setRes(null); scanned.current = false; }} />
-          </View>
-        </Card>
-      )}
-      <Err text={err} />
-      <ReceiptSheet visible={!!receipt} authHeader={authHeader} transactionId={receipt} onClose={() => { setReceipt(null); onClose(); }} />
-      <VerifySheet visible={!!verifyCode} initialCode={verifyCode} onClose={() => { setVerifyCode(null); scanned.current = false; }} />
-    </Sheet>
-  );
-}
-
-// ── QR: my code (get paid) ──────────────────────────────────────────────────────────────────
-
-export function MyQrSheet({ visible, onClose }) {
-  const { authHeader } = useAuth();
-  const [accounts] = useAccounts(authHeader, visible);
-  const [account, setAccount] = useState(null);
-  const [amount, setAmount] = useState("");
-  const [note, setNote] = useState("");
-  const [code, setCode] = useState(null);
-  const [err, setErr] = useState("");
-  useEffect(() => {
-    if (visible) { setCode(null); setErr(""); }
-  }, [visible]);
-  const make = async () => {
-    setErr("");
-    try {
-      setCode(await qrRequest(authHeader, { account_id: account, amount: amount ? Number(amount) : null, note: note || null }));
-    } catch (e) { setErr(e?.message || "Could not create a code"); }
-  };
-  return (
-    <Sheet visible={visible} title="Get paid by QR" onClose={onClose}>
-      {code ? (
-        <Card style={{ alignItems: "center" }}>
-          <View style={s.qrWrap}><QRCode value={code.payload} size={220} color="#0B1F1E" backgroundColor="#FFFFFF" /></View>
-          {code.amount ? <Text style={[s.big, { marginTop: 12 }]}>{money(code.amount, "GHS")}</Text> : null}
-          <Text style={[s.note, { textAlign: "center" }]}>
-            {code.amount
-              ? `Pays once, until ${new Date(code.expires_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
-              : "Reusable code for your account."} Signed by First National Bank — the payer's app checks it before paying.
-          </Text>
-          <Chip label="Make another" onPress={() => setCode(null)} />
-        </Card>
-      ) : (
-        <Card>
-          <AccountPick label="Into" accounts={accounts} value={account} onChange={setAccount} filter={cedi} />
-          <Text style={[s.label, { marginTop: 12 }]}>Amount (optional — with an amount the code pays once and expires in 15 minutes)</Text>
-          <TextInput style={s.input} value={amount} keyboardType="decimal-pad" onChangeText={(t) => setAmount(t.replace(/[^0-9.]/g, ""))} placeholder="GHS" placeholderTextColor="#9BB3B1" />
-          <TextInput style={[s.input, { marginTop: 10 }]} value={note} onChangeText={setNote} placeholder="What it's for (optional)" placeholderTextColor="#9BB3B1" />
-          <GlowButton label="Show my code" style={{ marginTop: 12 }} disabled={!account} onPress={make} />
-        </Card>
-      )}
-      <Err text={err} />
-    </Sheet>
-  );
-}
-
 const s = StyleSheet.create({
   head: { flexDirection: "row", alignItems: "center", paddingHorizontal: 18, paddingBottom: 10 },
   headTitle: { flex: 1, textAlign: "center", fontSize: 20, fontWeight: "700", color: fx.ink },
   card: {
-    backgroundColor: "rgba(255,255,255,0.9)", borderRadius: 22, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: "#FFFFFF",
+    backgroundColor: "rgba(255,255,255,0.62)", borderRadius: 24, padding: 18, marginBottom: 14, borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
     shadowColor: brand.tealDeep, shadowOpacity: 0.07, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 2,
   },
   cardTitle: { fontSize: 15, fontWeight: "800", color: fx.ink, marginBottom: 8 },
   label: { fontSize: 14, fontWeight: "600", color: fx.inkSoft, marginBottom: 6 },
-  input: { fontSize: 16, color: fx.ink, paddingVertical: 13, paddingHorizontal: 14, borderRadius: 14, backgroundColor: "#F4FAF9", borderWidth: 1, borderColor: "rgba(11,31,30,0.06)" },
+  input: { fontSize: 16, color: fx.ink, paddingVertical: 13, paddingHorizontal: 14, borderRadius: 14, backgroundColor: "rgba(255,255,255,0.8)", borderWidth: 1, borderColor: "rgba(0,125,119,0.12)" },
   chips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   chip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: "#F1F7F6", borderWidth: 1, borderColor: "rgba(11,31,30,0.06)", marginTop: 4 },
   chipOn: { backgroundColor: brand.tealDeep, borderColor: brand.tealDeep },

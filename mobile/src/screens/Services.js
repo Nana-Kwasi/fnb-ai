@@ -49,16 +49,15 @@ import {
   requestLetter,
   withdrawInvestment,
 } from "../api";
-import { Screen } from "../components/Glass";
+import { GlassIconButton, Screen } from "../components/Glass";
 import { Badge, GlowButton, Headline, IconTile, Lede, fx } from "../components/Fintech";
 import { ListPickerSheet, SelectRow, money } from "../components/Pickers";
 import { ReceiptSheet } from "../components/Banking";
 import { brand } from "../theme";
+import careOpener from "../careOpener";
 import {
   ChequesSheet,
   MomoSheet,
-  MyQrSheet,
-  QrScanSheet,
   StandingOrdersSheet,
   VerifySheet,
   VouchersSheet,
@@ -73,11 +72,9 @@ function Sheet({ visible, title, onClose, children, footer }) {
       <Screen>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
           <View style={[s.head, { paddingTop: insets.top + 6 }]}>
-            <Pressable onPress={onClose} hitSlop={12} accessibilityLabel="Back">
-              <Ionicons name="arrow-back" size={24} color={fx.ink} />
-            </Pressable>
+            <GlassIconButton icon="arrow-back" onPress={onClose} label="Back" />
             <Text style={s.headTitle}>{title}</Text>
-            <View style={{ width: 24 }} />
+            <View style={{ width: 42 }} />
           </View>
           <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 30 }} keyboardShouldPersistTaps="handled">
             {children}
@@ -945,8 +942,6 @@ export function HelpSheet({ visible, onClose, transactionId }) {
 // ── The hub ─────────────────────────────────────────────────────────────────────────────────
 
 const SERVICES = [
-  ["scan", "qr-code-outline", "Scan to pay", "Signed FNB QR codes only"],
-  ["myqr", "scan-outline", "Get paid by QR", "Show your code"],
   ["momo", "wallet-outline", "Mobile money", "Link wallets, top up"],
   ["standing", "repeat-outline", "Standing orders", "Weekly or monthly payments"],
   ["vouchers", "cash-outline", "Cash without a card", "ATM and CashPlus vouchers"],
@@ -956,63 +951,76 @@ const SERVICES = [
   ["forex", "globe-outline", "Foreign currency", "USD, GBP, EUR accounts and rates"],
   ["invest", "trending-up-outline", "Save & invest", "Fixed and notice deposits"],
   ["loans", "cash-outline", "Loans", "Personal, home and overdraft"],
-  ["letters", "document-attach-outline", "Letters", "Confirmation and Visa letters"],
   ["finder", "location-outline", "Find us", "Branches, ATMs and agents"],
   ["insights", "pie-chart-outline", "Spending insights", "Where your money went"],
   ["rewards", "gift-outline", "Cash rewards", "Cash back on card purchases"],
-  ["insurance", "shield-outline", "Insurance", "Travel, home and motor"],
   ["help", "help-buoy-outline", "Help & requests", "Disputes, complaints, call backs"],
 ];
 
 export default function ServicesHub({ visible, onClose, initial }) {
   const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(null);
+  // Opened straight into one service (a Home shortcut): only that service's screen is shown —
+  // no hub underneath. Closing then dismisses exactly one screen. Dismissing two stacked
+  // screens in the same moment is what turned the app black on iOS.
+  const direct = !!initial;
   useEffect(() => {
     if (visible) setOpen(initial || null);
+    else setOpen(null);
   }, [visible, initial]);
   const close = () => {
-    setOpen(null);
-    if (initial) onClose();
+    if (direct) onClose();
+    else setOpen(null);
   };
+  const pick = (key) => {
+    if (key === "help") {
+      // Help & requests goes to the customer care assistant.
+      onClose();
+      setTimeout(() => careOpener.open?.(), 450);
+      return;
+    }
+    setOpen(key);
+  };
+  const on = (key) => visible && open === key;
+  const sheets = (
+    <>
+      <AirtimeSheet visible={on("airtime")} onClose={close} />
+      <ForexSheet visible={on("forex")} onClose={close} />
+      <InvestSheet visible={on("invest")} onClose={close} />
+      <LoansSheet visible={on("loans")} onClose={close} />
+      <FinderSheet visible={on("finder")} onClose={close} />
+      <InsightsSheet visible={on("insights")} onClose={close} />
+      <RewardsSheet visible={on("rewards")} onClose={close} />
+      <MomoSheet visible={on("momo")} onClose={close} />
+      <StandingOrdersSheet visible={on("standing")} onClose={close} />
+      <VouchersSheet visible={on("vouchers")} onClose={close} />
+      <ChequesSheet visible={on("cheques")} onClose={close} />
+      <VerifySheet visible={on("verify")} onClose={close} />
+    </>
+  );
+  if (direct) return sheets;
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <Screen>
         <View style={[s.head, { paddingTop: insets.top + 6 }]}>
-          <Pressable onPress={onClose} hitSlop={12}><Ionicons name="close" size={26} color={fx.ink} /></Pressable>
+          <Pressable onPress={onClose} hitSlop={12} style={s.headBtn}><Ionicons name="close" size={22} color={fx.ink} /></Pressable>
           <Text style={s.headTitle}>Services</Text>
-          <View style={{ width: 26 }} />
+          <View style={{ width: 40 }} />
         </View>
-        <ScrollView contentContainerStyle={{ padding: 16 }}>
-          <Badge icon="grid-outline" label="Everything in one place" />
-          <Headline center>What would you like to do?</Headline>
-          <Lede center>Banking that stays with you, and keeps you safe.</Lede>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 30 }} showsVerticalScrollIndicator={false}>
+          <Text style={s.hubTitle}>What would you like to do?</Text>
+          <Text style={s.hubSub}>Everything First National Bank offers, in one place.</Text>
           <View style={s.grid}>
             {SERVICES.map(([key, icon, title, sub]) => (
-              <Pressable key={key} onPress={() => setOpen(key)} style={({ pressed }) => [s.tileCard, pressed && { opacity: 0.85 }]}>
-                <IconTile icon={icon} size={48} />
+              <Pressable key={key} onPress={() => pick(key)} style={({ pressed }) => [s.tileCard, pressed && { opacity: 0.85, transform: [{ scale: 0.98 }] }]}>
+                <IconTile icon={icon} size={46} />
                 <Text style={s.tileTitle}>{title}</Text>
                 <Text style={s.tileSub}>{sub}</Text>
               </Pressable>
             ))}
           </View>
         </ScrollView>
-        <AirtimeSheet visible={open === "airtime"} onClose={close} />
-        <ForexSheet visible={open === "forex"} onClose={close} />
-        <InvestSheet visible={open === "invest"} onClose={close} />
-        <LoansSheet visible={open === "loans"} onClose={close} />
-        <LettersSheet visible={open === "letters"} onClose={close} />
-        <FinderSheet visible={open === "finder"} onClose={close} />
-        <InsightsSheet visible={open === "insights"} onClose={close} />
-        <RewardsSheet visible={open === "rewards"} onClose={close} />
-        <InsuranceSheet visible={open === "insurance"} onClose={close} />
-        <HelpSheet visible={open === "help"} onClose={close} />
-        <QrScanSheet visible={open === "scan"} onClose={close} />
-        <MyQrSheet visible={open === "myqr"} onClose={close} />
-        <MomoSheet visible={open === "momo"} onClose={close} />
-        <StandingOrdersSheet visible={open === "standing"} onClose={close} />
-        <VouchersSheet visible={open === "vouchers"} onClose={close} />
-        <ChequesSheet visible={open === "cheques"} onClose={close} />
-        <VerifySheet visible={open === "verify"} onClose={close} />
+        {sheets}
       </Screen>
     </Modal>
   );
@@ -1022,8 +1030,8 @@ const s = StyleSheet.create({
   head: { flexDirection: "row", alignItems: "center", paddingHorizontal: 18, paddingBottom: 10 },
   headTitle: { flex: 1, textAlign: "center", fontSize: 20, fontWeight: "700", color: fx.ink },
   card: {
-    backgroundColor: "rgba(255,255,255,0.9)", borderRadius: 22, padding: 16, marginBottom: 14,
-    borderWidth: 1, borderColor: "#FFFFFF",
+    backgroundColor: "rgba(255,255,255,0.62)", borderRadius: 24, padding: 18, marginBottom: 14,
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
     shadowColor: brand.tealDeep, shadowOpacity: 0.07, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 2,
   },
   cardOn: { borderColor: brand.teal, borderWidth: 1.5 },
@@ -1031,7 +1039,7 @@ const s = StyleSheet.create({
   label: { fontSize: 14, fontWeight: "600", color: fx.inkSoft, marginBottom: 6 },
   input: {
     fontSize: 16, color: fx.ink, paddingVertical: 13, paddingHorizontal: 14, borderRadius: 14,
-    backgroundColor: "#F4FAF9", borderWidth: 1, borderColor: "rgba(11,31,30,0.06)",
+    backgroundColor: "rgba(255,255,255,0.8)", borderWidth: 1, borderColor: "rgba(0,125,119,0.12)",
   },
   chips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   chip: {
@@ -1076,10 +1084,16 @@ const s = StyleSheet.create({
   barFill: { height: 8, borderRadius: 4, backgroundColor: brand.teal },
   grid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", marginTop: 22 },
   tileCard: {
-    width: "48%", backgroundColor: "rgba(255,255,255,0.9)", borderRadius: 22, padding: 16, marginBottom: 12,
-    borderWidth: 1, borderColor: "#FFFFFF",
+    width: "48%", backgroundColor: "rgba(255,255,255,0.62)", borderRadius: 22, padding: 16, marginBottom: 12,
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
     shadowColor: brand.tealDeep, shadowOpacity: 0.07, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 2,
   },
-  tileTitle: { fontSize: 16, fontWeight: "700", color: fx.ink, marginTop: 12 },
+  tileTitle: { fontSize: 15.5, fontWeight: "700", color: fx.ink, marginTop: 12, letterSpacing: -0.2 },
   tileSub: { fontSize: 12.5, color: fx.inkSoft, marginTop: 3, lineHeight: 17 },
+  headBtn: {
+    width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.75)", borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
+  },
+  hubTitle: { fontSize: 26, fontWeight: "800", color: fx.ink, letterSpacing: -0.7, marginTop: 4 },
+  hubSub: { fontSize: 14.5, color: fx.inkSoft, marginTop: 6 },
 });

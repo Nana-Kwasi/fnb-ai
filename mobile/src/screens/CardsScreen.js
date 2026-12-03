@@ -25,8 +25,12 @@ import {
 import { Switch, TextInput } from "react-native";
 import { brand, palette } from "../theme";
 import NotificationsSheet from "../components/NotificationsSheet";
-import { Screen } from "../components/Glass";
-import { TopBar } from "../components/Fintech";
+import { GlassIconButton, Screen } from "../components/Glass";
+import { GlowButton, fx } from "../components/Fintech";
+import FnbLogo from "../components/FnbLogo";
+import { TAB_CLEARANCE } from "../components/FnbTabBar";
+import { LinearGradient } from "expo-linear-gradient";
+import { Ionicons } from "@expo/vector-icons";
 
 /**
  * The customer's cards, and the two things they ever want to do in a hurry.
@@ -91,15 +95,13 @@ function PinReset({ card, authHeader }) {
     <View style={styles.controls}>
       <Text style={styles.controlsTitle}>Card PIN</Text>
       {!step ? (
-        <Pressable style={styles.replace} onPress={start}><Text style={[styles.replaceText, { color: brand.tealDeep }]}>Reset my PIN</Text></Pressable>
+        <GlowButton tone="light" icon="keypad-outline" label="Reset my PIN" style={{ marginTop: 8 }} onPress={start} />
       ) : (
         <>
           <TextInput style={styles.pinInput} value={code} onChangeText={(t) => setCode(t.replace(/\D/g, "").slice(0, 6))} placeholder="6-digit code" keyboardType="number-pad" placeholderTextColor="#9BB3B1" />
           <TextInput style={styles.pinInput} value={pin} onChangeText={(t) => setPin(t.replace(/\D/g, "").slice(0, 4))} placeholder="New 4-digit PIN" keyboardType="number-pad" secureTextEntry placeholderTextColor="#9BB3B1" />
           <TextInput style={styles.pinInput} value={pin2} onChangeText={(t) => setPin2(t.replace(/\D/g, "").slice(0, 4))} placeholder="Repeat new PIN" keyboardType="number-pad" secureTextEntry placeholderTextColor="#9BB3B1" />
-          <Pressable style={styles.replace} onPress={finish} disabled={code.length !== 6 || pin.length !== 4}>
-            <Text style={[styles.replaceText, { color: brand.tealDeep }]}>Set new PIN</Text>
-          </Pressable>
+          <GlowButton label="Set new PIN" style={{ marginTop: 12 }} disabled={code.length !== 6 || pin.length !== 4} onPress={finish} />
         </>
       )}
       {msg ? <Text style={styles.controlSub}>{msg}</Text> : null}
@@ -129,7 +131,14 @@ function OrderCard({ authHeader, onDone }) {
   };
   return (
     <View style={[styles.controls, { marginBottom: 16 }]}>
-      <Pressable onPress={() => setOpen(!open)}><Text style={styles.controlsTitle}>＋ Order a new card</Text></Pressable>
+      <Pressable onPress={() => setOpen(!open)} style={styles.orderHead}>
+        <View style={styles.orderIcon}><Ionicons name="add" size={22} color={brand.tealDeep} /></View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.controlsTitle}>Order a new card</Text>
+          <Text style={styles.controlSub}>Contactless Visa debit, collected at a branch</Text>
+        </View>
+        <Ionicons name={open ? "chevron-up" : "chevron-down"} size={18} color={fx.inkSoft} />
+      </Pressable>
       {open ? (
         <>
           <View style={{ flexDirection: "row", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
@@ -140,7 +149,7 @@ function OrderCard({ authHeader, onDone }) {
             ))}
           </View>
           <TextInput style={[styles.pinInput, { marginTop: 10 }]} value={branch} onChangeText={setBranch} placeholder="Collect at (branch)" placeholderTextColor="#9BB3B1" />
-          <Pressable style={styles.replace} onPress={order}><Text style={[styles.replaceText, { color: brand.tealDeep }]}>Order card</Text></Pressable>
+          <GlowButton label="Order card" style={{ marginTop: 12 }} onPress={order} />
         </>
       ) : null}
       {msg ? <Text style={styles.controlSub}>{msg}</Text> : null}
@@ -306,16 +315,20 @@ export default function CardsScreen({ navigation }) {
 
   return (
     <Screen>
-      <TopBar
-        topInset={insets.top}
-        name={String(user?.username || "").toUpperCase()}
-        subtitle="Your cards"
-        unread={unread}
-        onBell={() => setNotesOpen(true)}
-      />
+      <View style={[styles.head, { paddingTop: insets.top + 8 }]}>
+        <FnbLogo size={38} />
+        <View style={{ flex: 1, marginLeft: 12 }}>
+          <Text style={styles.headTitle}>Cards</Text>
+          <Text style={styles.headSub}>Block, control and manage your cards</Text>
+        </View>
+        <GlassIconButton icon="notifications-outline" onPress={() => setNotesOpen(true)} label="Notifications">
+          {unread > 0 ? <View style={styles.dot} /> : null}
+        </GlassIconButton>
+      </View>
 
       <ScrollView
-        contentContainerStyle={[styles.body, { paddingBottom: 40 }]}
+        contentContainerStyle={[styles.body, { paddingBottom: TAB_CLEARANCE }]}
+        showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -346,27 +359,36 @@ export default function CardsScreen({ navigation }) {
             return (
               <View key={card.card_id} style={styles.cardBlock}>
                 <View style={[styles.plastic, dead && styles.plasticDead]}>
-                  {card.status !== "ACTIVE" ? (
-                    <View style={styles.statusChip}>
-                      <Text style={styles.statusChipText}>
-                        {dead ? "⊘  " : "⏸  "}
-                        {meta.label}
-                      </Text>
+                  <LinearGradient
+                    colors={dead ? ["#8C9A99", "#5F6E6D"] : card.product_name?.toUpperCase().includes("PLATINUM") ? ["#3A4A4F", "#151E21"] : ["#14C1BC", "#00A9AC", "#006E71"]}
+                    start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+                  <View pointerEvents="none" style={styles.plasticGlow} />
+                  <View pointerEvents="none" style={styles.plasticGlow2} />
+                  <View pointerEvents="none" style={styles.plasticEdge} />
+                  <View style={styles.plasticTop}>
+                    <View style={styles.plasticBrand}>
+                      <FnbLogo size={30} />
+                      <Text style={styles.plasticBank}>First National Bank</Text>
                     </View>
-                  ) : null}
-
-                  <Text style={styles.plasticBrandLine}>Aspire {card.card_type}</Text>
-                  <Text style={styles.plasticType}>{card.card_type}</Text>
-
+                    {card.status !== "ACTIVE" ? (
+                      <View style={styles.statusChip}>
+                        <Text style={styles.statusChipText}>{meta.label}</Text>
+                      </View>
+                    ) : (
+                      <Ionicons name="wifi" size={22} color="rgba(255,255,255,0.9)" style={{ transform: [{ rotate: "90deg" }] }} />
+                    )}
+                  </View>
+                  <View style={styles.chip}>
+                    <View style={styles.chipLine} />
+                    <View style={[styles.chipLine, { top: 15 }]} />
+                  </View>
                   <Text style={styles.pan}>••••  ••••  ••••  {card.last4}</Text>
-                  <Text style={styles.product}>{card.product_name}</Text>
-
                   <View style={styles.plasticFooter}>
                     <View>
-                      <Text style={styles.validLabel}>Valid thru</Text>
-                      <Text style={styles.validValue}>{card.expiry}</Text>
+                      <Text style={styles.validLabel}>{card.product_name}</Text>
+                      <Text style={styles.validValue}>Valid thru {card.expiry}</Text>
                     </View>
-                    <Text style={styles.scheme}>{card.brand}</Text>
+                    <Text style={styles.scheme}>{String(card.brand || "VISA").toUpperCase()}</Text>
                   </View>
                 </View>
 
@@ -466,8 +488,8 @@ const styles = StyleSheet.create({
   bell: { padding: 6 },
   bellGlyph: { fontSize: 20 },
   dot: {
-    position: "absolute", top: 4, right: 4, width: 9, height: 9,
-    borderRadius: 5, backgroundColor: brand.orange,
+    position: "absolute", top: 9, right: 10, width: 9, height: 9,
+    borderRadius: 5, backgroundColor: brand.orange, borderWidth: 1.5, borderColor: "#FFFFFF",
   },
 
   tabStrip: { backgroundColor: "#04605C", paddingHorizontal: 14, paddingBottom: 14 },
@@ -488,28 +510,25 @@ const styles = StyleSheet.create({
 
   cardBlock: { marginBottom: 26 },
   plastic: {
-    backgroundColor: "#111A19", borderRadius: 18, padding: 20, minHeight: 200,
-    justifyContent: "space-between", overflow: "hidden",
-    shadowColor: "#0A3E3B", shadowOpacity: 0.22, shadowRadius: 16,
-    shadowOffset: { width: 0, height: 8 }, elevation: 5,
+    borderRadius: 24, padding: 20, height: 210, justifyContent: "space-between", overflow: "hidden",
+    shadowColor: "#00585A", shadowOpacity: 0.3, shadowRadius: 22, shadowOffset: { width: 0, height: 12 }, elevation: 8,
   },
-  plasticDead: { opacity: 0.72 },
-  statusChip: {
-    position: "absolute", top: 0, alignSelf: "center", left: "22%",
-    backgroundColor: "#FFFFFF", paddingHorizontal: 16, paddingVertical: 7,
-    borderBottomLeftRadius: 10, borderBottomRightRadius: 10,
-  },
-  statusChipText: { fontSize: 12, fontWeight: "800", color: "#111A19", letterSpacing: 0.6 },
-  plasticBrandLine: { color: brand.teal, fontSize: 15, fontWeight: "700" },
-  plasticType: { position: "absolute", right: 20, top: 20, color: "#FFFFFF", fontSize: 14 },
-  pan: { color: "#FFFFFF", fontSize: 20, letterSpacing: 1.5, marginTop: 34 },
-  product: { color: "#FFFFFF", fontSize: 15, fontWeight: "700", marginTop: 8, letterSpacing: 0.4 },
-  plasticFooter: {
-    flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between", marginTop: 18,
-  },
-  validLabel: { color: "rgba(255,255,255,0.7)", fontSize: 12 },
-  validValue: { color: "#FFFFFF", fontSize: 16, fontWeight: "700", marginTop: 2 },
-  scheme: { color: "#FFFFFF", fontSize: 20, fontWeight: "800", fontStyle: "italic" },
+  plasticDead: { opacity: 0.85 },
+  plasticGlow: { position: "absolute", width: 300, height: 300, borderRadius: 150, top: -170, right: -90, backgroundColor: "rgba(255,255,255,0.14)" },
+  plasticGlow2: { position: "absolute", width: 200, height: 200, borderRadius: 100, bottom: -120, left: -50, backgroundColor: "rgba(250,157,30,0.2)" },
+  plasticEdge: { ...StyleSheet.absoluteFillObject, borderRadius: 24, borderWidth: 1, borderColor: "rgba(255,255,255,0.25)" },
+  plasticTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  plasticBrand: { flexDirection: "row", alignItems: "center", gap: 8 },
+  plasticBank: { color: "#FFFFFF", fontSize: 14, fontWeight: "800", letterSpacing: 0.2 },
+  statusChip: { backgroundColor: "rgba(255,255,255,0.92)", paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10 },
+  statusChipText: { fontSize: 11, fontWeight: "800", color: "#8A3B12", letterSpacing: 0.6 },
+  chip: { width: 44, height: 32, borderRadius: 7, backgroundColor: "#E9C46A", overflow: "hidden" },
+  chipLine: { position: "absolute", left: 0, right: 0, top: 9, height: 1.5, backgroundColor: "rgba(120,90,20,0.45)" },
+  pan: { color: "#FFFFFF", fontSize: 19, letterSpacing: 2, fontWeight: "600" },
+  plasticFooter: { flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between" },
+  validLabel: { color: "rgba(255,255,255,0.85)", fontSize: 12, fontWeight: "700", letterSpacing: 0.4 },
+  validValue: { color: "#FFFFFF", fontSize: 13.5, fontWeight: "700", marginTop: 3 },
+  scheme: { color: "#FFFFFF", fontSize: 22, fontWeight: "900", fontStyle: "italic", letterSpacing: 0.5 },
 
   notice: {
     flexDirection: "row", alignItems: "center", borderRadius: 12,
@@ -522,17 +541,23 @@ const styles = StyleSheet.create({
   noticeTextBad: { fontSize: 17, fontWeight: "700", color: "#0F2B2A" },
 
   actions: { flexDirection: "row", gap: 10, marginTop: 14 },
-  action: { flex: 1, borderRadius: 26, paddingVertical: 14, alignItems: "center" },
-  actionPrimary: { backgroundColor: "#111111" },
+  action: { flex: 1, borderRadius: 18, paddingVertical: 15, alignItems: "center" },
+  actionPrimary: { backgroundColor: brand.tealDeep, shadowColor: "#00585A", shadowOpacity: 0.2, shadowRadius: 10, shadowOffset: { width: 0, height: 6 } },
   actionPrimaryText: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
-  actionGhost: { borderWidth: 1, borderColor: "#D4E3E1", backgroundColor: "#FFFFFF" },
+  actionGhost: { borderWidth: 1, borderColor: "rgba(179,57,46,0.25)", backgroundColor: "rgba(255,255,255,0.75)" },
   actionGhostText: { color: "#B3392E", fontSize: 15, fontWeight: "700" },
 
   controls: {
-    marginTop: 14, backgroundColor: "rgba(255,255,255,0.9)", borderRadius: 20, padding: 14,
-    borderWidth: 1, borderColor: "rgba(11,31,30,0.06)",
+    marginTop: 14, backgroundColor: "rgba(255,255,255,0.62)", borderRadius: 24, padding: 16,
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
+    shadowColor: "#00585A", shadowOpacity: 0.07, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 2,
   },
-  controlsTitle: { fontSize: 15, fontWeight: "800", color: "#0B1F1E", marginBottom: 4 },
+  head: { flexDirection: "row", alignItems: "center", paddingHorizontal: 18, paddingBottom: 12 },
+  headTitle: { fontSize: 22, fontWeight: "800", color: fx.ink, letterSpacing: -0.5 },
+  headSub: { fontSize: 12.5, color: fx.inkSoft, marginTop: 1 },
+  orderHead: { flexDirection: "row", alignItems: "center", gap: 12 },
+  orderIcon: { width: 42, height: 42, borderRadius: 14, backgroundColor: "rgba(0,169,172,0.12)", alignItems: "center", justifyContent: "center" },
+  controlsTitle: { fontSize: 15.5, fontWeight: "800", color: "#0B1F1E", marginBottom: 4, letterSpacing: -0.2 },
   controlRow: { flexDirection: "row", alignItems: "center", paddingVertical: 10, gap: 10 },
   controlName: { fontSize: 15, fontWeight: "600", color: "#0B1F1E" },
   controlSub: { fontSize: 12.5, color: "#5C7472", marginTop: 2 },
@@ -543,10 +568,10 @@ const styles = StyleSheet.create({
   },
   replace: { marginTop: 12, alignItems: "center", paddingVertical: 10 },
   pinInput: {
-    marginTop: 8, fontSize: 15, color: "#0B1F1E", paddingVertical: 11, paddingHorizontal: 12,
-    borderRadius: 12, backgroundColor: "#F4FAF9",
+    marginTop: 8, fontSize: 15, color: "#0B1F1E", paddingVertical: 13, paddingHorizontal: 14,
+    borderRadius: 14, backgroundColor: "rgba(255,255,255,0.85)", borderWidth: 1, borderColor: "rgba(0,125,119,0.12)",
   },
-  prodChip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: "#F1F7F6" },
+  prodChip: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 14, backgroundColor: "rgba(255,255,255,0.85)", borderWidth: 1, borderColor: "rgba(0,125,119,0.12)" },
   prodChipOn: { backgroundColor: brand.tealDeep },
   prodChipText: { fontSize: 14, fontWeight: "600", color: "#0B1F1E" },
   replaceText: { fontSize: 14, fontWeight: "700", color: "#B3392E" },

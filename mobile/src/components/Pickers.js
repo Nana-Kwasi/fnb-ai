@@ -11,6 +11,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { brand, palette } from "../theme";
+import { GlassSheetBg } from "./Glass";
 import { Avatar } from "./Fintech";
 
 function symbolFor(currency) {
@@ -246,12 +247,14 @@ export function ListPickerSheet({ visible, title, options, selectedKey, onPick, 
       <View style={s.pickRoot}>
         <Pressable style={s.pickBackdrop} onPress={onClose} />
         <View style={[s.pickSheet, { paddingBottom: insets.bottom + 12 }]}>
+          <GlassSheetBg />
+          <View style={s.pickHandle} />
           <View style={s.pickHeader}>
-            <Pressable onPress={onClose} hitSlop={12}>
-              <Text style={s.pickClose}>✕</Text>
-            </Pressable>
+            <View style={{ width: 36 }} />
             <Text style={s.pickTitle}>{title}</Text>
-            <View style={{ width: 22 }} />
+            <Pressable onPress={onClose} hitSlop={12} style={s.pickCloseBtn}>
+              <Ionicons name="close" size={18} color="#0F2B2A" />
+            </Pressable>
           </View>
 
           {searchable ? (
@@ -274,7 +277,7 @@ export function ListPickerSheet({ visible, title, options, selectedKey, onPick, 
                 return (
                   <Pressable
                     key={o.key}
-                    style={s.pickRow}
+                    style={[s.pickRow, on && s.pickRowOn]}
                     onPress={() => {
                       onPick?.(o);
                       onClose?.();
@@ -285,7 +288,7 @@ export function ListPickerSheet({ visible, title, options, selectedKey, onPick, 
                       {o.sub ? <Text style={s.pickSub}>{o.sub}</Text> : null}
                     </View>
                     {o.right ? <Text style={s.pickRight}>{o.right}</Text> : null}
-                    {on ? <Text style={s.pickTick}>✓</Text> : null}
+                    {on ? <Ionicons name="checkmark-circle" size={22} color={brand.tealDeep} style={{ marginLeft: 10 }} /> : null}
                   </Pressable>
                 );
               })
@@ -298,7 +301,7 @@ export function ListPickerSheet({ visible, title, options, selectedKey, onPick, 
 }
 
 const s = StyleSheet.create({
-  selectLabel: { fontSize: 17, fontWeight: "700", color: "#0F2B2A", marginBottom: 6 },
+  selectLabel: { fontSize: 14, fontWeight: "700", color: "#5C7472", marginBottom: 6 },
   selectRow: {
     flexDirection: "row", alignItems: "center", justifyContent: "space-between",
     paddingVertical: 10,
@@ -309,18 +312,20 @@ const s = StyleSheet.create({
   caret: { fontSize: 14, color: "#5C7A78" },
 
   card: {
-    backgroundColor: "#FFFFFF", borderRadius: 16, padding: 18, marginTop: 14,
-    shadowColor: "#0A3E3B", shadowOpacity: 0.05, shadowRadius: 10,
+    backgroundColor: "rgba(255,255,255,0.65)", borderRadius: 22, padding: 18, marginTop: 14,
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
+    shadowColor: "#00585A", shadowOpacity: 0.07, shadowRadius: 14,
     shadowOffset: { width: 0, height: 3 }, elevation: 2,
   },
-  cardLabel: { fontSize: 17, fontWeight: "700", color: "#0F2B2A", marginBottom: 12 },
+  cardLabel: { fontSize: 14, fontWeight: "700", color: "#5C7472", marginBottom: 12 },
 
   amountCard: {
-    backgroundColor: "#FFFFFF", borderRadius: 16, padding: 18, marginTop: 14,
-    shadowColor: "#0A3E3B", shadowOpacity: 0.05, shadowRadius: 10,
+    backgroundColor: "rgba(255,255,255,0.65)", borderRadius: 22, padding: 18, marginTop: 14,
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
+    shadowColor: "#00585A", shadowOpacity: 0.07, shadowRadius: 14,
     shadowOffset: { width: 0, height: 3 }, elevation: 2,
   },
-  amountLabel: { fontSize: 17, fontWeight: "700", color: "#0F2B2A" },
+  amountLabel: { fontSize: 14, fontWeight: "700", color: "#5C7472" },
   amountRow: {
     flexDirection: "row", alignItems: "center", justifyContent: "center",
     marginTop: 18, marginBottom: 14,
@@ -332,9 +337,9 @@ const s = StyleSheet.create({
   },
 
   segment: {
-    flexDirection: "row", backgroundColor: "#EFEFEF", borderRadius: 10, padding: 4,
+    flexDirection: "row", backgroundColor: "rgba(0,125,119,0.07)", borderRadius: 14, padding: 4,
   },
-  segmentItem: { flex: 1, paddingVertical: 11, borderRadius: 8, alignItems: "center" },
+  segmentItem: { flex: 1, paddingVertical: 11, borderRadius: 11, alignItems: "center" },
   segmentItemOn: { backgroundColor: "#FFFFFF" },
   segmentText: { fontSize: 16, color: "#4A5A59" },
   segmentTextOn: { fontWeight: "700", color: "#0F2B2A" },
@@ -348,22 +353,27 @@ const s = StyleSheet.create({
   pickRoot: { flex: 1, justifyContent: "flex-end" },
   pickBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(6,38,37,0.34)" },
   pickSheet: {
-    backgroundColor: palette.bg1, borderTopLeftRadius: 22, borderTopRightRadius: 22,
-    paddingHorizontal: 18, paddingTop: 14,
+    borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 16, paddingTop: 10,
   },
+  pickHandle: { alignSelf: "center", width: 42, height: 5, borderRadius: 3, backgroundColor: "rgba(0,125,119,0.25)", marginBottom: 10 },
+  pickCloseBtn: {
+    width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.85)", borderWidth: 1, borderColor: "rgba(0,125,119,0.1)",
+  },
+  pickRowOn: { backgroundColor: "rgba(0,169,172,0.08)" },
   pickHeader: { flexDirection: "row", alignItems: "center", marginBottom: 10 },
   pickClose: { fontSize: 20, color: "#0F2B2A", width: 22 },
   pickTitle: { flex: 1, textAlign: "center", fontSize: 17, fontWeight: "700", color: "#0F2B2A" },
   pickSearch: {
-    borderWidth: 1, borderColor: "#D4E3E1", borderRadius: 10, paddingHorizontal: 12,
-    paddingVertical: 10, fontSize: 16, marginBottom: 8, backgroundColor: "#FFFFFF",
+    borderWidth: 1, borderColor: "rgba(0,125,119,0.12)", borderRadius: 14, paddingHorizontal: 14,
+    paddingVertical: 12, fontSize: 16, marginBottom: 10, backgroundColor: "rgba(255,255,255,0.85)",
     color: "#0F2B2A",
   },
   pickRow: {
-    flexDirection: "row", alignItems: "center", paddingVertical: 15,
-    borderBottomWidth: 1, borderBottomColor: "#E6EFEE",
+    flexDirection: "row", alignItems: "center", paddingVertical: 14, paddingHorizontal: 12, marginBottom: 6,
+    borderRadius: 16, backgroundColor: "rgba(255,255,255,0.7)", borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
   },
-  pickLabel: { fontSize: 17, color: "#0F2B2A", fontWeight: "600" },
+  pickLabel: { fontSize: 16, color: "#0F2B2A", fontWeight: "700" },
   pickLabelOn: { color: brand.tealDeep },
   pickSub: { fontSize: 13, color: "#7D9593", marginTop: 2 },
   pickRight: { fontSize: 15, color: "#37504E", marginLeft: 10 },

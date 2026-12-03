@@ -7,7 +7,9 @@
  * kept for the moments that need to stand out (a notification dot, "Schedule").
  */
 import React from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { BlurView } from "expo-blur";
+import FnbLogo from "./FnbLogo";
 import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { brand, palette } from "../theme";
@@ -111,21 +113,28 @@ export function FeatureRow({ icon, title, text, onPress, accent }) {
   return onPress ? <Pressable onPress={onPress}>{body}</Pressable> : body;
 }
 
-/** The glowing primary button ("Explore Integrations"). */
-export function GlowButton({ label, onPress, disabled, busy, style }) {
+/**
+ * Primary button: a clean deep-teal pill with a soft shadow. `tone="light"` is the quiet
+ * secondary (frosted white, teal text); `tone="orange"` is for the one action that must stand out.
+ */
+export function GlowButton({ label, onPress, disabled, busy, style, tone = "teal", icon }) {
   const off = disabled || busy;
+  const colors = tone === "orange" ? [brand.orange, brand.orangeDeep] : [brand.teal, brand.tealDeep];
+  if (tone === "light") {
+    return (
+      <Pressable onPress={off ? undefined : onPress}
+        style={({ pressed }) => [s.btnLight, off && { opacity: 0.5 }, pressed && !off && s.pressed, style]}>
+        {icon ? <Ionicons name={icon} size={18} color={brand.tealDeep} style={{ marginRight: 8 }} /> : null}
+        <Text style={s.btnLightText}>{busy ? "Working…" : label}</Text>
+      </Pressable>
+    );
+  }
   return (
-    <Pressable
-      onPress={off ? undefined : onPress}
-      style={({ pressed }) => [s.glowOuter, off && s.glowOff, pressed && !off && s.pressed, style]}
-    >
-      <LinearGradient
-        colors={off ? ["#9FCFCB", "#8CC2BE"] : [fx.heroFrom, brand.tealDeep]}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 0, y: 1 }}
-        style={s.glowInner}
-      >
-        <Text style={s.glowText}>{busy ? "Working…" : label}</Text>
+    <Pressable onPress={off ? undefined : onPress}
+      style={({ pressed }) => [s.btnWrap, off && s.btnOff, pressed && !off && s.pressed, style]}>
+      <LinearGradient colors={off ? ["#B7D9D8", "#A9CFCE"] : colors} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.btnInner}>
+        {busy ? <ActivityIndicator color="#FFFFFF" style={{ marginRight: 8 }} /> : icon ? <Ionicons name={icon} size={18} color="#FFFFFF" style={{ marginRight: 8 }} /> : null}
+        <Text style={s.btnText}>{busy ? "Please wait" : label}</Text>
       </LinearGradient>
     </Pressable>
   );
@@ -172,10 +181,10 @@ export function Avatar({ name, size = 72, style }) {
 }
 
 /** Light page header: avatar, greeting, and a round glass bell with an orange dot. */
-export function TopBar({ name, subtitle, unread, onBell, topInset = 0 }) {
+export function TopBar({ name, subtitle, unread, onBell, topInset = 0, logo = true }) {
   return (
     <View style={[s.topBar, { paddingTop: topInset + 10 }]}>
-      <Avatar name={name} size={42} />
+      {logo ? <FnbLogo size={42} /> : <Avatar name={name} size={42} />}
       <View style={{ flex: 1, marginLeft: 12 }}>
         <Text style={s.topHello} numberOfLines={1}>{subtitle}</Text>
         <Text style={s.topName} numberOfLines={1}>{name}</Text>
@@ -195,18 +204,23 @@ export function TopBar({ name, subtitle, unread, onBell, topInset = 0 }) {
   );
 }
 
-/** Horizontal chip strip used for sub-sections (Pay / Recipients / History…). */
+/** Segmented control on frosted glass; scrolls sideways when there are many sections. */
 export function ChipTabs({ items, value, onChange }) {
   return (
-    <View style={s.chips}>
-      {items.map((t) => {
-        const on = t.key === value;
-        return (
-          <Pressable key={t.key} onPress={() => onChange(t.key)} style={[s.chip, on && s.chipOn]}>
-            <Text style={[s.chipText, on && s.chipTextOn]}>{t.label}</Text>
-          </Pressable>
-        );
-      })}
+    <View style={s.segWrap}>
+      <View style={s.segGlass}>
+        <BlurView intensity={40} tint="light" style={StyleSheet.absoluteFill} />
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.segRow}>
+          {items.map((t) => {
+            const on = t.key === value;
+            return (
+              <Pressable key={t.key} onPress={() => onChange(t.key)} style={[s.seg, on && s.segOn]}>
+                <Text style={[s.segText, on && s.segTextOn]}>{t.label}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </View>
     </View>
   );
 }
@@ -304,9 +318,9 @@ const s = StyleSheet.create({
   lede: { fontSize: 15, lineHeight: 22, color: fx.inkSoft, marginTop: 10 },
 
   tile: {
-    backgroundColor: fx.tile,
+    backgroundColor: "rgba(230,246,245,0.85)",
     borderWidth: 1,
-    borderColor: "rgba(11,31,30,0.08)",
+    borderColor: "rgba(255,255,255,0.95)",
     alignItems: "center",
     justifyContent: "center",
     shadowColor: brand.tealDeep,
@@ -319,26 +333,18 @@ const s = StyleSheet.create({
   featureTitle: { fontSize: 20, fontWeight: "600", color: fx.ink, letterSpacing: -0.3 },
   featureText: { fontSize: 15, lineHeight: 21, color: fx.inkSoft, marginTop: 4 },
 
-  glowOuter: {
+  btnWrap: {
     borderRadius: 18,
-    padding: 3,
-    backgroundColor: "rgba(15,191,181,0.25)",
-    shadowColor: brand.teal,
-    shadowOpacity: 0.55,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: 8 },
-    elevation: 8,
+    shadowColor: "#00585A", shadowOpacity: 0.22, shadowRadius: 14, shadowOffset: { width: 0, height: 8 }, elevation: 6,
   },
-  glowOff: { shadowOpacity: 0, backgroundColor: "rgba(0,0,0,0.04)" },
-  glowInner: {
-    height: 52,
-    borderRadius: 15,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.35)",
+  btnOff: { shadowOpacity: 0, elevation: 0 },
+  btnInner: { height: 54, borderRadius: 18, alignItems: "center", justifyContent: "center", flexDirection: "row", paddingHorizontal: 20 },
+  btnText: { color: "#FFFFFF", fontSize: 16, fontWeight: "700", letterSpacing: 0.2 },
+  btnLight: {
+    height: 54, borderRadius: 18, alignItems: "center", justifyContent: "center", flexDirection: "row",
+    backgroundColor: "rgba(255,255,255,0.75)", borderWidth: 1, borderColor: "rgba(0,125,119,0.18)",
   },
-  glowText: { color: "#FFFFFF", fontSize: 16, fontWeight: "700", letterSpacing: 0.1 },
+  btnLightText: { color: brand.tealDeep, fontSize: 16, fontWeight: "700" },
 
   step: { marginBottom: 18 },
   stepRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" },
@@ -390,16 +396,17 @@ const s = StyleSheet.create({
     borderColor: "#FFFFFF",
   },
 
-  chips: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 16, paddingBottom: 6 },
-  chip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 12,
-    backgroundColor: "rgba(255,255,255,0.85)",
-    borderWidth: 1,
-    borderColor: "rgba(11,31,30,0.08)",
+  segWrap: { paddingHorizontal: 16, paddingBottom: 8 },
+  segGlass: {
+    borderRadius: 18, overflow: "hidden", backgroundColor: "rgba(255,255,255,0.55)",
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
   },
-  chipOn: { backgroundColor: brand.tealDeep, borderColor: brand.tealDeep },
-  chipText: { fontSize: 14, fontWeight: "600", color: fx.inkSoft },
-  chipTextOn: { color: "#FFFFFF" },
+  segRow: { padding: 4, gap: 4 },
+  seg: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 14 },
+  segOn: {
+    backgroundColor: "#FFFFFF",
+    shadowColor: "#00585A", shadowOpacity: 0.12, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 2,
+  },
+  segText: { fontSize: 14, fontWeight: "600", color: fx.inkSoft },
+  segTextOn: { color: brand.tealDeep, fontWeight: "800" },
 });

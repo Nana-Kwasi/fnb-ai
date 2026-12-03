@@ -22,7 +22,7 @@ import {
   onboardingVerifyPhone,
   openAccountStart,
 } from "../api";
-import { Screen } from "../components/Glass";
+import { GlassIconButton, Screen } from "../components/Glass";
 import { GlowButton, StepProgress, fx } from "../components/Fintech";
 import { brand } from "../theme";
 
@@ -37,9 +37,9 @@ function Shell({ title, onBack, children }) {
     <Screen>
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <View style={[s.head, { paddingTop: insets.top + 6 }]}>
-          <Pressable onPress={onBack} hitSlop={12}><Ionicons name="arrow-back" size={24} color={fx.ink} /></Pressable>
+          <GlassIconButton icon="arrow-back" onPress={onBack} label="Back" />
           <Text style={s.headTitle}>{title}</Text>
-          <View style={{ width: 24 }} />
+          <View style={{ width: 42 }} />
         </View>
         <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: insets.bottom + 30 }} keyboardShouldPersistTaps="handled">
           {children}

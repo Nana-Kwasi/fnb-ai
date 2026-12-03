@@ -955,6 +955,7 @@ export const qrPay = async (a, body) => {
   return post(a, "/api/qr/pay", { ...body, device_id });
 };
 export const qrReport = (a, payload, reason) => post(a, "/api/qr/report", { payload, reason });
+export const qrStatus = (a, payload) => coreRequest(a, `/api/qr/status?payload=${encodeURIComponent(payload)}`);
 
 export async function downloadOfficialStatement(authHeader, accountId, months = 3) {
   // POST (it charges the statement fee), so fetched directly rather than via downloadAsync.

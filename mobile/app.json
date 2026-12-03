@@ -10,11 +10,13 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.bankai.tester"
+      "bundleIdentifier": "com.bankai.tester",
+      "icon": "./assets/icon.png"
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#0f4c75"
+        "backgroundColor": "#FFFFFF",
+        "foregroundImage": "./assets/icon.png"
       },
       "package": "com.bankai.tester"
     },
@@ -49,6 +51,7 @@
           "recordAudioAndroid": false
         }
       ]
-    ]
+    ],
+    "icon": "./assets/icon.png"
   }
 }

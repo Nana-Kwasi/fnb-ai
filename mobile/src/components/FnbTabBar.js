@@ -1,23 +1,23 @@
 /**
- * Bottom tabs: Home · Cards · [Pay] · Settings · Me.
+ * Bottom tabs: Home · Cards · [Pay/Receive] · Settings · Me.
  *
- * A white bar docked to the bottom edge with a raised round First National Bank button in the
- * middle for the thing customers open the app to do — move money. The active tab is marked by
- * colour and weight rather than a pill. "Me" is the customer's own initials, with an orange
- * dot while they have unread notifications.
+ * A floating frosted-glass bar lifted off the bottom edge, with the middle button drawn in First
+ * National Bank's roundel style — teal ring, white gap, orange disc — and "fnb" kept inside it.
+ * The active tab gets a soft teal capsule behind its icon. "Me" is the customer's initials, with
+ * an orange dot while there are unread notifications.
  *
- * The bar sits in the layout rather than floating over it, so screens end above it and no list
- * loses its last row behind the bar.
+ * A screen can hide the bar (full-screen camera, keypad) with
+ * navigation.setOptions({ tabBarHidden: true }).
  */
 import React, { useCallback, useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
+import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { BlurView } from "expo-blur";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../context/AuthContext";
 import { getNotifications } from "../api";
 import { brand } from "../theme";
-import { fx, initialsOf } from "./Fintech";
+import { initialsOf } from "./Fintech";
 
 const ICONS = {
   Home: { on: "home", off: "home-outline" },
@@ -26,8 +26,11 @@ const ICONS = {
 };
 
 const ACTIVE = brand.tealDeep;
-const IDLE = "#6F8B89";
-const CENTER = 64;
+const IDLE = "#7A9492";
+const CENTER = 62;
+
+/** Extra bottom padding a scroll view needs so its last row clears the floating bar. */
+export const TAB_CLEARANCE = 120;
 
 export default function FnbTabBar({ state, descriptors, navigation }) {
   const insets = useSafeAreaInsets();
@@ -40,12 +43,9 @@ export default function FnbTabBar({ state, descriptors, navigation }) {
       const d = await getNotifications(authHeader, { limit: 1 });
       setUnread(Number(d.unread || 0));
     } catch {
-      /* the dot is a nicety; a failed check just leaves it as it was */
+      /* the dot is a nicety */
     }
   }, [authHeader]);
-
-  // On every tab change and once a minute, so reading notifications on one screen clears the
-  // dot by the time the customer looks down.
   useEffect(() => {
     refreshUnread();
   }, [refreshUnread, state.index]);
@@ -54,137 +54,148 @@ export default function FnbTabBar({ state, descriptors, navigation }) {
     return () => clearInterval(t);
   }, [refreshUnread]);
 
+  const focusedOptions = descriptors[state.routes[state.index].key]?.options || {};
+  if (focusedOptions.tabBarHidden) return null;
+
   return (
-    <View style={[s.bar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
-      {state.routes.map((route, index) => {
-        const { options } = descriptors[route.key];
-        const focused = state.index === index;
-        const label = options.tabBarLabel ?? options.title ?? route.name;
-        const color = focused ? ACTIVE : IDLE;
+    <View pointerEvents="box-none" style={[s.dock, { bottom: Math.max(insets.bottom - 6, 10) }]}>
+      <View style={s.bar}>
+        <View style={s.glassClip}>
+          <BlurView intensity={Platform.OS === "android" ? 30 : 70} tint="light" style={StyleSheet.absoluteFill} />
+          <View style={[StyleSheet.absoluteFill, s.glassTint]} />
+        </View>
+        {state.routes.map((route, index) => {
+          const { options } = descriptors[route.key];
+          const focused = state.index === index;
+          const label = options.tabBarLabel ?? options.title ?? route.name;
+          const color = focused ? ACTIVE : IDLE;
+          const onPress = () => {
+            const event = navigation.emit({ type: "tabPress", target: route.key, canPreventDefault: true });
+            if (!event.defaultPrevented) {
+              // Tapping Pay/Receive again returns it to its first screen.
+              navigation.navigate(route.name, focused && route.name === "Pay" ? { reset: Date.now() } : undefined);
+            }
+          };
 
-        const onPress = () => {
-          const event = navigation.emit({ type: "tabPress", target: route.key, canPreventDefault: true });
-          if (!focused && !event.defaultPrevented) navigation.navigate(route.name);
-        };
+          if (route.name === "Pay") {
+            return (
+              <Pressable key={route.key} onPress={onPress} accessibilityRole="button"
+                accessibilityLabel="Pay or receive" accessibilityState={focused ? { selected: true } : {}} style={s.item}>
+                <View style={s.centerLift}>
+                  <View style={s.ring}>
+                    <View style={s.gap}>
+                      <View style={s.disc}>
+                        <Text style={s.centerMark}>fnb</Text>
+                      </View>
+                    </View>
+                  </View>
+                </View>
+                <Text style={[s.label, { color, fontWeight: focused ? "800" : "600" }]} numberOfLines={1}>
+                  Pay/Receive
+                </Text>
+              </Pressable>
+            );
+          }
 
-        if (route.name === "Pay") {
           return (
-            <Pressable
-              key={route.key}
-              onPress={onPress}
-              accessibilityRole="button"
-              accessibilityLabel="Pay or transfer"
-              accessibilityState={focused ? { selected: true } : {}}
-              style={s.item}
-            >
-              <View style={s.centerLift}>
-                <LinearGradient
-                  colors={[fx.heroFrom, brand.teal, brand.tealDeep]}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={s.center}
-                >
-                  <Text style={s.centerMark}>fnb</Text>
-                </LinearGradient>
+            <Pressable key={route.key} onPress={onPress}
+              onLongPress={() => navigation.emit({ type: "tabLongPress", target: route.key })}
+              accessibilityRole="button" accessibilityLabel={String(label)}
+              accessibilityState={focused ? { selected: true } : {}} style={s.item}>
+              <View style={[s.iconPill, focused && s.iconPillOn]}>
+                {route.name === "Me" ? (
+                  <View style={[s.me, focused && s.meOn]}>
+                    <Text style={[s.meText, focused && { color: "#FFFFFF" }]}>{initialsOf(user?.username, "ME").slice(0, 2)}</Text>
+                    {unread > 0 ? <View style={s.meDot} /> : null}
+                  </View>
+                ) : (
+                  <Ionicons name={focused ? ICONS[route.name]?.on : ICONS[route.name]?.off} size={22} color={color} />
+                )}
               </View>
-              <Text style={[s.label, { color, fontWeight: focused ? "700" : "600" }]} numberOfLines={1}>
-                Pay/Transfer
-              </Text>
+              <Text style={[s.label, { color, fontWeight: focused ? "800" : "600" }]} numberOfLines={1}>{label}</Text>
             </Pressable>
           );
-        }
-
-        return (
-          <Pressable
-            key={route.key}
-            onPress={onPress}
-            onLongPress={() => navigation.emit({ type: "tabLongPress", target: route.key })}
-            accessibilityRole="button"
-            accessibilityLabel={String(label)}
-            accessibilityState={focused ? { selected: true } : {}}
-            style={s.item}
-          >
-            {route.name === "Me" ? (
-              <View style={[s.me, focused && s.meOn]}>
-                <Text style={s.meText}>{initialsOf(user?.username, "ME").slice(0, 2)}</Text>
-                {unread > 0 ? <View style={s.meDot} /> : null}
-              </View>
-            ) : (
-              <Ionicons
-                name={focused ? ICONS[route.name]?.on || "ellipse" : ICONS[route.name]?.off || "ellipse-outline"}
-                size={25}
-                color={color}
-              />
-            )}
-            <Text style={[s.label, { color, fontWeight: focused ? "700" : "600" }]} numberOfLines={1}>
-              {label}
-            </Text>
-          </Pressable>
-        );
-      })}
+        })}
+      </View>
     </View>
   );
 }
 
 const s = StyleSheet.create({
+  dock: { position: "absolute", left: 12, right: 12 },
   bar: {
     flexDirection: "row",
     alignItems: "flex-end",
-    backgroundColor: "#FFFFFF",
-    paddingTop: 8,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: "rgba(11,31,30,0.12)",
-    shadowColor: "#0B1F1E",
-    shadowOpacity: 0.06,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: -4 },
-    elevation: 12,
+    height: 72,
+    paddingBottom: 9,
+    borderRadius: 30,
+    shadowColor: "#00585A",
+    shadowOpacity: 0.2,
+    shadowRadius: 24,
+    shadowOffset: { width: 0, height: 12 },
+    elevation: 16,
   },
-  item: { flex: 1, alignItems: "center", justifyContent: "flex-end", gap: 4, minHeight: 52 },
-  label: { fontSize: 12, letterSpacing: 0.1 },
+  glassClip: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: 30,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.95)",
+  },
+  glassTint: { backgroundColor: "rgba(255,255,255,0.72)" },
+  item: { flex: 1, alignItems: "center", justifyContent: "flex-end", gap: 3 },
+  label: { fontSize: 11, letterSpacing: 0.1 },
+  iconPill: { width: 46, height: 30, borderRadius: 15, alignItems: "center", justifyContent: "center" },
+  iconPillOn: { backgroundColor: "rgba(0,169,172,0.13)" },
 
   centerLift: {
-    marginTop: -34,
-    width: CENTER + 8,
-    height: CENTER + 8,
-    borderRadius: (CENTER + 8) / 2,
-    backgroundColor: "#FFFFFF",
+    marginTop: -40,
+    marginBottom: 1,
+    width: CENTER + 10,
+    height: CENTER + 10,
+    borderRadius: (CENTER + 10) / 2,
+    backgroundColor: "rgba(255,255,255,0.95)",
     alignItems: "center",
     justifyContent: "center",
-    shadowColor: brand.tealDeep,
-    shadowOpacity: 0.3,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 10,
+    shadowColor: "#00585A",
+    shadowOpacity: 0.28,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 12,
   },
-  center: {
+  ring: {
     width: CENTER,
     height: CENTER,
     borderRadius: CENTER / 2,
+    backgroundColor: "#00A9AC",
     alignItems: "center",
     justifyContent: "center",
   },
-  centerMark: { color: "#FFFFFF", fontSize: 22, fontWeight: "900", letterSpacing: -0.8, fontStyle: "italic" },
+  gap: {
+    width: CENTER - 13,
+    height: CENTER - 13,
+    borderRadius: (CENTER - 13) / 2,
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  disc: {
+    width: CENTER - 17,
+    height: CENTER - 17,
+    borderRadius: (CENTER - 17) / 2,
+    backgroundColor: "#FA9D1E",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  centerMark: { color: "#0B0B0B", fontSize: 17, fontWeight: "900", letterSpacing: -0.6, fontStyle: "italic", marginTop: -1 },
 
   me: {
-    width: 27,
-    height: 27,
-    borderRadius: 14,
-    backgroundColor: "#CFE7E5",
-    alignItems: "center",
-    justifyContent: "center",
+    width: 26, height: 26, borderRadius: 13, backgroundColor: "#CFE7E5", alignItems: "center", justifyContent: "center",
   },
-  meOn: { borderWidth: 2, borderColor: ACTIVE },
-  meText: { fontSize: 11, fontWeight: "800", color: brand.tealDeep },
+  meOn: { backgroundColor: ACTIVE },
+  meText: { fontSize: 10.5, fontWeight: "800", color: brand.tealDeep },
   meDot: {
-    position: "absolute",
-    top: -2,
-    right: -3,
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: brand.orange,
-    borderWidth: 1.5,
-    borderColor: "#FFFFFF",
+    position: "absolute", top: -2, right: -3, width: 10, height: 10, borderRadius: 5,
+    backgroundColor: brand.orange, borderWidth: 1.5, borderColor: "#FFFFFF",
   },
 });
