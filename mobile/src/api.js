@@ -426,28 +426,67 @@ function gwBase() {
   return sameHostAs(defaultGateway);
 }
 
+let onDeviceRemoved = null;
+/** Called when the bank says this phone was removed from the account: the app signs out. */
+export function setOnDeviceRemoved(fn) {
+  onDeviceRemoved = fn;
+}
+
+let deviceHeaders = null;
+async function getDeviceHeaders() {
+  if (deviceHeaders) return deviceHeaders;
+  let id = null;
+  try {
+    id = await getOrCreateDeviceId();
+  } catch {
+    /* sent without it */
+  }
+  let name = "Phone";
+  try {
+    const { Platform } = require("react-native");
+    const Constants = require("expo-constants").default;
+    name = Constants?.deviceName || (Platform.OS === "ios" ? "iPhone" : "Android phone");
+  } catch {
+    /* default name */
+  }
+  deviceHeaders = id ? { "X-Device-Id": id, "X-Device-Name": String(name).slice(0, 60) } : {};
+  return deviceHeaders;
+}
+
 export async function coreRequest(authHeader, path, options = {}) {
   const headers = {
     "Content-Type": "application/json",
+    ...(authHeader ? await getDeviceHeaders() : {}),
     ...(authHeader ? { Authorization: authHeader } : {}),
     ...options.headers,
   };
   const res = await viaActiveHost(8001, path, { ...options, headers }, "core banking");
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && /removed from your account/i.test(String(data.detail || ""))) {
+    onDeviceRemoved?.();
+  }
   if (!res.ok) {
     const d = data.detail;
-    const msg = Array.isArray(d) ? (d[0]?.msg || d[0]) : d;
+    const msg = Array.isArray(d)
+      ? (d[0]?.msg || d[0])
+      : d && typeof d === "object"
+        ? d.message || d.code
+        : d;
     const err = new Error(msg || data.message || res.statusText);
     // A fraud refusal is a decision, not just a failure, and the screen needs to tell the two
     // apart: one offers verification, the other does not. Carried on the error so callers that
     // only want the message are unaffected.
     err.status = res.status;
+    if (d && typeof d === "object" && d.code) err.code = d.code;
     if (data.decision) {
       err.decision = data.decision;
       err.reasons = data.reasons || [];
       err.requiresVerification = !!data.requires_verification;
       err.underReview = !!data.under_review;
       err.transactionId = data.transaction_id || null;
+      err.otpRequired = !!data.otp_required;
+      err.otpSentBySms = !!data.otp_sent_by_sms;
+      err.coolingOffMinutes = data.cooling_off_minutes || null;
     }
     throw err;
   }
@@ -658,9 +697,24 @@ export async function payLocal(authHeader, body) {
   });
 }
 
-/** The customer confirms a payment fraud held. The bank sends it on their word. */
-export async function confirmHeldPayment(authHeader, transactionId) {
+/** The customer approves a held payment with the 6-digit code the bank sent them. */
+export async function confirmHeldPayment(authHeader, transactionId, otp) {
   return coreRequest(authHeader, `/api/payments/held/${encodeURIComponent(transactionId)}/confirm`, {
+    method: "POST",
+    body: JSON.stringify({ otp: otp || null }),
+  });
+}
+
+/** A fresh code for a held payment (sent by SMS and to notifications). */
+export async function resendHeldCode(authHeader, transactionId) {
+  return coreRequest(authHeader, `/api/payments/held/${encodeURIComponent(transactionId)}/otp/resend`, {
+    method: "POST",
+  });
+}
+
+/** Cancel a held payment, including one in its scam cooling-off. */
+export async function cancelHeldPayment(authHeader, transactionId) {
+  return coreRequest(authHeader, `/api/payments/held/${encodeURIComponent(transactionId)}/cancel`, {
     method: "POST",
   });
 }
@@ -700,3 +754,234 @@ export async function careMessages(apiKey, baseUrl, { since, before, limit, care
   if (!r.ok) throw new Error(data.detail || r.statusText);
   return data;
 }
+
+// ── Phase 1: dashboard, search, statements, beneficiaries, rails, cards, alerts ─────────────
+
+export async function getDashboard(authHeader) {
+  return coreRequest(authHeader, "/api/me/dashboard");
+}
+
+export async function searchTransactions(authHeader, { q = "", accountId = null, limit = 50 } = {}) {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (q) qs.set("q", q);
+  if (accountId) qs.set("account_id", accountId);
+  const data = await coreRequest(authHeader, `/api/me/transactions?${qs.toString()}`);
+  return data.transactions || [];
+}
+
+/**
+ * Download a month's PDF statement to the app's cache and return its local file URI, ready to
+ * hand to the share sheet (save to Files, email, print).
+ */
+export async function downloadStatement(authHeader, accountId, month) {
+  const FileSystem = require("expo-file-system/legacy");
+  const host = await activeHost();
+  const qs = month ? `?month=${encodeURIComponent(month)}` : "";
+  const url = `${host}:8001/api/statements/${encodeURIComponent(accountId)}${qs}`;
+  const dest = `${FileSystem.cacheDirectory}FNB-statement-${accountId}-${month || "current"}.pdf`;
+  const res = await FileSystem.downloadAsync(url, dest, { headers: { Authorization: authHeader } });
+  if (res.status !== 200) throw new Error(`Could not download the statement (${res.status})`);
+  return res.uri;
+}
+
+export async function updateRecipient(authHeader, recipientId, patch) {
+  return coreRequest(authHeader, `/api/recipients/${encodeURIComponent(recipientId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function quotePayment(authHeader, { recipient_id, amount, payment_type }) {
+  return coreRequest(authHeader, "/api/payments/quote", {
+    method: "POST",
+    body: JSON.stringify({ recipient_id, amount, payment_type: payment_type || null }),
+  });
+}
+
+export async function getReceipt(authHeader, transactionId) {
+  return coreRequest(authHeader, `/api/receipts/${encodeURIComponent(transactionId)}`);
+}
+
+export async function setCardControls(authHeader, cardId, controls) {
+  return coreRequest(authHeader, `/api/cards/${encodeURIComponent(cardId)}/controls`, {
+    method: "PATCH",
+    body: JSON.stringify(controls),
+  });
+}
+
+export async function replaceCard(authHeader, cardId) {
+  return coreRequest(authHeader, `/api/cards/${encodeURIComponent(cardId)}/replace`, { method: "POST" });
+}
+
+export async function getAlertSettings(authHeader) {
+  return coreRequest(authHeader, "/api/me/alerts");
+}
+
+export async function setAlertSettings(authHeader, incontact_threshold) {
+  return coreRequest(authHeader, "/api/me/alerts", {
+    method: "PUT",
+    body: JSON.stringify({ incontact_threshold }),
+  });
+}
+
+// ── Phase 2: prepaid, foreign currency, save & invest, letters, loans, finder ───────────────
+
+export const getPrepaidCatalogue = (authHeader) => coreRequest(authHeader, "/api/prepaid/catalogue");
+export const getPrepaidRecent = (authHeader) => coreRequest(authHeader, "/api/prepaid/recent");
+export const buyPrepaid = async (authHeader, body) => {
+  let device_id = null;
+  try {
+    device_id = await getOrCreateDeviceId();
+  } catch {
+    /* scored without it */
+  }
+  return coreRequest(authHeader, "/api/prepaid/buy", { method: "POST", body: JSON.stringify({ ...body, device_id }) });
+};
+
+export const getFxRates = (authHeader) => coreRequest(authHeader, "/api/fx/rates");
+export const quoteFx = (authHeader, body) =>
+  coreRequest(authHeader, "/api/fx/quote", { method: "POST", body: JSON.stringify(body) });
+export const convertFx = (authHeader, body) =>
+  coreRequest(authHeader, "/api/fx/convert", { method: "POST", body: JSON.stringify(body) });
+export const openFca = (authHeader, currency) =>
+  coreRequest(authHeader, "/api/accounts/open-fca", { method: "POST", body: JSON.stringify({ currency }) });
+
+export const getInvestmentProducts = (authHeader) => coreRequest(authHeader, "/api/investments/products");
+export const getInvestments = (authHeader) => coreRequest(authHeader, "/api/investments");
+export const openInvestment = (authHeader, body) =>
+  coreRequest(authHeader, "/api/investments", { method: "POST", body: JSON.stringify(body) });
+export const withdrawInvestment = (authHeader, id) =>
+  coreRequest(authHeader, `/api/investments/${encodeURIComponent(id)}/withdraw`, { method: "POST" });
+
+export const getLetters = (authHeader) => coreRequest(authHeader, "/api/letters");
+export const requestLetter = (authHeader, body) =>
+  coreRequest(authHeader, "/api/letters", { method: "POST", body: JSON.stringify(body) });
+export async function downloadLetter(authHeader, letterId) {
+  const FileSystem = require("expo-file-system/legacy");
+  const host = await activeHost();
+  const dest = `${FileSystem.cacheDirectory}FNB-letter-${letterId}.pdf`;
+  const res = await FileSystem.downloadAsync(
+    `${host}:8001/api/letters/${encodeURIComponent(letterId)}/pdf`, dest, { headers: { Authorization: authHeader } },
+  );
+  if (res.status !== 200) throw new Error(`Could not download the letter (${res.status})`);
+  return res.uri;
+}
+
+/** Platform calls (loans, finder): the bank API key plus the customer's app token. */
+async function appRequest(apiKey, careToken, path, options = {}) {
+  const res = await viaActiveHost(8000, `/api/v1/app${path}`, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...(apiKey ? { "X-API-Key": apiKey } : {}),
+      ...(careToken ? { Authorization: `Bearer ${careToken}` } : {}),
+      ...(options.headers || {}),
+    },
+  }, "the bank");
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const d = data.detail;
+    const msg = Array.isArray(d)
+      ? d[0]?.msg || d[0]
+      : d && typeof d === "object"
+        ? (d.reasons || []).join(" ") || d.message || d.code
+        : d;
+    throw new Error(msg || res.statusText);
+  }
+  return data;
+}
+
+export const findLocations = (apiKey, careToken, { kind, lat, lon, q } = {}) => {
+  const qs = new URLSearchParams();
+  if (kind) qs.set("kind", kind);
+  if (lat != null) qs.set("lat", String(lat));
+  if (lon != null) qs.set("lon", String(lon));
+  if (q) qs.set("q", q);
+  return appRequest(apiKey, careToken, `/locations?${qs.toString()}`);
+};
+export const getLoanProducts = (apiKey, careToken) => appRequest(apiKey, careToken, "/loan-products");
+export const quoteLoan = (apiKey, careToken, body) =>
+  appRequest(apiKey, careToken, "/loans/quote", { method: "POST", body: JSON.stringify(body) });
+export const applyLoan = (apiKey, careToken, body) =>
+  appRequest(apiKey, careToken, "/loans/apply", { method: "POST", body: JSON.stringify(body) });
+export const getLoanApplications = (apiKey, careToken) => appRequest(apiKey, careToken, "/loans/applications");
+
+// ── Phase 3: insights, rewards, insurance, service requests, notification preferences ───────
+
+export const getSpending = (authHeader, month) =>
+  coreRequest(authHeader, `/api/me/spending${month ? `?month=${encodeURIComponent(month)}` : ""}`);
+export const getRewards = (authHeader) => coreRequest(authHeader, "/api/me/rewards");
+export const getInsurance = (authHeader) => coreRequest(authHeader, "/api/insurance/products");
+export const getServiceRequests = (authHeader) => coreRequest(authHeader, "/api/service-requests");
+export const createServiceRequest = (authHeader, body) =>
+  coreRequest(authHeader, "/api/service-requests", { method: "POST", body: JSON.stringify(body) });
+export const getNotificationPrefs = (authHeader) => coreRequest(authHeader, "/api/me/notification-preferences");
+export const setNotificationPrefs = (authHeader, body) =>
+  coreRequest(authHeader, "/api/me/notification-preferences", { method: "PUT", body: JSON.stringify(body) });
+
+
+// ── Phase 4: standing orders, MoMo, cards, cheques, devices, statements, vouchers, onboarding, QR ──
+
+const post = (authHeader, path, body) =>
+  coreRequest(authHeader, path, { method: "POST", body: JSON.stringify(body || {}) });
+
+export const createStandingOrder = (a, body) => post(a, "/api/standing-orders", body);
+export const getWallets = (a) => coreRequest(a, "/api/momo/wallets");
+export const linkWallet = (a, body) => post(a, "/api/momo/wallets/link", body);
+export const confirmWallet = (a, body) => post(a, "/api/momo/wallets/confirm", body);
+export const unlinkWallet = (a, id) => coreRequest(a, `/api/momo/wallets/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const momoTopUp = (a, body) => post(a, "/api/momo/topup", body);
+export const requestCard = (a, body) => post(a, "/api/cards/request", body);
+export const pinStart = (a, cardId) => post(a, `/api/cards/${encodeURIComponent(cardId)}/pin/start`);
+export const pinComplete = (a, cardId, body) => post(a, `/api/cards/${encodeURIComponent(cardId)}/pin/complete`, body);
+export const getCheques = (a) => coreRequest(a, "/api/cheques");
+export const orderChequebook = (a, body) => post(a, "/api/cheques/book", body);
+export const stopCheque = (a, body) => post(a, "/api/cheques/stop", body);
+export const getDevices = (a) => coreRequest(a, "/api/me/devices");
+export const removeDevice = (a, id) => coreRequest(a, `/api/me/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const getVouchers = (a) => coreRequest(a, "/api/vouchers");
+export const createVoucher = (a, body) => post(a, "/api/vouchers", body);
+export const cancelVoucher = (a, id) => post(a, `/api/vouchers/${encodeURIComponent(id)}/cancel`);
+export const verifyDocument = (code) => coreRequest(null, `/api/verify/${encodeURIComponent(code)}`);
+export const qrRequest = (a, body) => post(a, "/api/qr/request", body);
+export const qrResolve = (a, payload) => post(a, "/api/qr/resolve", { payload });
+export const qrPay = async (a, body) => {
+  let device_id = null;
+  try {
+    device_id = await getOrCreateDeviceId();
+  } catch {
+    /* scored without it */
+  }
+  return post(a, "/api/qr/pay", { ...body, device_id });
+};
+export const qrReport = (a, payload, reason) => post(a, "/api/qr/report", { payload, reason });
+
+export async function downloadOfficialStatement(authHeader, accountId, months = 3) {
+  // POST (it charges the statement fee), so fetched directly rather than via downloadAsync.
+  const FileSystem = require("expo-file-system/legacy");
+  const res = await viaActiveHost(8001, `/api/statements/${encodeURIComponent(accountId)}/official?months=${months}`, {
+    method: "POST",
+    headers: { Authorization: authHeader, ...(await getDeviceHeaders()) },
+  }, "core banking");
+  if (!res.ok) {
+    const d = await res.json().catch(() => ({}));
+    throw new Error(d.detail || `Could not create the statement (${res.status})`);
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  const dest = `${FileSystem.cacheDirectory}FNB-official-${accountId}-${Date.now()}.pdf`;
+  await FileSystem.writeAsStringAsync(dest, btoa(bin), { encoding: FileSystem.EncodingType.Base64 });
+  return dest;
+}
+
+// Onboarding (no sign-in yet)
+export const openAccountStart = (body) => post(null, "/api/onboarding/open", body);
+export const onboardingResume = (id, resume_token) => post(null, `/api/onboarding/${id}/resume`, { resume_token });
+export const onboardingVerifyPhone = (id, body) => post(null, `/api/onboarding/${id}/verify-phone`, body);
+export const onboardingIdentity = (id, body) => post(null, `/api/onboarding/${id}/identity`, body);
+export const onboardingComplete = (id, body) => post(null, `/api/onboarding/${id}/complete`, body);
+export const enrolStart = (body) => post(null, "/api/onboarding/enrol", body);
+export const enrolComplete = (id, body) => post(null, `/api/onboarding/enrol/${id}/complete`, body);

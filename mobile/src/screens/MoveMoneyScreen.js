@@ -17,7 +17,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../context/AuthContext";
 import {
   cancelScheduledPayment,
+  cancelHeldPayment,
   confirmHeldPayment,
+  resendHeldCode,
+  quotePayment,
+  searchTransactions,
+  updateRecipient,
   createRecipient,
   deleteRecipient,
   getAccounts,
@@ -33,6 +38,10 @@ import { brand, palette } from "../theme";
 import NotificationsSheet from "../components/NotificationsSheet";
 import { AmountField, ListPickerSheet, SelectRow, WhenField, money } from "../components/Pickers";
 import FraudDecisionModal from "../components/FraudDecisionModal";
+import { Ionicons } from "@expo/vector-icons";
+import { Screen } from "../components/Glass";
+import { ChipTabs, GlowButton, IconTile, StepProgress, TopBar, fx } from "../components/Fintech";
+import { ReceiptSheet, TxRow } from "../components/Banking";
 import { openCare } from "../careOpener";
 
 /**
@@ -66,6 +75,8 @@ function asFraudDecision(e) {
     requiresVerification: !!e.requiresVerification,
     underReview: !!e.underReview,
     transactionId: e.transactionId || null,
+    otpSentBySms: !!e.otpSentBySms,
+    coolingOffMinutes: e.coolingOffMinutes || null,
   };
 }
 
@@ -94,6 +105,7 @@ export default function MoveMoneyScreen({ navigation }) {
   const [error, setError] = useState("");
 
   const [flow, setFlow] = useState(null); // "transfer" | "local" | "global"
+  const [receiptTx, setReceiptTx] = useState(null);
 
   const load = useCallback(
     async ({ silent = false } = {}) => {
@@ -130,44 +142,15 @@ export default function MoveMoneyScreen({ navigation }) {
   }, [navigation, load]);
 
   return (
-    <View style={st.root}>
-      <View style={[st.header, { paddingTop: insets.top + 8 }]}>
-        <View style={st.avatar}>
-          <Text style={st.avatarText}>
-            {String(user?.username || "FK").slice(0, 2).toUpperCase()}
-          </Text>
-        </View>
-        <View style={{ flex: 1, marginLeft: 12 }}>
-          <Text style={st.name} numberOfLines={1}>
-            {String(user?.username || "").toUpperCase()}
-          </Text>
-          <Text style={st.segment}>Personal</Text>
-        </View>
-        <Pressable onPress={() => setNotesOpen(true)} hitSlop={10} style={st.bell}>
-          <Text style={st.bellGlyph}>🔔</Text>
-          {unread > 0 ? <View style={st.dot} /> : null}
-        </Pressable>
-      </View>
-
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={st.tabStrip}
-        contentContainerStyle={st.tabStripContent}
-      >
-        {TABS.map((t) => {
-          const on = t.key === tab;
-          return (
-            <Pressable
-              key={t.key}
-              onPress={() => setTab(t.key)}
-              style={[st.tab, on && st.tabOn]}
-            >
-              <Text style={[st.tabText, on && st.tabTextOn]}>{t.label}</Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+    <Screen>
+      <TopBar
+        topInset={insets.top}
+        name={String(user?.username || "").toUpperCase()}
+        subtitle="Pay & transfer"
+        unread={unread}
+        onBell={() => setNotesOpen(true)}
+      />
+      <ChipTabs items={TABS} value={tab} onChange={setTab} />
 
       {loading ? (
         <View style={st.loading}>
@@ -187,7 +170,7 @@ export default function MoveMoneyScreen({ navigation }) {
       ) : tab === "scheduled" ? (
         <ScheduledTab authHeader={authHeader} insets={insets} />
       ) : tab === "history" ? (
-        <HistoryTab accounts={accounts} insets={insets} />
+        <HistoryTab accounts={accounts} insets={insets} authHeader={authHeader} onOpenReceipt={setReceiptTx} />
       ) : (
         <RecipientsTab
           authHeader={authHeader}
@@ -202,10 +185,11 @@ export default function MoveMoneyScreen({ navigation }) {
         visible={flow === "transfer"}
         authHeader={authHeader}
         accounts={accounts}
-        onClose={(moved, stopped) => {
+        onClose={(moved, stopped, receiptId) => {
           setFlow(null);
           if (stopped) setFraud(stopped);
           if (moved) load({ silent: true });
+          if (receiptId) setReceiptTx(receiptId);
         }}
       />
       <LocalPaymentSheet
@@ -215,10 +199,11 @@ export default function MoveMoneyScreen({ navigation }) {
         accounts={accounts}
         recipients={recipients}
         reference={reference}
-        onClose={(moved, stopped) => {
+        onClose={(moved, stopped, receiptId) => {
           setFlow(null);
           if (stopped) setFraud(stopped);
           if (moved) load({ silent: true });
+          if (receiptId) setReceiptTx(receiptId);
         }}
       />
       <LocalPaymentSheet
@@ -228,10 +213,11 @@ export default function MoveMoneyScreen({ navigation }) {
         accounts={accounts}
         recipients={recipients}
         reference={reference}
-        onClose={(moved, stopped) => {
+        onClose={(moved, stopped, receiptId) => {
           setFlow(null);
           if (stopped) setFraud(stopped);
           if (moved) load({ silent: true });
+          if (receiptId) setReceiptTx(receiptId);
         }}
       />
 
@@ -240,19 +226,45 @@ export default function MoveMoneyScreen({ navigation }) {
         decision={fraud}
         confirmState={confirmState}
         onClose={() => {
-          const wasSent = confirmState?.state === "sent";
+          const wasSent = confirmState?.state === "sent" || confirmState?.state === "cooling";
           setFraud(null);
           setConfirmState(null);
           if (wasSent) load({ silent: true });
         }}
-        onConfirm={async () => {
+        onConfirm={async (otp) => {
           if (!fraud?.transactionId) return;
           setConfirmState({ state: "sending" });
           try {
-            await confirmHeldPayment(authHeader, fraud.transactionId);
-            setConfirmState({ state: "sent" });
+            const res = await confirmHeldPayment(authHeader, fraud.transactionId, otp);
+            if (res?.status === "COOLING_OFF") {
+              setConfirmState({ state: "cooling", sendAt: res.send_at, minutes: res.cooling_off_minutes });
+            } else {
+              setConfirmState({ state: "sent" });
+            }
           } catch (e) {
-            setConfirmState({ state: "error", message: e?.message || "We couldn't send it. Please try again." });
+            const locked = e?.code === "OTP_LOCKED";
+            setConfirmState({
+              state: locked ? "cancelled" : "code",
+              message: e?.message || "We couldn't approve it. Please try again.",
+            });
+          }
+        }}
+        onResend={async () => {
+          if (!fraud?.transactionId) return;
+          try {
+            await resendHeldCode(authHeader, fraud.transactionId);
+            setConfirmState({ state: "code", message: "", notice: "We've sent you a new code." });
+          } catch (e) {
+            setConfirmState({ state: "code", message: e?.message || "Couldn't send a new code." });
+          }
+        }}
+        onCancelPayment={async () => {
+          if (!fraud?.transactionId) return;
+          try {
+            await cancelHeldPayment(authHeader, fraud.transactionId);
+            setConfirmState({ state: "cancelled", message: "" });
+          } catch (e) {
+            setConfirmState((prev) => ({ ...(prev || {}), message: e?.message || "Couldn't cancel it." }));
           }
         }}
         onGetHelp={() => {
@@ -268,6 +280,13 @@ export default function MoveMoneyScreen({ navigation }) {
         }}
       />
 
+      <ReceiptSheet
+        visible={!!receiptTx}
+        authHeader={authHeader}
+        transactionId={receiptTx}
+        onClose={() => setReceiptTx(null)}
+      />
+
       <NotificationsSheet
         visible={notesOpen}
         authHeader={authHeader}
@@ -277,22 +296,23 @@ export default function MoveMoneyScreen({ navigation }) {
         }}
         onChanged={() => load({ silent: true })}
       />
-    </View>
+    </Screen>
   );
 }
 
 // ── Pay & transfer ──────────────────────────────────────────────────────────────────────────
 
+const GLYPH_ICONS = { "↗": "swap-horizontal-outline", "⇢": "send-outline", "🌐": "globe-outline", "🌍": "earth-outline" };
+
 function ActionRow({ glyph, title, subtitle, onPress }) {
   return (
-    <Pressable style={st.action} onPress={onPress}>
-      <View style={st.actionIcon}>
-        <Text style={st.actionGlyph}>{glyph}</Text>
-      </View>
+    <Pressable style={({ pressed }) => [st.action, pressed && { opacity: 0.8 }]} onPress={onPress}>
+      <IconTile icon={GLYPH_ICONS[glyph] || "arrow-forward-outline"} size={48} style={{ marginRight: 14 }} />
       <View style={{ flex: 1 }}>
         <Text style={st.actionTitle}>{title}</Text>
         <Text style={st.actionSub}>{subtitle}</Text>
       </View>
+      <Ionicons name="chevron-forward" size={18} color={fx.inkSoft} />
     </Pressable>
   );
 }
@@ -366,42 +386,45 @@ function OtherActions({ onOpen, insets }) {
 
 // ── Transfer between own accounts ───────────────────────────────────────────────────────────
 
-function SheetShell({ visible, title, onClose, children, footer }) {
+const STEP_TITLES = ["Choose who", "Enter amount", "Review & send"];
+
+function SheetShell({ visible, title, onClose, children, footer, step }) {
   const insets = useSafeAreaInsets();
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={() => onClose(false)}>
-      <KeyboardAvoidingView
-        style={{ flex: 1, backgroundColor: palette.bg1 }}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-      >
-        <View style={[st.sheetHeader, { paddingTop: insets.top + 6 }]}>
-          <Pressable onPress={() => onClose(false)} hitSlop={12}>
-            <Text style={st.sheetClose}>✕</Text>
-          </Pressable>
-          <Text style={st.sheetTitle}>{title}</Text>
-          <View style={{ width: 22 }} />
-        </View>
-        <ScrollView
-          contentContainerStyle={[st.sheetBody, { paddingBottom: 30 }]}
-          keyboardShouldPersistTaps="handled"
+      <Screen>
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
         >
-          {children}
-        </ScrollView>
-        <View style={[st.sheetFooter, { paddingBottom: insets.bottom + 12 }]}>{footer}</View>
-      </KeyboardAvoidingView>
+          <View style={[st.sheetHeader, { paddingTop: insets.top + 6 }]}>
+            <Pressable onPress={() => onClose(false)} hitSlop={12} accessibilityLabel="Back">
+              <Ionicons name="arrow-back" size={24} color={fx.ink} />
+            </Pressable>
+            <Text style={st.sheetTitle}>{title}</Text>
+            <View style={{ width: 24 }} />
+          </View>
+          <ScrollView
+            contentContainerStyle={[st.sheetBody, { paddingBottom: 30 }]}
+            keyboardShouldPersistTaps="handled"
+          >
+            {step ? <StepProgress title={STEP_TITLES[step - 1]} step={step} total={3} /> : null}
+            {children}
+          </ScrollView>
+          <View style={[st.sheetFooter, { paddingBottom: insets.bottom + 12 }]}>{footer}</View>
+        </KeyboardAvoidingView>
+      </Screen>
     </Modal>
   );
 }
 
+function last4(v) {
+  const d = String(v || "").replace(/\s/g, "");
+  return d ? `•••• ${d.slice(-4)}` : "";
+}
+
 function PrimaryButton({ label, onPress, disabled, busy }) {
-  return (
-    <Pressable
-      onPress={disabled || busy ? undefined : onPress}
-      style={[st.primary, (disabled || busy) && st.primaryOff]}
-    >
-      <Text style={st.primaryText}>{busy ? "Working…" : label}</Text>
-    </Pressable>
-  );
+  return <GlowButton label={label} onPress={onPress} disabled={disabled} busy={busy} />;
 }
 
 function TransferSheet({ visible, authHeader, accounts, onClose }) {
@@ -448,13 +471,12 @@ function TransferSheet({ visible, authHeader, accounts, onClose }) {
         my_reference: ref || null,
         when,
       });
-      Alert.alert(
-        res.status === "SCHEDULED" ? "Transfer scheduled" : "Transfer done",
-        res.status === "SCHEDULED"
-          ? `${money(amount, currency)} will move on ${String(res.run_on).slice(0, 10)}.`
-          : `${money(amount, currency)} moved. New balance ${money(res.from_balance, currency)}.`,
-      );
-      onClose(true);
+      if (res.status === "SCHEDULED") {
+        Alert.alert("Transfer scheduled", `${money(amount, currency)} will move on ${String(res.run_on).slice(0, 10)}.`);
+        onClose(true);
+      } else {
+        onClose(true, null, res.transaction_id);
+      }
     } catch (e) {
       const stopped = asFraudDecision(e);
       if (stopped) {
@@ -475,6 +497,7 @@ function TransferSheet({ visible, authHeader, accounts, onClose }) {
       visible={visible}
       title="Make a transfer"
       onClose={onClose}
+      step={review ? 3 : from && to ? 2 : 1}
       footer={
         review ? (
           <PrimaryButton label="Confirm and send" busy={busy} onPress={submit} />
@@ -524,7 +547,14 @@ function TransferSheet({ visible, authHeader, accounts, onClose }) {
             />
           </View>
 
-          <AmountField currency={currency} value={amount} onChange={setAmount} />
+          <AmountField
+            currency={currency}
+            value={amount}
+            onChange={setAmount}
+            available={from ? byId(from)?.balance : undefined}
+            recipientName={to ? byId(to)?.name || byId(to)?.product_name : undefined}
+            recipientSub={to ? `Transferring to ${last4(to)}` : undefined}
+          />
           {short ? (
             <Text style={st.formError}>
               There is not enough in {byId(from)?.product_name} for that.
@@ -533,7 +563,7 @@ function TransferSheet({ visible, authHeader, accounts, onClose }) {
 
           <WhenField value={when} onChange={setWhen} />
 
-          <Text style={st.fieldLabel}>Your reference (optional)</Text>
+          <Text style={st.fieldLabel}>Add a note (optional)</Text>
           <TextInput
             style={st.input}
             value={ref}
@@ -592,8 +622,28 @@ function LocalPaymentSheet({ visible, global: isGlobal, authHeader, accounts, re
   const byId = (id) => accounts.find((a) => a.account_id === id);
   const rcpById = (id) => recipients.find((r) => r.recipient_id === id);
   const currency = byId(from)?.currency || "GHS";
+  const [quote, setQuote] = useState(null);
+  useEffect(() => {
+    if (!rcp || !(amount > 0)) {
+      setQuote(null);
+      return undefined;
+    }
+    let cancelled = false;
+    const t = setTimeout(() => {
+      quotePayment(authHeader, { recipient_id: rcp, amount, payment_type: payType })
+        .then((q) => !cancelled && setQuote(q))
+        .catch(() => !cancelled && setQuote(null));
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [rcp, amount, payType, authHeader]);
+  const railLabel = (reference.payment_rails || []).find((r) => r.key === payType)?.label || null;
+  const defaultRailText = quote?.rail_label || "chosen for this recipient";
+  const fee = Number(quote?.fee || 0);
   const ready = from && rcp && amount > 0 && (!isGlobal || purpose);
-  const short = ready && when === "now" && Number(byId(from)?.balance || 0) < amount;
+  const short = ready && when === "now" && Number(byId(from)?.balance || 0) < amount + fee;
 
   const submit = async () => {
     setBusy(true);
@@ -609,13 +659,12 @@ function LocalPaymentSheet({ visible, global: isGlobal, authHeader, accounts, re
         purpose_category: purpose,
         when,
       });
-      Alert.alert(
-        res.status === "SCHEDULED" ? "Payment scheduled" : "Payment sent",
-        res.status === "SCHEDULED"
-          ? `${money(amount, currency)} to ${rcpById(rcp)?.name} on ${String(res.run_on).slice(0, 10)}.`
-          : `${money(amount, currency)} sent to ${res.recipient}. New balance ${money(res.balance, currency)}.`,
-      );
-      onClose(true);
+      if (res.status === "SCHEDULED") {
+        Alert.alert("Payment scheduled", `${money(amount, currency)} to ${rcpById(rcp)?.name} on ${String(res.run_on).slice(0, 10)}.`);
+        onClose(true);
+      } else {
+        onClose(true, null, res.transaction_id);
+      }
     } catch (e) {
       const stopped = asFraudDecision(e);
       if (stopped) {
@@ -636,6 +685,7 @@ function LocalPaymentSheet({ visible, global: isGlobal, authHeader, accounts, re
       visible={visible}
       title={isGlobal ? "Global payment" : "Local payment"}
       onClose={onClose}
+      step={review ? 3 : from && rcp ? 2 : 1}
       footer={
         review ? (
           <PrimaryButton label="Confirm and send" busy={busy} onPress={submit} />
@@ -658,10 +708,12 @@ function LocalPaymentSheet({ visible, global: isGlobal, authHeader, accounts, re
             ["Their bank", rcpById(rcp)?.bank_name],
             ["Account", rcpById(rcp)?.account_number],
             ["Amount", money(amount, currency)],
+            ["Sent by", quote ? `${quote.rail_label} (${quote.eta})` : "—"],
+            ["Fee", fee ? money(fee, currency) : "Free"],
+            ["Total", money(amount + fee, currency)],
             ["When", when === "now" ? "Immediately" : `On ${when}`],
             ["Your reference", mine || "—"],
             ["Their reference", theirs || "—"],
-            ...(payType ? [["Payment type", payType]] : []),
             ...(isGlobal ? [["Purpose", purpose || "—"]] : []),
           ]}
           onEdit={() => setReview(false)}
@@ -690,7 +742,16 @@ function LocalPaymentSheet({ visible, global: isGlobal, authHeader, accounts, re
             />
           </View>
 
-          <AmountField currency={currency} value={amount} onChange={setAmount} />
+          <AmountField
+            currency={currency}
+            value={amount}
+            onChange={setAmount}
+            available={from ? byId(from)?.balance : undefined}
+            recipientName={rcp ? rcpById(rcp)?.name : undefined}
+            recipientSub={
+              rcp ? `${rcpById(rcp)?.bank_name || "Transferring to"} ${last4(rcpById(rcp)?.account_number)}` : undefined
+            }
+          />
           {short ? (
             <Text style={st.formError}>
               There is not enough in {byId(from)?.product_name} for that.
@@ -709,11 +770,16 @@ function LocalPaymentSheet({ visible, global: isGlobal, authHeader, accounts, re
 
           <View style={st.card}>
             <SelectRow
-              label="Payment type"
-              value={payType}
-              placeholder="Please select a payment type"
+              label="Payment rail"
+              value={railLabel}
+              placeholder={rcp ? `Default: ${defaultRailText}` : "Choose GIP, mobile money, ACH or RTGS"}
               onPress={() => setPicking("type")}
             />
+            {quote && amount > 0 ? (
+              <Text style={st.hint}>
+                {quote.rail_label} · {quote.eta} · fee {quote.fee ? money(quote.fee, currency) : "free"}
+              </Text>
+            ) : null}
           </View>
 
           {isGlobal ? (
@@ -759,8 +825,10 @@ function LocalPaymentSheet({ visible, global: isGlobal, authHeader, accounts, re
       />
       <ListPickerSheet
         visible={picking === "type"}
-        title="Payment type"
-        options={(reference.payment_types || []).map((t) => ({ key: t, label: t }))}
+        title="How should it travel?"
+        options={(reference.payment_rails || []).map((r) => ({
+          key: r.key, label: r.label, sub: r.eta, right: r.fee_text,
+        }))}
         selectedKey={payType}
         onPick={(o) => setPayType(o.key)}
         onClose={() => setPicking(null)}
@@ -890,6 +958,31 @@ function AddRecipientSheet({ visible, authHeader, banks, onClose }) {
 function RecipientsTab({ authHeader, recipients, banks, insets, onChanged }) {
   const [addOpen, setAddOpen] = useState(false);
 
+  const favourite = async (r) => {
+    try {
+      await updateRecipient(authHeader, r.recipient_id, { is_favourite: !r.is_favourite });
+      onChanged?.();
+    } catch (e) {
+      Alert.alert("Could not update", e?.message || "Try again");
+    }
+  };
+
+  const rename = (r) =>
+    Alert.prompt?.(
+      "Nickname",
+      `A name you'll recognise for ${r.name}. Their account details don't change.`,
+      async (text) => {
+        try {
+          await updateRecipient(authHeader, r.recipient_id, { nickname: text || "" });
+          onChanged?.();
+        } catch (e) {
+          Alert.alert("Could not save", e?.message || "Try again");
+        }
+      },
+      "plain-text",
+      r.nickname || "",
+    );
+
   const remove = (r) =>
     Alert.alert("Remove recipient?", `${r.name} will be taken off your list. No money is affected.`, [
       { text: "Keep", style: "cancel" },
@@ -923,13 +1016,19 @@ function RecipientsTab({ authHeader, recipients, banks, insets, onChanged }) {
           {recipients.map((r, i) => (
             <Pressable
               key={r.recipient_id}
+              onPress={() => rename(r)}
               onLongPress={() => remove(r)}
               style={[st.rcpRow, i > 0 && st.reviewRowDivided]}
             >
-              <View style={{ flex: 1 }}>
-                <Text style={st.rcpName}>{r.name}</Text>
+              <Pressable onPress={() => favourite(r)} hitSlop={10} style={st.star}
+                accessibilityLabel={r.is_favourite ? "Remove from favourites" : "Add to favourites"}>
+                <Ionicons name={r.is_favourite ? "star" : "star-outline"} size={20}
+                  color={r.is_favourite ? brand.orange : fx.inkSoft} />
+              </Pressable>
+              <View style={{ flex: 1, marginLeft: 6 }}>
+                <Text style={st.rcpName}>{r.nickname || r.name}</Text>
                 <Text style={st.rcpSub}>
-                  {r.bank_name} · {r.account_number}
+                  {r.nickname ? `${r.name} · ` : ""}{r.bank_name} · {r.account_number}
                 </Text>
               </View>
               {r.last_paid_at ? (
@@ -941,7 +1040,9 @@ function RecipientsTab({ authHeader, recipients, banks, insets, onChanged }) {
           ))}
         </View>
       )}
-      {recipients.length ? <Text style={st.hint}>Press and hold a recipient to remove them.</Text> : null}
+      {recipients.length ? (
+        <Text style={st.hint}>Tap a recipient to give them a nickname, the star to make them a favourite, or press and hold to remove them.</Text>
+      ) : null}
 
       <AddRecipientSheet
         visible={addOpen}
@@ -1055,11 +1156,12 @@ function ScheduledTab({ authHeader, insets }) {
 
 // ── History ─────────────────────────────────────────────────────────────────────────────────
 
-function HistoryTab({ accounts, insets }) {
+function HistoryTab({ accounts, insets, authHeader, onOpenReceipt }) {
   const [account, setAccount] = useState(accounts[0]?.account_id || null);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [picking, setPicking] = useState(false);
+  const [q, setQ] = useState("");
 
   useEffect(() => {
     if (!account && accounts[0]) setAccount(accounts[0].account_id);
@@ -1069,19 +1171,23 @@ function HistoryTab({ accounts, insets }) {
     if (!account) return;
     let cancelled = false;
     setLoading(true);
-    getTransactions(account, 60)
-      .then((tx) => !cancelled && setRows(tx))
-      .catch(() => !cancelled && setRows([]))
-      .finally(() => !cancelled && setLoading(false));
+    const t = setTimeout(() => {
+      searchTransactions(authHeader, { q: q.trim(), accountId: account, limit: 100 })
+        .then((tx) => !cancelled && setRows(tx))
+        .catch(() => !cancelled && setRows([]))
+        .finally(() => !cancelled && setLoading(false));
+    }, q ? 300 : 0);
     return () => {
       cancelled = true;
+      clearTimeout(t);
     };
-  }, [account]);
+  }, [account, q, authHeader]);
 
   const current = accounts.find((a) => a.account_id === account);
 
   return (
-    <ScrollView contentContainerStyle={[st.body, { paddingBottom: insets.bottom + 150 }]}>
+    <ScrollView contentContainerStyle={[st.body, { paddingBottom: insets.bottom + 40 }]}
+      keyboardShouldPersistTaps="handled">
       <View style={st.card}>
         <SelectRow
           label="Account"
@@ -1089,6 +1195,16 @@ function HistoryTab({ accounts, insets }) {
           placeholder="Select account"
           onPress={() => setPicking(true)}
         />
+        <View style={st.searchBox}>
+          <Ionicons name="search" size={17} color={fx.inkSoft} />
+          <TextInput
+            style={st.searchInput}
+            value={q}
+            onChangeText={setQ}
+            placeholder="Search payee, reference or amount"
+            placeholderTextColor="#9BB3B1"
+          />
+        </View>
       </View>
 
       {loading ? (
@@ -1096,26 +1212,12 @@ function HistoryTab({ accounts, insets }) {
           <ActivityIndicator color={brand.tealDeep} />
         </View>
       ) : rows.length === 0 ? (
-        <Text style={st.note}>No transactions on this account yet.</Text>
+        <Text style={st.note}>{q ? "Nothing matches that search." : "No transactions on this account yet."}</Text>
       ) : (
         <View style={st.card}>
-          {rows.map((t, i) => {
-            const amt = Number(t.amount || 0);
-            return (
-              <View key={`${t.transaction_id}-${i}`} style={[st.rcpRow, i > 0 && st.reviewRowDivided]}>
-                <View style={{ flex: 1 }}>
-                  <Text style={st.rcpName}>{t.merchant || t.type || "Transaction"}</Text>
-                  <Text style={st.rcpSub}>
-                    {String(t.at || "").slice(0, 10)}
-                    {t.status ? ` · ${t.status}` : ""}
-                  </Text>
-                </View>
-                <Text style={[st.rcpName, amt < 0 ? st.outAmount : st.inAmount]}>
-                  {amt < 0 ? "−" : "+"} {money(Math.abs(amt), t.currency || current?.currency)}
-                </Text>
-              </View>
-            );
-          })}
+          {rows.map((t, i) => (
+            <TxRow key={`${t.transaction_id}-${i}`} t={t} onPress={() => onOpenReceipt?.(t.transaction_id)} />
+          ))}
         </View>
       )}
 
@@ -1135,54 +1237,29 @@ function HistoryTab({ accounts, insets }) {
 }
 
 const st = StyleSheet.create({
-  root: { flex: 1, backgroundColor: palette.bg1 },
-
-  header: {
-    flexDirection: "row", alignItems: "center", paddingHorizontal: 18,
-    paddingBottom: 12, backgroundColor: "#04605C",
-  },
-  avatar: {
-    width: 46, height: 46, borderRadius: 23, backgroundColor: "#D9DEDE",
-    alignItems: "center", justifyContent: "center",
-  },
-  avatarText: { fontSize: 15, fontWeight: "700", color: "#3D4F4E" },
-  name: { color: "#FFFFFF", fontSize: 19, fontWeight: "800" },
-  segment: { color: "rgba(255,255,255,0.78)", fontSize: 13, marginTop: 1 },
-  bell: { padding: 6 },
-  bellGlyph: { fontSize: 20 },
-  dot: {
-    position: "absolute", top: 4, right: 4, width: 9, height: 9,
-    borderRadius: 5, backgroundColor: brand.orange,
-  },
-
-  tabStrip: { backgroundColor: "#04605C", flexGrow: 0 },
-  tabStripContent: { paddingHorizontal: 12, paddingBottom: 12, gap: 6 },
-  tab: { paddingHorizontal: 16, paddingVertical: 9, borderRadius: 10 },
-  tabOn: { backgroundColor: "#FFFFFF" },
-  tabText: { color: "rgba(255,255,255,0.85)", fontSize: 15, fontWeight: "600" },
-  tabTextOn: { color: brand.tealDeep, fontWeight: "700" },
-
   body: { padding: 16 },
+  searchBox: {
+    flexDirection: "row", alignItems: "center", gap: 8, marginTop: 12, paddingHorizontal: 12,
+    height: 44, borderRadius: 14, backgroundColor: "#F4FAF9",
+  },
+  searchInput: { flex: 1, fontSize: 15, color: fx.ink },
+  star: { paddingHorizontal: 6, paddingVertical: 4 },
   loading: { paddingVertical: 48, alignItems: "center" },
   errorBox: { margin: 16, padding: 16, borderRadius: 14, backgroundColor: "#FFF3EC" },
   errorText: { color: "#A8521A" },
   retry: { color: brand.tealDeep, fontWeight: "700", marginTop: 8 },
 
-  groupLabel: { fontSize: 15, color: "#4A6B69", marginBottom: 10, marginTop: 4 },
+  groupLabel: { fontSize: 14, fontWeight: "700", color: fx.inkSoft, marginBottom: 10, marginTop: 4 },
   card: {
-    backgroundColor: "#FFFFFF", borderRadius: 16, padding: 18, marginBottom: 18,
-    shadowColor: "#0A3E3B", shadowOpacity: 0.05, shadowRadius: 10,
-    shadowOffset: { width: 0, height: 3 }, elevation: 2,
+    backgroundColor: "rgba(255,255,255,0.88)", borderRadius: 24, padding: 16, marginBottom: 18,
+    borderWidth: 1, borderColor: "rgba(255,255,255,1)",
+    shadowColor: brand.tealDeep, shadowOpacity: 0.08, shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 }, elevation: 3,
   },
   divider: { height: 1, backgroundColor: "#EFF5F4", marginVertical: 4 },
 
   action: { flexDirection: "row", alignItems: "center", paddingVertical: 12 },
-  actionIcon: {
-    width: 48, height: 48, borderRadius: 12, backgroundColor: "#A8C4C2",
-    alignItems: "center", justifyContent: "center", marginRight: 14,
-  },
-  actionGlyph: { fontSize: 20, color: "#0F2B2A" },
-  actionTitle: { fontSize: 17, fontWeight: "700", color: "#0F2B2A" },
+  actionTitle: { fontSize: 17, fontWeight: "700", color: fx.ink },
   actionSub: { fontSize: 14, color: "#5C7A78", marginTop: 2 },
 
   arrowRow: { flexDirection: "row", alignItems: "center", marginVertical: 8 },
@@ -1195,8 +1272,8 @@ const st = StyleSheet.create({
 
   fieldLabel: { fontSize: 17, fontWeight: "700", color: "#0F2B2A", marginTop: 18, marginBottom: 8 },
   input: {
-    borderWidth: 1, borderColor: "#C9D9D7", borderRadius: 10, paddingHorizontal: 14,
-    paddingVertical: 14, fontSize: 16, color: "#0F2B2A", backgroundColor: "#FFFFFF",
+    borderWidth: 1, borderColor: "rgba(11,31,30,0.08)", borderRadius: 18, paddingHorizontal: 16,
+    paddingVertical: 18, fontSize: 16, color: fx.ink, backgroundColor: "rgba(255,255,255,0.92)",
     justifyContent: "center",
   },
   inputText: { fontSize: 16, color: "#0F2B2A" },
@@ -1206,13 +1283,12 @@ const st = StyleSheet.create({
   note: { fontSize: 14, color: "#5C7A78", lineHeight: 20, paddingVertical: 20 },
 
   sheetHeader: {
-    flexDirection: "row", alignItems: "center", paddingHorizontal: 18, paddingBottom: 12,
-    backgroundColor: palette.bg1,
+    flexDirection: "row", alignItems: "center", paddingHorizontal: 18, paddingBottom: 14,
   },
   sheetClose: { fontSize: 20, color: "#0F2B2A", width: 22 },
-  sheetTitle: { flex: 1, textAlign: "center", fontSize: 18, fontWeight: "700", color: "#0F2B2A" },
+  sheetTitle: { flex: 1, textAlign: "center", fontSize: 20, fontWeight: "700", color: fx.ink },
   sheetBody: { paddingHorizontal: 16, paddingTop: 4 },
-  sheetFooter: { paddingHorizontal: 16, paddingTop: 10, backgroundColor: palette.bg1 },
+  sheetFooter: { paddingHorizontal: 16, paddingTop: 10 },
 
   primary: {
     backgroundColor: "#111111", borderRadius: 30, paddingVertical: 17, alignItems: "center",

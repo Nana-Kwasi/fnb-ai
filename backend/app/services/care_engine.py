@@ -7301,7 +7301,7 @@ _REFERS_BACK = re.compile(
 _FLOW_KEYS = (
     "pending_action", "pending_booking", "pending_case_choice", "pending_duplicate_dispute",
     "pending_fraud_confirm", "pending_loan_application", "pending_location", "tx_pick_pending",
-    "tx_range_pending", "pending_incident", "pending_held_payment",
+    "tx_range_pending", "pending_incident", "pending_held_payment", "pending_held_otp",
 )
 
 
@@ -9635,6 +9635,42 @@ async def _handle_chat_deterministic(
                     "processing_time_ms": int((time.perf_counter() - t0) * 1000),
                 }
 
+        # ── Held payment: the customer types the code ─────────────────────────────────────
+        # After "it was me" the bank asks for the 6-digit code it sent to the customer's phone.
+        # The chat must not be a way round that, so the payment is only released with the code.
+        _otp_pending = (session.metadata_ or {}).get(fraud_hold.PENDING_HELD_OTP)
+        if isinstance(_otp_pending, dict) and _otp_pending.get("at"):
+            try:
+                if (datetime.now(timezone.utc) - datetime.fromisoformat(_otp_pending["at"])).total_seconds() > 900:
+                    _otp_pending = None
+            except ValueError:
+                _otp_pending = None
+        _typed_code = fraud_hold.code_in(message) if isinstance(_otp_pending, dict) else None
+        if customer is not None and isinstance(_otp_pending, dict) and _typed_code:
+            outcome = await fraud_hold.release_held_payment(
+                db, bank, customer=customer,
+                transaction_id=str(_otp_pending.get("transaction_id") or ""), otp=_typed_code,
+            )
+            meta = dict(session.metadata_ or {})
+            if outcome.status not in fraud_hold.NEEDS_CODE:
+                meta.pop(fraud_hold.PENDING_HELD_OTP, None)
+                meta.pop(fraud_hold.PENDING_HELD_PAYMENT, None)
+            session.metadata_ = meta
+            flag_modified(session, "metadata_")
+            otp_reply = fraud_hold.release_reply(outcome, amount_text=_otp_pending.get("amount_text"))
+            otp_actions = ["Show my transactions", "Ask something else"]
+            db.add(ChatMessage(session_id=session.id, role="assistant", content=otp_reply,
+                               intent="HELD_PAYMENT_CONFIRM", confidence=None))
+            _log_care_event({"kind": "care_reply", "source": "held_payment_code",
+                             "intent": "HELD_PAYMENT_CONFIRM", "outcome": outcome.status})
+            set_turn_actions(otp_actions)
+            return {
+                "session_id": str(session_id), "intent": "HELD_PAYMENT_CONFIRM",
+                "response": otp_reply, "escalate_to_human": False,
+                "suggested_actions": otp_actions,
+                "processing_time_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
         # ── Held payment: the customer says it was them ───────────────────────────────────
         # "It was me, reference cb-tr-…" or a plain "it was me" after being told a payment was
         # held. The bank sends it and checks the payment belongs to this person, so a reference
@@ -9673,6 +9709,12 @@ async def _handle_chat_deterministic(
             ):
                 meta = dict(session.metadata_ or {})
                 meta.pop(fraud_hold.PENDING_HELD_PAYMENT, None)
+                if outcome.status in fraud_hold.NEEDS_CODE:
+                    meta[fraud_hold.PENDING_HELD_OTP] = {
+                        "transaction_id": candidates[-1] if candidates else None,
+                        "amount_text": (_held_pending or {}).get("amount_text"),
+                        "at": datetime.now(timezone.utc).isoformat(),
+                    }
                 session.metadata_ = meta
                 flag_modified(session, "metadata_")
                 hp_reply = fraud_hold.release_reply(
@@ -9736,6 +9778,11 @@ async def _handle_chat_deterministic(
                         fc_reply = fraud_hold.release_reply(released)
                         meta = dict(session.metadata_ or {})
                         meta.pop(fraud_hold.PENDING_HELD_PAYMENT, None)
+                        if released.status in fraud_hold.NEEDS_CODE:
+                            meta[fraud_hold.PENDING_HELD_OTP] = {
+                                "transaction_id": tx.external_tx_id,
+                                "at": datetime.now(timezone.utc).isoformat(),
+                            }
                         session.metadata_ = meta
                         flag_modified(session, "metadata_")
                     fc_actions = ["Show my transactions", "Ask something else"]

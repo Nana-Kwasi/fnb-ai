@@ -22,15 +22,18 @@ if _env_file.exists():
     load_dotenv(_env_file)
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, HTTPException, Depends, Header, Request
+
+import otp_sms
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 from sqlalchemy import text as sa_text
 from sqlalchemy import (
+    JSON,
     Boolean,
     String,
     Float,
@@ -61,6 +64,10 @@ class CBUser(Base):
     email: Mapped[str | None] = mapped_column(String, nullable=True)
     phone: Mapped[str | None] = mapped_column(String, nullable=True)
     country: Mapped[str | None] = mapped_column(String, nullable=True)
+    # inContact: transaction alerts only at or above this amount (None = every transaction).
+    incontact_threshold: Mapped[float | None] = mapped_column(Numeric(18, 2), nullable=True)
+    # Which notification categories and channels the customer wants (see features3.prefs_of).
+    notification_prefs: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     accounts: Mapped[list["Account"]] = relationship(back_populates="user")
 
@@ -126,8 +133,15 @@ class Card(Base):
     card_type: Mapped[str] = mapped_column(String, default="Debit")
     product_name: Mapped[str] = mapped_column(String, default="PLATINUM CARDS")
     expiry: Mapped[str] = mapped_column(String, default="03/28")
-    # ACTIVE | BLOCKED | CANCELLED. Blocked is reversible by the customer; cancelled is not.
+    # ACTIVE | BLOCKED | CANCELLED | ORDERED. Blocked is reversible by the customer; cancelled is not.
     status: Mapped[str] = mapped_column(String, default="ACTIVE")
+    # Card controls. None means the default (on), except international which defaults off.
+    online_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    international_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    atm_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    contactless_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    daily_limit: Mapped[float | None] = mapped_column(Numeric(18, 2), nullable=True)
+    pin_hash: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
@@ -143,6 +157,8 @@ class Recipient(Base):
     bank_name: Mapped[str] = mapped_column(String)
     sort_code: Mapped[str | None] = mapped_column(String, nullable=True)
     last_paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    nickname: Mapped[str | None] = mapped_column(String, nullable=True)
+    is_favourite: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
@@ -181,8 +197,11 @@ class ScheduledPayment(Base):
     their_reference: Mapped[str | None] = mapped_column(String, nullable=True)
     payment_type: Mapped[str | None] = mapped_column(String, nullable=True)
     purpose_category: Mapped[str | None] = mapped_column(String, nullable=True)
-    # SCHEDULED | SENT | CANCELLED | FAILED
+    # SCHEDULED | SENT | CANCELLED | FAILED | COMPLETED (standing order finished)
     status: Mapped[str] = mapped_column(String, default="SCHEDULED")
+    # Standing orders: WEEKLY | FORTNIGHTLY | MONTHLY; None for a one-off payment.
+    frequency: Mapped[str | None] = mapped_column(String, nullable=True)
+    occurrences_left: Mapped[int | None] = mapped_column(Integer, nullable=True)
     detail: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
@@ -209,7 +228,7 @@ class HeldPayment(Base):
     amount: Mapped[float] = mapped_column(Numeric(18, 2))
     currency: Mapped[str] = mapped_column(String, default="GHS")
     decision: Mapped[str] = mapped_column(String)
-    # HELD | SENT | EXPIRED | FAILED
+    # HELD (waiting for the code) | COOLING (approved, scam pause) | SENT | EXPIRED | FAILED | CANCELLED
     status: Mapped[str] = mapped_column(String, default="HELD")
     confirmed_via: Mapped[str | None] = mapped_column(String, nullable=True)
     detail: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -217,6 +236,17 @@ class HeldPayment(Base):
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    payment_type: Mapped[str | None] = mapped_column(String, nullable=True)
+    # One-time code (see otp_sms.py). Only the hash is kept.
+    otp_hash: Mapped[str | None] = mapped_column(String, nullable=True)
+    otp_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    otp_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    otp_sends: Mapped[int] = mapped_column(Integer, default=0)
+    # Who the money is going to, as the customer will recognise it in the SMS.
+    recipient_label: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Scam cooling-off: after the code is accepted the payment waits this long, cancellable.
+    cooling_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cooling_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 DATABASE_URL = os.getenv(
@@ -283,6 +313,30 @@ _ACCOUNT_BACKFILL = (
 )
 
 
+_HELD_BACKFILL = (
+    "ALTER TABLE cb_held_payments ADD COLUMN IF NOT EXISTS otp_hash VARCHAR",
+    "ALTER TABLE cb_held_payments ADD COLUMN IF NOT EXISTS otp_expires_at TIMESTAMPTZ",
+    "ALTER TABLE cb_held_payments ADD COLUMN IF NOT EXISTS otp_attempts INTEGER DEFAULT 0",
+    "ALTER TABLE cb_held_payments ADD COLUMN IF NOT EXISTS otp_sends INTEGER DEFAULT 0",
+    "ALTER TABLE cb_held_payments ADD COLUMN IF NOT EXISTS recipient_label VARCHAR",
+    "ALTER TABLE cb_held_payments ADD COLUMN IF NOT EXISTS cooling_minutes INTEGER",
+    "ALTER TABLE cb_held_payments ADD COLUMN IF NOT EXISTS cooling_until TIMESTAMPTZ",
+    "ALTER TABLE cb_held_payments ADD COLUMN IF NOT EXISTS payment_type VARCHAR",
+    "ALTER TABLE cb_users ADD COLUMN IF NOT EXISTS incontact_threshold NUMERIC(18,2)",
+    "ALTER TABLE cb_users ADD COLUMN IF NOT EXISTS notification_prefs JSON",
+    "ALTER TABLE cb_scheduled_payments ADD COLUMN IF NOT EXISTS frequency VARCHAR",
+    "ALTER TABLE cb_scheduled_payments ADD COLUMN IF NOT EXISTS occurrences_left INTEGER",
+    "ALTER TABLE cb_cards ADD COLUMN IF NOT EXISTS pin_hash VARCHAR",
+    "ALTER TABLE cb_recipients ADD COLUMN IF NOT EXISTS nickname VARCHAR",
+    "ALTER TABLE cb_recipients ADD COLUMN IF NOT EXISTS is_favourite BOOLEAN",
+    "ALTER TABLE cb_cards ADD COLUMN IF NOT EXISTS online_enabled BOOLEAN",
+    "ALTER TABLE cb_cards ADD COLUMN IF NOT EXISTS international_enabled BOOLEAN",
+    "ALTER TABLE cb_cards ADD COLUMN IF NOT EXISTS atm_enabled BOOLEAN",
+    "ALTER TABLE cb_cards ADD COLUMN IF NOT EXISTS contactless_enabled BOOLEAN",
+    "ALTER TABLE cb_cards ADD COLUMN IF NOT EXISTS daily_limit NUMERIC(18,2)",
+)
+
+
 @app.on_event("startup")
 async def on_startup() -> None:
     _log_service_auth_mode()
@@ -291,6 +345,14 @@ async def on_startup() -> None:
         for _stmt in _ACCOUNT_BACKFILL:
             await conn.execute(sa_text(_stmt))
         await conn.execute(text("ALTER TABLE cb_transactions ADD COLUMN IF NOT EXISTS counterparty_account_id VARCHAR(255) NULL"))
+        for _stmt in _HELD_BACKFILL:
+            await conn.execute(sa_text(_stmt))
+    # Releases approved payments once their scam cooling-off has run out.
+    asyncio.get_running_loop().create_task(_cooling_release_loop())
+    # Runs due scheduled payments / standing orders and expires cash vouchers, every minute.
+    import features4 as _f4
+
+    asyncio.get_running_loop().create_task(_f4.scheduler_loop())
 
 
 EXTERNAL_USERNAME = "__external__"
@@ -368,13 +430,20 @@ def _require_service_key(
 
 
 async def _get_current_username(
+    request: Request,
     session: AsyncSession = Depends(get_session),
     creds: HTTPBasicCredentials = Depends(security),
 ) -> str:
     result = await session.execute(select(CBUser).where(CBUser.username == creds.username))
     user = result.scalar_one_or_none()
-    if not user or user.password != creds.password:
+    if not user or not user.password or user.password != creds.password:
         raise HTTPException(status_code=401, detail="Invalid credentials")
+    # Device management: record the phone, and refuse one the customer has removed.
+    import features4 as _f4
+
+    await _f4.touch_device(session, creds.username, request.headers.get("x-device-id"),
+                           request.headers.get("x-device-name"),
+                           signing_in=request.url.path == "/api/auth/login")
     return creds.username
 
 
@@ -983,7 +1052,8 @@ FRAUD_KNOWN = FRAUD_REFUSE | FRAUD_CHALLENGE | FRAUD_REVIEW | {"APPROVE", "LIMIT
 class FraudRefused(HTTPException):
     """A fraud decision that stopped a payment, carried out to the caller with its reasons."""
 
-    def __init__(self, decision: str, fraud_score, reasons, transaction_id: str):
+    def __init__(self, decision: str, fraud_score, reasons, transaction_id: str,
+                 cooling_off_minutes: int | None = None):
         challenged = decision in FRAUD_CHALLENGE
         if challenged:
             detail = "We need to check this one with you before it goes."
@@ -998,6 +1068,9 @@ class FraudRefused(HTTPException):
         self.fraud_score = fraud_score
         self.reasons = list(reasons or [])
         self.transaction_id = transaction_id
+        self.cooling_off_minutes = cooling_off_minutes
+        # Filled in by _keep_if_held once the code has gone out.
+        self.otp_sent_by_sms = False
 
 
 @app.exception_handler(FraudRefused)
@@ -1020,6 +1093,10 @@ async def _fraud_refused_handler(request: Request, exc: FraudRefused):
             "requires_verification": exc.decision in FRAUD_CHALLENGE,
             # Waiting on a person rather than on the customer, so the app offers no action.
             "under_review": exc.decision in FRAUD_REVIEW,
+            # Verification is a one-time code, sent to the phone on file and to notifications.
+            "otp_required": exc.decision in FRAUD_CHALLENGE,
+            "otp_sent_by_sms": bool(getattr(exc, "otp_sent_by_sms", False)),
+            "cooling_off_minutes": getattr(exc, "cooling_off_minutes", None),
         },
     )
 
@@ -1118,7 +1195,8 @@ async def score_for_fraud(
         raise FraudRefused(decision or "UNKNOWN", data.get("fraud_score"),
                            data.get("reasons"), transaction_id)
     if decision in FRAUD_REFUSE or decision in FRAUD_CHALLENGE or decision in FRAUD_REVIEW:
-        raise FraudRefused(decision, data.get("fraud_score"), data.get("reasons"), transaction_id)
+        raise FraudRefused(decision, data.get("fraud_score"), data.get("reasons"), transaction_id,
+                           cooling_off_minutes=data.get("cooling_off_minutes"))
     return data
 
 
@@ -1194,6 +1272,8 @@ GHANA_BANKS = [
     "GCB Bank", "Guaranty Trust Bank Ghana", "Prudential Bank", "Republic Bank Ghana",
     "Societe Generale Ghana", "Stanbic Bank Ghana", "Standard Chartered Ghana",
     "UBA Ghana", "Zenith Bank Ghana",
+    # Mobile money wallets, paid via Ghana Instant Pay.
+    "MTN Mobile Money", "Telecel Cash", "AT Money",
 ]
 
 # Bank of Ghana's reporting categories for cross-border payments. Shown on a global transfer
@@ -1223,6 +1303,20 @@ async def _notify(
     kind: str = "transaction",
 ) -> None:
     """Write a notification. Called inside the same transaction as the movement it describes."""
+    # inContact: a transaction below the customer's alert amount does not alert. Security and
+    # scheduled notices always do — a threshold must never hide a code or a cancellation.
+    if kind == "transaction" and amount is not None:
+        user = await session.get(CBUser, username)
+        limit = getattr(user, "incontact_threshold", None)
+        if limit is not None and float(amount) < float(limit):
+            return
+    # Categories the customer switched off. Security (codes, locks, cancellations) never is.
+    if kind != "security" and category and category != "Security":
+        import features3 as _f3
+
+        user = await session.get(CBUser, username)
+        if not _f3.prefs_of(user)["categories"].get(category, True):
+            return
     session.add(
         Notification(
             notification_id=_new_id("ntf"),
@@ -1334,16 +1428,9 @@ async def list_cards(
             session.add(card)
             await session.commit()
             rows = [card]
-    return {
-        "cards": [
-            {
-                "card_id": c.card_id, "account_id": c.account_id, "last4": c.last4,
-                "brand": c.brand, "card_type": c.card_type, "product_name": c.product_name,
-                "expiry": c.expiry, "status": c.status,
-            }
-            for c in rows
-        ]
-    }
+    import features as _features
+
+    return {"cards": [_features.card_out(c) for c in rows]}
 
 
 class CardActionIn(BaseModel):
@@ -1397,10 +1484,13 @@ async def list_recipients(
 ):
     rows = (await session.execute(
         select(Recipient).where(Recipient.username == username))).scalars().all()
-    rows = sorted(rows, key=lambda r: (r.last_paid_at is None, -(r.last_paid_at.timestamp() if r.last_paid_at else 0), r.name.lower()))
+    # Favourites first, then most recently paid, then by name.
+    rows = sorted(rows, key=lambda r: (not bool(r.is_favourite), r.last_paid_at is None,
+                                       -(r.last_paid_at.timestamp() if r.last_paid_at else 0), r.name.lower()))
     return {"recipients": [
         {"recipient_id": r.recipient_id, "name": r.name, "account_number": r.account_number,
          "bank_name": r.bank_name, "sort_code": r.sort_code,
+         "nickname": r.nickname, "is_favourite": bool(r.is_favourite),
          "last_paid_at": r.last_paid_at.isoformat() if r.last_paid_at else None}
         for r in rows
     ]}
@@ -1449,7 +1539,10 @@ async def delete_recipient(
 @app.get("/api/reference-data")
 async def reference_data():
     """Bank list, payment types and Bank of Ghana purpose categories for the payment forms."""
-    return {"banks": GHANA_BANKS, "payment_types": PAYMENT_TYPES, "purposes": TRANSFER_PURPOSES}
+    import features as _features
+
+    return {"banks": GHANA_BANKS, "payment_types": PAYMENT_TYPES, "purposes": TRANSFER_PURPOSES,
+            "payment_rails": _features.RAILS}
 
 
 # ── Notifications ───────────────────────────────────────────────────────────────────────────
@@ -1597,7 +1690,8 @@ async def transfer_between_own_accounts(
         )
     except FraudRefused as exc:
         await _keep_if_held(session, exc, username=username, src=src, amount=amount,
-                            to_account_id=dst.account_id)
+                            to_account_id=dst.account_id,
+                            recipient_label=f"your account ending {str(dst.account_id)[-4:]}")
         raise
     return await _send_own_transfer(session, username, src, dst, amount, ref)
 
@@ -1659,8 +1753,14 @@ async def local_payment(
         return {"status": "SCHEDULED", "scheduled_id": row.scheduled_id,
                 "run_on": run_on.isoformat()}
 
-    if float(src.balance) < amount:
-        raise HTTPException(status_code=409, detail="There is not enough in that account")
+    import features as _features
+
+    _fee = _features.fee_for(_features.rail_for(payload.payment_type, rcp.bank_name), amount)
+    if float(src.balance) < amount + _fee:
+        raise HTTPException(
+            status_code=409,
+            detail="There is not enough in that account" + (f" (including the GHS {_fee:,.2f} fee)" if _fee else ""),
+        )
 
     # A payment leaving the bank is the case fraud exists for, so it is scored before the debit
     # and the recipient's account number goes with it.
@@ -1673,14 +1773,29 @@ async def local_payment(
         )
     except FraudRefused as exc:
         await _keep_if_held(session, exc, username=username, src=src, amount=amount,
-                            recipient_id=rcp.recipient_id)
+                            recipient_id=rcp.recipient_id,
+                            recipient_label=f"{rcp.name} ({rcp.account_number})",
+                            payment_type=payload.payment_type)
         raise
-    return await _send_local_payment(session, username, src, rcp, amount, ref)
+    return await _send_local_payment(session, username, src, rcp, amount, ref,
+                                     payment_type=payload.payment_type)
 
 
 async def _send_local_payment(session: AsyncSession, username: str, src: "Account",
-                              rcp: "Recipient", amount: float, ref: str) -> dict:
+                              rcp: "Recipient", amount: float, ref: str,
+                              payment_type: str | None = None) -> dict:
     """Move the money. Only ever called once fraud has said yes or the customer has confirmed."""
+    import features as _features
+
+    rail = _features.rail_for(payment_type, rcp.bank_name)
+    fee = _features.fee_for(rail, amount)
+    if fee:
+        # The bank's charge for the rail, as its own line so the statement shows it plainly.
+        src.balance = float(src.balance) - fee
+        session.add(Transaction(transaction_id=ref, account_id=src.account_id, amount=-fee,
+                                currency=src.currency, merchant=f"{_features.rail_label(rail)} fee",
+                                at=datetime.now(timezone.utc), status="COMPLETED",
+                                type="bank_charge"))
     src.balance = float(src.balance) - amount
     rcp.last_paid_at = datetime.now(timezone.utc)
     session.add(Transaction(transaction_id=ref, account_id=src.account_id, amount=-amount,
@@ -1692,7 +1807,7 @@ async def _send_local_payment(session: AsyncSession, username: str, src: "Accoun
                   category="Transactions", amount=amount, currency=src.currency)
     await session.commit()
     return {"status": "COMPLETED", "transaction_id": ref, "balance": float(src.balance),
-            "recipient": rcp.name}
+            "recipient": rcp.name, "fee": fee, "rail": rail, "rail_label": _features.rail_label(rail)}
 
 
 # ── Held payments ──────────────────────────────────────────────────────────────────────────
@@ -1705,20 +1820,74 @@ async def _send_local_payment(session: AsyncSession, username: str, src: "Accoun
 #: short enough that a confirmation cannot send a payment the customer has forgotten about.
 HELD_PAYMENT_TTL_MINUTES = 30
 
+#: Also put the code in the customer's in-app notifications. On for testing without SMS; turn it
+#: off in production (OTP_IN_NOTIFICATIONS=false), where the code belongs only on the SMS.
+OTP_IN_NOTIFICATIONS = os.getenv("OTP_IN_NOTIFICATIONS", "true").strip().lower() in ("1", "true", "yes")
+
 
 async def _keep_if_held(session: AsyncSession, exc: "FraudRefused", *, username: str,
                         src: "Account", amount: float, to_account_id: str | None = None,
-                        recipient_id: str | None = None) -> None:
-    """Remember a payment the customer can still confirm. Blocks and reviews are not kept."""
+                        recipient_id: str | None = None, recipient_label: str | None = None,
+                        payment_type: str | None = None) -> None:
+    """Remember a payment the customer can still approve, and send them its code.
+
+    Blocks and reviews are not kept: there is nothing the customer can do to release them.
+    """
     if exc.decision not in FRAUD_CHALLENGE:
         return
-    session.add(HeldPayment(
+    held = HeldPayment(
         transaction_id=exc.transaction_id, username=username, from_account_id=src.account_id,
         to_account_id=to_account_id, recipient_id=recipient_id, amount=amount,
-        currency=src.currency, decision=exc.decision,
-    ))
-    # Nothing has been debited yet, so committing here only writes the hold.
+        currency=src.currency, decision=exc.decision, recipient_label=recipient_label,
+        payment_type=payment_type,
+        cooling_minutes=int(exc.cooling_off_minutes) if exc.cooling_off_minutes else None,
+    )
+    session.add(held)
+    exc.otp_sent_by_sms = await _issue_code(session, held)
+    # Nothing has been debited yet, so committing here only writes the hold and the code.
     await session.commit()
+
+
+async def _issue_code(session: AsyncSession, held: "HeldPayment") -> bool:
+    """New code for this payment: hash stored, sent by SMS and to in-app notifications.
+
+    Returns whether the SMS was accepted. The notification copy is for testing without a phone
+    network; in production the code belongs on the SMS only, since the app is on the same
+    device that started the payment.
+    """
+    code = otp_sms.new_code()
+    held.otp_hash = otp_sms.hash_code(held.transaction_id, code)
+    held.otp_expires_at = datetime.now(timezone.utc) + timedelta(seconds=otp_sms.OTP_TTL_SECONDS)
+    held.otp_attempts = 0
+    held.otp_sends = int(held.otp_sends or 0) + 1
+    amount_text = f"{held.currency} {float(held.amount):,.2f}"
+    to = held.recipient_label or "the recipient"
+    message = otp_sms.code_message(code, amount_text, to)
+    if OTP_IN_NOTIFICATIONS:
+        await _notify(session, held.username, title=f"Your code: {code}", body=message,
+                      category="Security", amount=float(held.amount), currency=held.currency,
+                      kind="security")
+    user = await session.get(CBUser, held.username)
+    return await otp_sms.send_sms(getattr(user, "phone", None), message)
+
+
+async def _report_final(transaction_id: str, status: str, detail: str = "") -> None:
+    """Tell the fraud platform how a held payment ended. Best-effort."""
+    if not BANKAI_API_KEY:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            await client.post(
+                f"{BANKAI_API_URL}/fraud/transactions/{transaction_id}/final-status",
+                json={"status": status, "detail": detail},
+                headers={"X-API-Key": BANKAI_API_KEY},
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("could not report final status of %s: %s", transaction_id, exc)
+
+
+def _later(coro) -> None:
+    asyncio.get_running_loop().create_task(coro)
 
 
 async def _report_confirmed(transaction_id: str, account_id: str, via: str) -> None:
@@ -1740,34 +1909,110 @@ async def _report_confirmed(transaction_id: str, account_id: str, via: str) -> N
         logger.warning("could not report confirmation of %s: %s", transaction_id, exc)
 
 
-async def _release_held(session: AsyncSession, held: "HeldPayment", via: str) -> dict:
-    """Send a held payment its owner has confirmed. Idempotent: a second confirm is a no-op."""
-    if held.status == "SENT":
-        return {"status": "COMPLETED", "transaction_id": held.transaction_id,
-                "already_sent": True}
-    if held.status != "HELD":
-        raise HTTPException(status_code=409, detail="This payment can no longer be sent.")
+class OtpProblem(HTTPException):
+    """A missing or wrong code, with the machine-readable reason the app and chat act on."""
 
+    def __init__(self, status_code: int, code: str, message: str, **extra):
+        super().__init__(status_code=status_code, detail={"code": code, "message": message, **extra})
+
+
+async def _expire_if_stale(session: AsyncSession, held: "HeldPayment") -> None:
     age = datetime.now(timezone.utc) - held.created_at
-    if age.total_seconds() > HELD_PAYMENT_TTL_MINUTES * 60:
+    if held.status == "HELD" and age.total_seconds() > HELD_PAYMENT_TTL_MINUTES * 60:
         held.status = "EXPIRED"
         await session.commit()
+        _later(_report_final(held.transaction_id, "CANCELLED", "hold expired"))
         raise HTTPException(
             status_code=410,
             detail="This payment waited too long for confirmation and was cancelled. "
                    "Nothing left your account. Please make it again.",
         )
 
+
+async def _check_code(session: AsyncSession, held: "HeldPayment", otp: str | None) -> None:
+    """Raise unless `otp` is the live code for this payment. Wrong guesses are counted."""
+    if not otp:
+        raise OtpProblem(428, "OTP_REQUIRED",
+                         "Enter the 6-digit code we sent to your phone to approve this payment.")
+    expires = held.otp_expires_at
+    if expires is None or expires < datetime.now(timezone.utc):
+        raise OtpProblem(400, "OTP_EXPIRED", "That code has expired. Ask for a new one.")
+    if not otp_sms.code_matches(held.transaction_id, otp, held.otp_hash):
+        held.otp_attempts = int(held.otp_attempts or 0) + 1
+        left = otp_sms.OTP_MAX_ATTEMPTS - held.otp_attempts
+        if left <= 0:
+            held.status = "CANCELLED"
+            held.detail = "too many wrong codes"
+            await session.commit()
+            _later(_report_final(held.transaction_id, "CANCELLED", "too many wrong codes"))
+            raise OtpProblem(423, "OTP_LOCKED",
+                             "Too many wrong codes, so we cancelled this payment. Nothing left "
+                             "your account.")
+        await session.commit()
+        raise OtpProblem(400, "OTP_INVALID", f"That code is not right. {left} tries left.",
+                         attempts_left=left)
+
+
+async def _release_held(session: AsyncSession, held: "HeldPayment", via: str,
+                        otp: str | None = None) -> dict:
+    """Approve a held payment with its code. Sends it, or starts the scam cooling-off.
+
+    Idempotent: approving an already sent or cooling payment reports where it is.
+    """
+    if held.status == "SENT":
+        return {"status": "COMPLETED", "transaction_id": held.transaction_id,
+                "already_sent": True}
+    if held.status == "COOLING":
+        return _cooling_out(held)
+    if held.status != "HELD":
+        raise HTTPException(status_code=409, detail="This payment can no longer be sent.")
+
+    await _expire_if_stale(session, held)
+    await _check_code(session, held, otp)
+    held.otp_hash = None  # one use only
+    held.confirmed_via = via
+    # The customer approved it: that is a customer label whatever happens next.
+    _later(_report_confirmed(held.transaction_id, held.from_account_id, via))
+
+    if held.cooling_minutes:
+        held.status = "COOLING"
+        held.cooling_until = datetime.now(timezone.utc) + timedelta(minutes=int(held.cooling_minutes))
+        await _notify(
+            session, held.username, title="Payment approved — safety pause",
+            body=(f"{held.currency} {float(held.amount):,.2f} to {held.recipient_label or 'the recipient'} "
+                  f"will be sent at {held.cooling_until.strftime('%H:%M')} UTC. If someone asked you to "
+                  "make this payment or to share a code, cancel it now in the app."),
+            category="Security", amount=float(held.amount), currency=held.currency, kind="security",
+        )
+        await session.commit()
+        return _cooling_out(held)
+
+    return await _send_held(session, held)
+
+
+def _cooling_out(held: "HeldPayment") -> dict:
+    return {
+        "status": "COOLING_OFF",
+        "transaction_id": held.transaction_id,
+        "send_at": held.cooling_until.isoformat() if held.cooling_until else None,
+        "cooling_off_minutes": held.cooling_minutes,
+        "message": "Approved. For your safety this payment waits before it is sent, and you can "
+                   "cancel it until then. If someone asked you to make it, cancel it now.",
+    }
+
+
+async def _send_held(session: AsyncSession, held: "HeldPayment") -> dict:
+    """Move the money for an approved held payment."""
     src = await _owned_account(session, held.username, held.from_account_id)
     amount = float(held.amount)
     if float(src.balance) < amount:
         held.status = "FAILED"
         held.detail = "insufficient funds at confirmation"
         await session.commit()
+        _later(_report_final(held.transaction_id, "CANCELLED", held.detail))
         raise HTTPException(status_code=409, detail="There is not enough in that account")
 
     held.status = "SENT"
-    held.confirmed_via = via
     held.sent_at = datetime.now(timezone.utc)
     if held.to_account_id:
         dst = await _owned_account(session, held.username, held.to_account_id)
@@ -1781,26 +2026,116 @@ async def _release_held(session: AsyncSession, held: "HeldPayment", via: str) ->
             held.status = "FAILED"
             held.detail = "recipient removed before confirmation"
             await session.commit()
+            _later(_report_final(held.transaction_id, "CANCELLED", held.detail))
             raise HTTPException(status_code=404, detail="That recipient no longer exists")
         result = await _send_local_payment(session, held.username, src, rcp, amount,
-                                           held.transaction_id)
-    asyncio.get_running_loop().create_task(
-        _report_confirmed(held.transaction_id, held.from_account_id, via)
-    )
+                                           held.transaction_id, payment_type=held.payment_type)
+    _later(_report_final(held.transaction_id, "COMPLETED"))
     return result
+
+
+async def _cooling_release_loop() -> None:
+    """Send approved payments whose cooling-off has run out. Runs for the life of the process."""
+    while True:
+        try:
+            await asyncio.sleep(20)
+            async with SessionLocal() as session:
+                due = (await session.execute(select(HeldPayment).where(
+                    HeldPayment.status == "COOLING",
+                    HeldPayment.cooling_until <= datetime.now(timezone.utc),
+                ))).scalars().all()
+                for held in due:
+                    try:
+                        await _send_held(session, held)
+                    except HTTPException as exc:
+                        logger.warning("cooled payment %s not sent: %s", held.transaction_id, exc.detail)
+                    except Exception:  # noqa: BLE001 - one bad row must not stop the rest
+                        logger.exception("cooled payment %s failed", held.transaction_id)
+                        await session.rollback()
+        except asyncio.CancelledError:
+            return
+        except Exception:  # noqa: BLE001
+            logger.exception("cooling release loop error")
+
+
+class HeldConfirmIn(BaseModel):
+    otp: str | None = None
 
 
 @app.post("/api/payments/held/{transaction_id}/confirm")
 async def confirm_held_payment(
     transaction_id: str,
+    payload: HeldConfirmIn | None = None,
     username: str = Depends(_get_current_username),
     session: AsyncSession = Depends(get_session),
 ):
-    """The customer taps "Yes, it was me" in the app. Sends the payment."""
+    """The customer approves a held payment in the app with the code we sent them."""
     held = await session.get(HeldPayment, transaction_id)
     if held is None or held.username != username:
         raise HTTPException(status_code=404, detail="Held payment not found")
-    return await _release_held(session, held, via="app")
+    return await _release_held(session, held, via="app", otp=(payload.otp if payload else None))
+
+
+@app.post("/api/payments/held/{transaction_id}/otp/resend")
+async def resend_held_code(
+    transaction_id: str,
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    """A fresh code for a payment still waiting for approval. Limited per payment."""
+    held = await session.get(HeldPayment, transaction_id)
+    if held is None or held.username != username:
+        raise HTTPException(status_code=404, detail="Held payment not found")
+    if held.status != "HELD":
+        raise HTTPException(status_code=409, detail="This payment is no longer waiting for a code.")
+    await _expire_if_stale(session, held)
+    if int(held.otp_sends or 0) >= otp_sms.OTP_MAX_SENDS:
+        raise HTTPException(status_code=429, detail="We've sent the most codes we can for this "
+                                                    "payment. Please make it again.")
+    sms = await _issue_code(session, held)
+    await session.commit()
+    return {"status": "SENT", "sms": sms}
+
+
+@app.post("/api/payments/held/{transaction_id}/cancel")
+async def cancel_held_payment(
+    transaction_id: str,
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    """Cancel a payment that is waiting for its code or sitting in the scam cooling-off."""
+    held = await session.get(HeldPayment, transaction_id)
+    if held is None or held.username != username:
+        raise HTTPException(status_code=404, detail="Held payment not found")
+    if held.status not in ("HELD", "COOLING"):
+        raise HTTPException(status_code=409, detail="This payment can no longer be cancelled.")
+    held.status = "CANCELLED"
+    held.detail = "cancelled by customer"
+    await _notify(session, username, title="Payment cancelled",
+                  body=f"{held.currency} {float(held.amount):,.2f} to {held.recipient_label or 'the recipient'} "
+                       "was cancelled. Nothing left your account.",
+                  category="Security", amount=float(held.amount), currency=held.currency,
+                  kind="security")
+    await session.commit()
+    _later(_report_final(transaction_id, "CANCELLED", "cancelled by customer"))
+    return {"status": "CANCELLED", "transaction_id": transaction_id}
+
+
+@app.get("/api/payments/held/{transaction_id}")
+async def get_held_payment(
+    transaction_id: str,
+    username: str = Depends(_get_current_username),
+    session: AsyncSession = Depends(get_session),
+):
+    held = await session.get(HeldPayment, transaction_id)
+    if held is None or held.username != username:
+        raise HTTPException(status_code=404, detail="Held payment not found")
+    return {
+        "transaction_id": held.transaction_id, "status": held.status,
+        "amount": float(held.amount), "currency": held.currency,
+        "recipient": held.recipient_label,
+        "send_at": held.cooling_until.isoformat() if held.cooling_until else None,
+    }
 
 
 class ServiceHeldConfirmIn(BaseModel):
@@ -1809,6 +2144,8 @@ class ServiceHeldConfirmIn(BaseModel):
     #: account the chat happens to be keyed on.
     account_id: str
     transaction_id: str
+    #: The code the customer typed into the chat. Required: the chat must not be a way round it.
+    otp: str | None = None
 
 
 @app.post("/api/service/payments/held/confirm")
@@ -1822,7 +2159,7 @@ async def service_confirm_held_payment(
     held = await session.get(HeldPayment, payload.transaction_id)
     if held is None or held.username != username:
         raise HTTPException(status_code=404, detail="Held payment not found")
-    return await _release_held(session, held, via="chat")
+    return await _release_held(session, held, via="chat", otp=payload.otp)
 
 
 @app.get("/api/payments/scheduled")
@@ -1841,7 +2178,8 @@ async def list_scheduled(
          "amount": float(r.amount), "currency": r.currency,
          "run_on": r.run_on.isoformat(), "status": r.status,
          "my_reference": r.my_reference, "their_reference": r.their_reference,
-         "payment_type": r.payment_type, "purpose_category": r.purpose_category}
+         "payment_type": r.payment_type, "purpose_category": r.purpose_category,
+         "frequency": r.frequency, "occurrences_left": r.occurrences_left}
         for r in rows
     ]}
 
@@ -1868,7 +2206,26 @@ async def cancel_scheduled(
 
 
 @app.post("/api/payments/scheduled/run-due")
-async def run_due_scheduled(session: AsyncSession = Depends(get_session)):
+async def run_due_scheduled(session: AsyncSession = Depends(get_session),
+                            _svc: None = Depends(_require_service_key)):
+    """Manual trigger (service key). The same work runs every minute in the background."""
+    return await run_due_now(session)
+
+
+def _advance_standing_order(row: "ScheduledPayment") -> None:
+    """Move a standing order to its next date, or finish it after its last payment."""
+    import features4 as _f4
+
+    if row.occurrences_left is not None:
+        row.occurrences_left -= 1
+        if row.occurrences_left <= 0:
+            row.status = "COMPLETED"
+            return
+    row.run_on = _f4.next_run(row.run_on, row.frequency)
+    row.status = "SCHEDULED"
+
+
+async def run_due_now(session: AsyncSession) -> dict:
     """Execute everything that has fallen due. Called by a scheduler or by hand in a demo.
 
     Each payment is settled independently: one failing for want of funds marks that row FAILED
@@ -1884,9 +2241,14 @@ async def run_due_scheduled(session: AsyncSession = Depends(get_session)):
             Account.account_id == row.from_account_id))).scalar_one_or_none()
         amount = float(row.amount)
         if src is None or float(src.balance) < amount:
-            row.status, row.detail = "FAILED", "Not enough in the account on the due date"
+            row.detail = "Not enough in the account on the due date"
             await _notify(session, row.username, title="Scheduled payment failed",
                           body=row.detail, category="Scheduled", kind="scheduled")
+            if row.frequency:
+                # A standing order skips this payment and carries on, as a bank's would.
+                _advance_standing_order(row)
+            else:
+                row.status = "FAILED"
             failed += 1
             continue
         ref = _new_id("cb-tr")
@@ -1936,7 +2298,10 @@ async def run_due_scheduled(session: AsyncSession = Depends(get_session)):
         session.add(Transaction(transaction_id=ref, account_id=src.account_id, amount=-amount,
                                 currency=src.currency, merchant=label, at=now,
                                 status="COMPLETED", type="scheduled_out"))
-        row.status = "SENT"
+        if row.frequency:
+            _advance_standing_order(row)
+        else:
+            row.status = "SENT"
         await _notify(session, row.username, title="New transaction",
                       body=f"Paid {src.currency} {amount:,.2f} to {label}",
                       category="Transactions", amount=amount, currency=src.currency)
@@ -2037,3 +2402,18 @@ async def service_card_action(
     # `status` is echoed at the top level so a connector can read it back through
     # response_status_path without a nested lookup.
     return {"card_id": card.card_id, "status": card.status, "last4": card.last4}
+
+
+# Phase 1 customer features (dashboard, statements, rails and fees, card controls, alerts…).
+import features  # noqa: E402
+
+app.include_router(features.router)
+import features2  # noqa: E402
+
+app.include_router(features2.router)
+import features3  # noqa: E402
+
+app.include_router(features3.router)
+import features4  # noqa: E402
+
+app.include_router(features4.router)

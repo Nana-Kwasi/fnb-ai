@@ -250,6 +250,27 @@ def _env_bool_shadow() -> bool:
 #: engine after an integration was written, means "do not complete this payment yet".
 PROCEED_DECISIONS = frozenset({"APPROVE", "LIMITED_APPROVAL"})
 
+#: Prefix of the control note written when recipient-risk rules raise a decision. Recipient risk
+#: is the shape of authorised-push-payment scams (several payments to a new number in minutes,
+#: somebody talked through it on a call), where the customer will confirm whatever is asked.
+RECIPIENT_RISK_NOTE = "Recipient risk"
+
+
+def _cooling_off_minutes(bank, decision: str, notes: list[str]) -> int | None:
+    """Minutes the bank should wait after the customer confirms, before sending.
+
+    A one-time code proves the account holder's phone approved the payment; it does not stop a
+    customer who is being coached on the phone, because the caller simply asks for the code. A
+    short, cancellable pause does: scam calls depend on urgency, and most victims realise once
+    the call ends. Only for challenged payments where recipient-risk rules fired.
+    """
+    if decision not in ("REQUEST_OTP", "SOFT_DECLINE"):
+        return None
+    if not any(str(n).startswith(RECIPIENT_RISK_NOTE) for n in (notes or [])):
+        return None
+    mins = _policy_float(((bank.tone_config or {}).get("fraud_policy") or {}), "scam_cooling_off_minutes", 15.0)
+    return int(mins) if mins and mins > 0 else None
+
 
 def proceed_for(decision: str | None) -> bool:
     return (decision or "").strip().upper() in PROCEED_DECISIONS
@@ -287,6 +308,9 @@ class FraudScoreOut(BaseModel):
     shadow_decision: str | None = None
     #: "shadow" (judging, not enforcing) or "off" (not scoring at all). None when enforcing.
     enforcement: str | None = None
+    #: Present when this payment matches a scam pattern: after the customer approves it, hold it
+    #: this many minutes (cancellable) before sending. Integrators should show a scam warning.
+    cooling_off_minutes: int | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -824,9 +848,9 @@ def _enforce_decision_controls(
         # The note says why the decision moved; the detail lives on the score row, which the
         # caller populates. Returning both put the same finding on screen twice.
         if momo_risk >= block_at and decision in ("APPROVE", "LIMITED_APPROVAL", "REQUEST_OTP"):
-            return "BLOCK", [f"Recipient risk {momo_risk:.2f} at or above {block_at:.2f}."]
+            return "BLOCK", [f"{RECIPIENT_RISK_NOTE} {momo_risk:.2f} at or above {block_at:.2f}."]
         if momo_risk >= otp_at and decision in ("APPROVE", "LIMITED_APPROVAL"):
-            return "REQUEST_OTP", [f"Recipient risk {momo_risk:.2f} at or above {otp_at:.2f}."]
+            return "REQUEST_OTP", [f"{RECIPIENT_RISK_NOTE} {momo_risk:.2f} at or above {otp_at:.2f}."]
         # Below the thresholds the signals are recorded on the score row by the caller, which
         # is where an analyst reads them. Repeating them in the decision note would print the
         # same finding twice and make one pattern look like two.
@@ -1838,6 +1862,7 @@ async def score_transaction(
         rule_score=float(rule_score_val),
         network_risk_score=None if network_risk_score is None else float(network_risk_score),
         graph_risk_score=None if graph_risk_score is None else float(graph_risk_score),
+        cooling_off_minutes=_cooling_off_minutes(bank, returned_decision, control_notes),
     ).model_dump()
 
     # Remember the decision so a retry replays it rather than re-scoring and re-inserting.
@@ -3142,3 +3167,45 @@ async def bank_release_account(
         return {"status": "not_locked", "account_id": payload.account_id}
     return {"status": "released", "account_id": payload.account_id,
             "cooldown_until": row.cooldown_until.isoformat() if row.cooldown_until else None}
+
+
+class FinalStatusIn(BaseModel):
+    #: COMPLETED — the money moved. CANCELLED — it never will (customer cancelled, the hold
+    #: expired, wrong codes, insufficient funds at confirmation).
+    status: str
+    detail: str | None = None
+
+
+@router.post("/transactions/{external_tx_id}/final-status")
+async def report_final_status(
+    external_tx_id: str,
+    payload: FinalStatusIn,
+    bank: TenantBank = Depends(resolve_tenant),
+    db=Depends(get_db),
+):
+    """
+    Tell the platform how a scored payment ended.
+
+    The score records the decision at authorisation time. A held payment then lives on: the
+    customer approves it with a code, it may wait out a scam cooling-off, it may be cancelled.
+    Without this the platform kept showing a payment that had long since been sent as
+    "pending review", and analysts and reports had no way to tell sent from abandoned.
+    """
+    status = (payload.status or "").strip().upper()
+    if status not in ("COMPLETED", "CANCELLED"):
+        raise HTTPException(status_code=422, detail="status must be COMPLETED or CANCELLED")
+    tx = (await db.execute(select(Transaction).where(
+        Transaction.tenant_id == bank.id, Transaction.external_tx_id == external_tx_id,
+    ))).scalars().first()
+    if tx is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    previous = tx.status
+    tx.status = status
+    db.add(AuditLog(
+        tenant_id=bank.id, event_type="TX_FINAL_STATUS", entity_type="transaction",
+        entity_id=tx.id, actor_type="api",
+        event_data={"external_tx_id": external_tx_id, "from": previous, "to": status,
+                    "detail": (payload.detail or "")[:300]},
+    ))
+    await db.commit()
+    return {"transaction_id": external_tx_id, "status": status}

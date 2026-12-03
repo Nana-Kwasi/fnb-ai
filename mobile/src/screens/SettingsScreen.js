@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { useApiKey } from "../context/ApiKeyContext";
 import { Screen } from "../components/Glass";
+import SecuritySettings from "../components/SecuritySettings";
 import { SCROLL_BOTTOM_INSET } from "../theme";
 
 export default function SettingsScreen() {
@@ -52,6 +53,7 @@ export default function SettingsScreen() {
         style={styles.container}
       >
         <ScrollView contentContainerStyle={[styles.scroll, { paddingBottom: SCROLL_BOTTOM_INSET }]}>
+          <SecuritySettings />
           <Text style={styles.title}>API settings</Text>
           <Text style={styles.label}>API Key (from Admin onboard)</Text>
           <TextInput

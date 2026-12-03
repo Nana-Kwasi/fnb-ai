@@ -451,6 +451,21 @@ async def flag_missing_email(
 #: "yes it was me" afterwards knows which payment it is about.
 PENDING_HELD_PAYMENT = "pending_held_payment"
 
+#: Set once the customer has said "it was me" and been asked for the code; the next 6-digit
+#: number they type is that code.
+PENDING_HELD_OTP = "pending_held_otp"
+
+_CODE_RE = re.compile(r"(?<!\d)(\d{3})[\s-]?(\d{3})(?!\d)")
+
+#: Outcomes that mean "ask for (or again for) the code".
+NEEDS_CODE = ("otp_required", "otp_invalid", "otp_expired")
+
+
+def code_in(message: str) -> str | None:
+    """A 6-digit code typed into the chat ("123456", "123 456", "123-456")."""
+    m = _CODE_RE.search(str(message or ""))
+    return (m.group(1) + m.group(2)) if m else None
+
 #: A payment reference as banks print them: letters, digits and hyphens, with at least one digit
 #: and one hyphen. Only ever looked up, never trusted: the bank checks it belongs to this person.
 _REFERENCE_RE = re.compile(r"\b[a-z0-9]+(?:-[a-z0-9]+){1,3}\b", re.IGNORECASE)
@@ -475,13 +490,16 @@ class HeldRelease:
     """What the bank said when asked to send a held payment."""
 
     def __init__(self, status: str, detail: str = "", body: dict | None = None):
-        self.status = status  # sent | not_found | expired | refused | unavailable | not_configured
+        # sent | cooling | otp_required | otp_invalid | otp_expired | otp_locked | not_found |
+        # expired | refused | unavailable | not_configured
+        self.status = status
         self.detail = detail
         self.body = body or {}
 
 
 async def release_held_payment(
-    db: AsyncSession, bank: TenantBank, *, customer: Customer, transaction_id: str
+    db: AsyncSession, bank: TenantBank, *, customer: Customer, transaction_id: str,
+    otp: str | None = None,
 ) -> HeldRelease:
     """Ask the bank to send a held payment on this customer's word. Never raises."""
     from app.models.action_connector import CAPABILITY_PAYMENT_CONFIRM_HELD, MODE_LIVE
@@ -497,14 +515,23 @@ async def release_held_payment(
             "account_external_id": customer.external_id,
             "transaction_id": transaction_id,
             "tenant_id": str(bank.id),
-            "idempotency_key": f"held-{transaction_id}",
+            "otp": otp or "",
+            "idempotency_key": f"held-{transaction_id}-{'code' if otp else 'ask'}",
         },
-        idempotency_key=f"held-{transaction_id}",
+        # A retry with a code is a different request from the one that asked for it.
+        idempotency_key=f"held-{transaction_id}-{otp or 'ask'}",
     )
     body = call.body if isinstance(call.body, dict) else {}
     if call.ok:
+        if str(body.get("status") or "").upper() == "COOLING_OFF":
+            return HeldRelease("cooling", body=body)
         return HeldRelease("sent", body=body)
-    detail = str(body.get("detail") or call.detail or "")
+    raw_detail = body.get("detail")
+    if isinstance(raw_detail, dict) and raw_detail.get("code"):
+        code = str(raw_detail["code"]).lower()
+        if code in ("otp_required", "otp_invalid", "otp_expired", "otp_locked"):
+            return HeldRelease(code, str(raw_detail.get("message") or ""), body=raw_detail)
+    detail = str(raw_detail or call.detail or "")
     if call.http_status == 404:
         return HeldRelease("not_found", detail)
     if call.http_status == 410:
@@ -514,8 +541,25 @@ async def release_held_payment(
     return HeldRelease("unavailable", detail)
 
 
+_NEVER_SHARE = ("Never share this code with anyone — not even someone who says they are from "
+                "First National Bank. We will never ask you for it.")
+
+
 def release_reply(outcome: HeldRelease, *, amount_text: str | None = None) -> str:
     """What the customer reads after confirming in chat. Plain and certain about what happened."""
+    if outcome.status == "otp_required":
+        return ("To approve it, type the 6-digit code we just sent to your phone (it's also in "
+                f"your app notifications). {_NEVER_SHARE}")
+    if outcome.status in ("otp_invalid", "otp_expired"):
+        return f"{outcome.detail or 'That code did not work.'} Type the code again, or ask me to send a new one."
+    if outcome.status == "otp_locked":
+        return outcome.detail or "Too many wrong codes, so the payment was cancelled. Nothing left your account."
+    if outcome.status == "cooling":
+        send_at = str(outcome.body.get("send_at") or "")[11:16]
+        when = f" at {send_at} UTC" if send_at else " shortly"
+        return (f"Approved. For your safety I'm holding it for a few minutes — it will be sent{when}. "
+                "If anyone asked you to make this payment, or to share a code, say \"cancel\" "
+                "or cancel it in the app now. Nothing has left your account yet.")
     if outcome.status == "sent":
         to = outcome.body.get("recipient")
         what = amount_text or "your payment"

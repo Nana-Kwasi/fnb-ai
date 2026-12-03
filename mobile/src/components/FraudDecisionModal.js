@@ -1,5 +1,5 @@
-import React from "react";
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import React, { useEffect, useState } from "react";
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { brand } from "../theme";
@@ -26,17 +26,37 @@ function scoreBand(score) {
   return { pct, label: "Low risk" };
 }
 
+function hhmm(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
 export default function FraudDecisionModal({
-  visible, decision, onClose, onGetHelp, onConfirm, confirmState,
+  visible, decision, onClose, onGetHelp, onConfirm, onResend, onCancelPayment, confirmState,
 }) {
   const insets = useSafeAreaInsets();
   const held = !!decision?.requiresVerification;
-  // Confirming a hold sends the payment right here. It used to open the chat with a message
-  // typed out, which the assistant could not act on — so "confirm it was you and it can go
-  // through" sent nothing.
-  const sending = confirmState?.state === "sending";
-  const sent = confirmState?.state === "sent";
-  const confirmError = confirmState?.state === "error" ? confirmState.message : "";
+  // A hold is approved with the 6-digit code sent to the phone on file — not with a tap. A tap
+  // happens on the same device that started the payment, so it proves nothing about who is
+  // holding it.
+  const [askCode, setAskCode] = useState(false);
+  const [code, setCode] = useState("");
+  useEffect(() => {
+    if (!visible) {
+      setAskCode(false);
+      setCode("");
+    }
+  }, [visible]);
+  const st = confirmState?.state;
+  const sending = st === "sending";
+  const sent = st === "sent";
+  const cooling = st === "cooling";
+  const cancelled = st === "cancelled";
+  const codeStep = held && !sent && !cooling && !cancelled && (askCode || st === "code" || sending);
+  const confirmError = st === "code" || st === "error" || st === "cancelled" ? confirmState?.message || "" : "";
+  const notice = st === "code" ? confirmState?.notice || "" : "";
+  const scamPattern = !!decision?.coolingOffMinutes;
   // A payment waiting on a reviewer is a third state, not a variant of the other two. The
   // customer can do nothing to release it, so it must not be offered an action that implies
   // they can — "Confirm it was me" on a manual review is a button that changes nothing.
@@ -74,13 +94,29 @@ export default function FraudDecisionModal({
           <View style={styles.body}>
             <View style={[styles.badge, { backgroundColor: wash, borderColor: accent }]}>
               <Text style={[styles.badgeText, { color: accent }]}>
-                {sent ? "Payment sent" : review ? "Under review" : held ? "Payment held" : "Payment stopped"}
+                {sent
+                  ? "Payment sent"
+                  : cooling
+                    ? "Safety pause"
+                    : cancelled
+                      ? "Payment cancelled"
+                      : review
+                        ? "Under review"
+                        : held
+                          ? "Payment held"
+                          : "Payment stopped"}
               </Text>
             </View>
 
             <Text style={styles.title}>
               {sent
                 ? "Thanks — it's on its way"
+                : cooling
+                ? `Approved — sending at ${hhmm(confirmState?.sendAt) || "soon"}`
+                : cancelled
+                ? "This payment was cancelled"
+                : codeStep
+                ? "Enter your code"
                 : review
                 ? "Our team is reviewing this"
                 : held
@@ -89,11 +125,17 @@ export default function FraudDecisionModal({
             </Text>
             <Text style={styles.lede}>
               {sent
-                ? "You confirmed it was you, so we've sent the payment."
+                ? "You approved it with your code, so we've sent the payment."
+                : cooling
+                ? "For your safety this payment waits a few minutes before it goes, and you can cancel it until then. Nothing has left your account yet."
+                : cancelled
+                ? "Nothing left your account."
+                : codeStep
+                ? `We sent a 6-digit code to your phone${decision?.otpSentBySms ? "" : " and your notifications"}. It expires in 5 minutes.`
                 : review
                 ? "Nothing has left your account. Someone is looking at it now and we will come back to you."
                 : held
-                  ? "Nothing has left your account. If this was you, confirm and we'll send it now."
+                  ? "Nothing has left your account. If this was you, approve it with the code we send to your phone."
                   : "Nothing has left your account."}
             </Text>
 
@@ -110,7 +152,38 @@ export default function FraudDecisionModal({
               </View>
             ) : null}
 
-            {reasons.length ? (
+            {(scamPattern && held && !sent && !cancelled) || cooling ? (
+              <View style={styles.scam}>
+                <Text style={styles.scamTitle}>Is someone on the phone with you?</Text>
+                <Text style={styles.scamText}>
+                  This looks like a pattern used in phone scams. If anyone asked you to make this
+                  payment or to read out a code — even if they say they are from the bank — hang
+                  up and {cooling ? "cancel it now" : "tap \"It wasn't me\""}. First National
+                  Bank will never ask you for a code.
+                </Text>
+              </View>
+            ) : null}
+
+            {codeStep ? (
+              <View style={styles.codeWrap}>
+                <TextInput
+                  style={styles.codeInput}
+                  value={code}
+                  onChangeText={(t) => setCode(t.replace(/\D/g, "").slice(0, 6))}
+                  keyboardType="number-pad"
+                  textContentType="oneTimeCode"
+                  autoComplete="sms-otp"
+                  placeholder="••••••"
+                  placeholderTextColor="#A9BDBB"
+                  maxLength={6}
+                  autoFocus
+                  accessibilityLabel="6-digit code"
+                />
+                {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+              </View>
+            ) : null}
+
+            {reasons.length && !codeStep && !cooling && !cancelled ? (
               <View style={styles.reasonBox}>
                 <Text style={styles.reasonHead}>What we noticed</Text>
                 <ScrollView style={{ maxHeight: 190 }} showsVerticalScrollIndicator={false}>
@@ -131,19 +204,47 @@ export default function FraudDecisionModal({
             {confirmError ? <Text style={styles.confirmError}>{confirmError}</Text> : null}
 
             <View style={styles.actions}>
-              {sent ? (
+              {sent || cancelled ? (
                 <Pressable style={[styles.primary, { backgroundColor: brand.tealDeep }]} onPress={onClose}>
                   <Text style={styles.primaryText}>Done</Text>
                 </Pressable>
+              ) : cooling ? (
+                <>
+                  {onCancelPayment ? (
+                    <Pressable style={[styles.primary, { backgroundColor: "#B3392E" }]} onPress={onCancelPayment}>
+                      <Text style={styles.primaryText}>Cancel this payment</Text>
+                    </Pressable>
+                  ) : null}
+                  <Pressable style={styles.secondary} onPress={onClose}>
+                    <Text style={styles.secondaryText}>Done</Text>
+                  </Pressable>
+                </>
+              ) : codeStep && onConfirm ? (
+                <>
+                  <Pressable
+                    style={[styles.primary, { backgroundColor: accent, opacity: sending || code.length !== 6 ? 0.55 : 1 }]}
+                    onPress={sending || code.length !== 6 ? undefined : () => onConfirm(code)}
+                  >
+                    <Text style={styles.primaryText}>{sending ? "Checking…" : "Approve payment"}</Text>
+                  </Pressable>
+                  {onResend ? (
+                    <Pressable style={styles.secondary} onPress={() => { setCode(""); onResend(); }}>
+                      <Text style={styles.secondaryText}>Send a new code</Text>
+                    </Pressable>
+                  ) : null}
+                  {onGetHelp ? (
+                    <Pressable style={styles.secondary} onPress={onGetHelp}>
+                      <Text style={[styles.secondaryText, { color: "#B3392E" }]}>It wasn't me</Text>
+                    </Pressable>
+                  ) : null}
+                </>
               ) : held && onConfirm ? (
                 <>
                   <Pressable
-                    style={[styles.primary, { backgroundColor: accent, opacity: sending ? 0.6 : 1 }]}
-                    onPress={sending ? undefined : onConfirm}
+                    style={[styles.primary, { backgroundColor: accent }]}
+                    onPress={() => setAskCode(true)}
                   >
-                    <Text style={styles.primaryText}>
-                      {sending ? "Sending…" : "Yes, it was me — send it"}
-                    </Text>
+                    <Text style={styles.primaryText}>Yes, it was me — enter code</Text>
                   </Pressable>
                   {onGetHelp ? (
                     <Pressable style={styles.secondary} onPress={onGetHelp}>
@@ -156,7 +257,7 @@ export default function FraudDecisionModal({
                   <Text style={styles.primaryText}>Ask about this</Text>
                 </Pressable>
               ) : null}
-              {sent ? null : (
+              {sent || cancelled || cooling ? null : (
                 <Pressable style={styles.secondary} onPress={onClose}>
                   <Text style={styles.secondaryText}>Close</Text>
                 </Pressable>
@@ -214,6 +315,19 @@ const styles = StyleSheet.create({
   reasonText: { flex: 1, fontSize: 14.5, color: "#1D3937", lineHeight: 20 },
 
   ref: { marginTop: 14, fontSize: 12.5, color: "#7D9593" },
+  scam: {
+    marginTop: 16, borderRadius: 16, padding: 14, backgroundColor: "rgba(179,57,46,0.08)",
+    borderWidth: 1, borderColor: "rgba(179,57,46,0.25)",
+  },
+  scamTitle: { fontSize: 15, fontWeight: "800", color: "#8E2A22" },
+  scamText: { fontSize: 14, color: "#5A2A25", marginTop: 6, lineHeight: 20 },
+  codeWrap: { marginTop: 18, alignItems: "center" },
+  codeInput: {
+    width: "100%", textAlign: "center", fontSize: 32, fontWeight: "800", letterSpacing: 12,
+    color: "#0F2B2A", paddingVertical: 14, borderRadius: 16, backgroundColor: "rgba(255,255,255,0.95)",
+    borderWidth: 1.5, borderColor: "rgba(0,133,127,0.35)",
+  },
+  notice: { marginTop: 8, fontSize: 13, color: brand.tealDeep, fontWeight: "600" },
   confirmError: { marginTop: 12, fontSize: 14, color: "#B3392E", lineHeight: 19 },
 
   actions: { marginTop: 20 },

@@ -11,9 +11,22 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../context/AuthContext";
-import { cardAction, getCards, getNotifications } from "../api";
+import {
+  cardAction,
+  getAccounts,
+  getCards,
+  getNotifications,
+  pinComplete,
+  pinStart,
+  replaceCard,
+  requestCard,
+  setCardControls,
+} from "../api";
+import { Switch, TextInput } from "react-native";
 import { brand, palette } from "../theme";
 import NotificationsSheet from "../components/NotificationsSheet";
+import { Screen } from "../components/Glass";
+import { TopBar } from "../components/Fintech";
 
 /**
  * The customer's cards, and the two things they ever want to do in a hurry.
@@ -39,7 +52,162 @@ const STATUS_COPY = {
     tone: "bad",
     note: "Cancelled card",
   },
+  ORDERED: {
+    label: "ON ITS WAY",
+    tone: "warn",
+    note: "Your replacement card is being made. Collect it at your branch.",
+  },
 };
+
+/** PIN reset: a code to the phone on file, then the new PIN twice. */
+function PinReset({ card, authHeader }) {
+  const [step, setStep] = useState(null);
+  const [code, setCode] = useState("");
+  const [pin, setPin] = useState("");
+  const [pin2, setPin2] = useState("");
+  const [msg, setMsg] = useState("");
+  const start = async () => {
+    setMsg("");
+    try {
+      const r = await pinStart(authHeader, card.card_id);
+      setStep(r);
+      setMsg(`We sent a code to your phone${r.test_code ? ` (test code: ${r.test_code})` : ""}.`);
+    } catch (e) {
+      setMsg(e?.message || "Could not start");
+    }
+  };
+  const finish = async () => {
+    if (pin !== pin2) return setMsg("The two PINs don't match");
+    try {
+      await pinComplete(authHeader, card.card_id, { verification_id: step.verification_id, code, new_pin: pin });
+      setStep(null); setCode(""); setPin(""); setPin2("");
+      setMsg("Your new PIN is set. Use it at your next card payment or ATM.");
+    } catch (e) {
+      setMsg(e?.message || "Could not set the PIN");
+    }
+    return null;
+  };
+  return (
+    <View style={styles.controls}>
+      <Text style={styles.controlsTitle}>Card PIN</Text>
+      {!step ? (
+        <Pressable style={styles.replace} onPress={start}><Text style={[styles.replaceText, { color: brand.tealDeep }]}>Reset my PIN</Text></Pressable>
+      ) : (
+        <>
+          <TextInput style={styles.pinInput} value={code} onChangeText={(t) => setCode(t.replace(/\D/g, "").slice(0, 6))} placeholder="6-digit code" keyboardType="number-pad" placeholderTextColor="#9BB3B1" />
+          <TextInput style={styles.pinInput} value={pin} onChangeText={(t) => setPin(t.replace(/\D/g, "").slice(0, 4))} placeholder="New 4-digit PIN" keyboardType="number-pad" secureTextEntry placeholderTextColor="#9BB3B1" />
+          <TextInput style={styles.pinInput} value={pin2} onChangeText={(t) => setPin2(t.replace(/\D/g, "").slice(0, 4))} placeholder="Repeat new PIN" keyboardType="number-pad" secureTextEntry placeholderTextColor="#9BB3B1" />
+          <Pressable style={styles.replace} onPress={finish} disabled={code.length !== 6 || pin.length !== 4}>
+            <Text style={[styles.replaceText, { color: brand.tealDeep }]}>Set new PIN</Text>
+          </Pressable>
+        </>
+      )}
+      {msg ? <Text style={styles.controlSub}>{msg}</Text> : null}
+    </View>
+  );
+}
+
+const CARD_PRODUCTS = [["GOLD", "Gold", 35], ["PLATINUM", "Platinum", 60], ["SIGNATURE", "Signature", 80]];
+
+/** Order a new contactless Visa debit card, collected at a branch. */
+function OrderCard({ authHeader, onDone }) {
+  const [open, setOpen] = useState(false);
+  const [product, setProduct] = useState("GOLD");
+  const [branch, setBranch] = useState("");
+  const [msg, setMsg] = useState("");
+  const order = async () => {
+    setMsg("");
+    try {
+      const acc = (await getAccounts(authHeader)).accounts?.find((a) => a.currency === "GHS");
+      const r = await requestCard(authHeader, { account_id: acc?.account_id, product, collection_branch: branch || null });
+      setMsg(`Ordered — card ending ${r.last4}, ready to collect at ${r.collect_at}. GHS ${r.fee} charged.`);
+      setOpen(false);
+      onDone?.();
+    } catch (e) {
+      setMsg(e?.message || "Could not order");
+    }
+  };
+  return (
+    <View style={[styles.controls, { marginBottom: 16 }]}>
+      <Pressable onPress={() => setOpen(!open)}><Text style={styles.controlsTitle}>＋ Order a new card</Text></Pressable>
+      {open ? (
+        <>
+          <View style={{ flexDirection: "row", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+            {CARD_PRODUCTS.map(([k, label, fee]) => (
+              <Pressable key={k} onPress={() => setProduct(k)} style={[styles.prodChip, product === k && styles.prodChipOn]}>
+                <Text style={[styles.prodChipText, product === k && { color: "#FFFFFF" }]}>{label} · GHS {fee}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <TextInput style={[styles.pinInput, { marginTop: 10 }]} value={branch} onChangeText={setBranch} placeholder="Collect at (branch)" placeholderTextColor="#9BB3B1" />
+          <Pressable style={styles.replace} onPress={order}><Text style={[styles.replaceText, { color: brand.tealDeep }]}>Order card</Text></Pressable>
+        </>
+      ) : null}
+      {msg ? <Text style={styles.controlSub}>{msg}</Text> : null}
+    </View>
+  );
+}
+
+const CONTROL_ROWS = [
+  ["online", "Online payments", "Shopping on websites and in apps"],
+  ["international", "International use", "Payments and ATMs outside Ghana"],
+  ["atm", "ATM withdrawals", "Cash from any ATM"],
+  ["contactless", "Contactless (tap)", "Tap-to-pay at card machines"],
+];
+
+/** Per-card switches and a daily spending limit, saved as soon as they change. */
+function CardControls({ card, authHeader, onChanged }) {
+  const [c, setC] = useState(card.controls || {});
+  const [limit, setLimit] = useState(card.controls?.daily_limit ? String(card.controls.daily_limit) : "");
+  const [err, setErr] = useState("");
+  const save = async (patch) => {
+    setErr("");
+    const prev = c;
+    setC({ ...c, ...patch });
+    try {
+      const out = await setCardControls(authHeader, card.card_id, patch);
+      setC(out.controls || {});
+      onChanged?.();
+    } catch (e) {
+      setC(prev);
+      setErr(e?.message || "Could not save that");
+    }
+  };
+  return (
+    <View style={styles.controls}>
+      <Text style={styles.controlsTitle}>Card controls</Text>
+      {CONTROL_ROWS.map(([key, title, sub]) => (
+        <View key={key} style={styles.controlRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.controlName}>{title}</Text>
+            <Text style={styles.controlSub}>{sub}</Text>
+          </View>
+          <Switch
+            value={!!c[key]}
+            onValueChange={(v) => save({ [key]: v })}
+            trackColor={{ true: brand.teal, false: "#D4E3E1" }}
+          />
+        </View>
+      ))}
+      <View style={styles.controlRow}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.controlName}>Daily spending limit</Text>
+          <Text style={styles.controlSub}>Leave empty for the bank's standard limit</Text>
+        </View>
+        <TextInput
+          style={styles.limitInput}
+          value={limit}
+          onChangeText={(t) => setLimit(t.replace(/[^0-9.]/g, ""))}
+          onEndEditing={() => save({ daily_limit: Number(limit || 0) })}
+          keyboardType="decimal-pad"
+          placeholder="GHS"
+          placeholderTextColor="#9BB3B1"
+        />
+      </View>
+      {err ? <Text style={styles.controlErr}>{err}</Text> : null}
+    </View>
+  );
+}
 
 export default function CardsScreen({ navigation }) {
   const insets = useSafeAreaInsets();
@@ -84,6 +252,28 @@ export default function CardsScreen({ navigation }) {
     return unsub;
   }, [navigation, load]);
 
+  const confirmReplace = (card) =>
+    Alert.alert(
+      "Replace this card?",
+      `Your card ending ${card.last4} will be cancelled for good and a new one ordered. Use this if it is lost, stolen or damaged.`,
+      [
+        { text: "Keep card", style: "cancel" },
+        {
+          text: "Replace",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              const out = await replaceCard(authHeader, card.card_id);
+              Alert.alert("Replacement ordered", `Your new card ends ${out.new_card?.last4}. Collect it at your branch.`);
+              load({ silent: true });
+            } catch (e) {
+              Alert.alert("Could not replace", e?.message || "Try again");
+            }
+          },
+        },
+      ],
+    );
+
   const run = async (card, action) => {
     setBusyId(card.card_id);
     setError("");
@@ -115,33 +305,17 @@ export default function CardsScreen({ navigation }) {
   };
 
   return (
-    <View style={styles.root}>
-      <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
-        <View style={styles.avatar}>
-          <Text style={styles.avatarText}>
-            {String(user?.username || "FK").slice(0, 2).toUpperCase()}
-          </Text>
-        </View>
-        <View style={styles.headerText}>
-          <Text style={styles.name} numberOfLines={1}>
-            {String(user?.username || "").toUpperCase()}
-          </Text>
-          <Text style={styles.segment}>Personal</Text>
-        </View>
-        <Pressable onPress={() => setNotesOpen(true)} hitSlop={10} style={styles.bell}>
-          <Text style={styles.bellGlyph}>🔔</Text>
-          {unread > 0 ? <View style={styles.dot} /> : null}
-        </Pressable>
-      </View>
-
-      <View style={styles.tabStrip}>
-        <View style={styles.tabActive}>
-          <Text style={styles.tabActiveText}>Cards</Text>
-        </View>
-      </View>
+    <Screen>
+      <TopBar
+        topInset={insets.top}
+        name={String(user?.username || "").toUpperCase()}
+        subtitle="Your cards"
+        unread={unread}
+        onBell={() => setNotesOpen(true)}
+      />
 
       <ScrollView
-        contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 150 }]}
+        contentContainerStyle={[styles.body, { paddingBottom: 40 }]}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -153,6 +327,7 @@ export default function CardsScreen({ navigation }) {
           />
         }
       >
+        <OrderCard authHeader={authHeader} onDone={() => load({ silent: true })} />
         {loading ? (
           <View style={styles.loading}>
             <ActivityIndicator color={brand.tealDeep} />
@@ -237,6 +412,16 @@ export default function CardsScreen({ navigation }) {
                   </View>
                 ) : null}
 
+                {!dead && card.status !== "ORDERED" ? (
+                  <>
+                    <CardControls card={card} authHeader={authHeader} />
+                    <PinReset card={card} authHeader={authHeader} />
+                    <Pressable style={styles.replace} onPress={() => confirmReplace(card)}>
+                      <Text style={styles.replaceText}>Lost, stolen or damaged? Replace this card</Text>
+                    </Pressable>
+                  </>
+                ) : null}
+
                 <Text style={styles.hint}>
                   {card.status === "ACTIVE"
                     ? "Blocking stops payments straight away and can be undone."
@@ -259,7 +444,7 @@ export default function CardsScreen({ navigation }) {
         }}
         onChanged={() => load({ silent: true })}
       />
-    </View>
+    </Screen>
   );
 }
 
@@ -343,5 +528,27 @@ const styles = StyleSheet.create({
   actionGhost: { borderWidth: 1, borderColor: "#D4E3E1", backgroundColor: "#FFFFFF" },
   actionGhostText: { color: "#B3392E", fontSize: 15, fontWeight: "700" },
 
+  controls: {
+    marginTop: 14, backgroundColor: "rgba(255,255,255,0.9)", borderRadius: 20, padding: 14,
+    borderWidth: 1, borderColor: "rgba(11,31,30,0.06)",
+  },
+  controlsTitle: { fontSize: 15, fontWeight: "800", color: "#0B1F1E", marginBottom: 4 },
+  controlRow: { flexDirection: "row", alignItems: "center", paddingVertical: 10, gap: 10 },
+  controlName: { fontSize: 15, fontWeight: "600", color: "#0B1F1E" },
+  controlSub: { fontSize: 12.5, color: "#5C7472", marginTop: 2 },
+  controlErr: { color: "#B3392E", fontSize: 13, marginTop: 4 },
+  limitInput: {
+    width: 100, textAlign: "right", fontSize: 15, fontWeight: "700", color: "#0B1F1E",
+    paddingVertical: 8, paddingHorizontal: 10, borderRadius: 10, backgroundColor: "#F4FAF9",
+  },
+  replace: { marginTop: 12, alignItems: "center", paddingVertical: 10 },
+  pinInput: {
+    marginTop: 8, fontSize: 15, color: "#0B1F1E", paddingVertical: 11, paddingHorizontal: 12,
+    borderRadius: 12, backgroundColor: "#F4FAF9",
+  },
+  prodChip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: "#F1F7F6" },
+  prodChipOn: { backgroundColor: brand.tealDeep },
+  prodChipText: { fontSize: 14, fontWeight: "600", color: "#0B1F1E" },
+  replaceText: { fontSize: 14, fontWeight: "700", color: "#B3392E" },
   hint: { fontSize: 12, color: "#7D9593", marginTop: 10, lineHeight: 17 },
 });

@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
-import { View, ActivityIndicator, StatusBar, StyleSheet } from "react-native";
+import { View, ActivityIndicator, AppState, StatusBar, StyleSheet } from "react-native";
+import LockScreen from "./src/components/LockScreen";
+import { RELOCK_AFTER_MS, biometricEnabled } from "./src/biometric";
+import { setOnDeviceRemoved } from "./src/api";
 import { NavigationContainer, createNavigationContainerRef } from "@react-navigation/native";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import CareFab from "./src/components/CareFab";
 import CareSheet from "./src/components/CareSheet";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import GlassTabBar from "./src/components/GlassTabBar";
+import FnbTabBar from "./src/components/FnbTabBar";
 import { Screen } from "./src/components/Glass";
 import { palette } from "./src/theme";
 import { ApiKeyProvider } from "./src/context/ApiKeyContext";
@@ -16,7 +19,7 @@ import CardsScreen from "./src/screens/CardsScreen";
 import MoveMoneyScreen from "./src/screens/MoveMoneyScreen";
 import ProfileScreen from "./src/screens/ProfileScreen";
 import LoginScreen from "./src/screens/LoginScreen";
-import RegisterScreen from "./src/screens/RegisterScreen";
+import { EnrolScreen, OpenAccountScreen } from "./src/screens/Onboarding";
 import { onNotificationTap } from "./src/push";
 import careOpener from "./src/careOpener";
 
@@ -28,8 +31,37 @@ const Tab = createBottomTabNavigator();
 const navigationRef = createNavigationContainerRef();
 
 function AuthGate() {
-  const { user, loaded } = useAuth();
+  const { user, loaded, setUser } = useAuth();
   const [authMode, setAuthMode] = useState("login");
+  // Biometric lock: null = still checking, true = locked, false = open.
+  const [locked, setLocked] = useState(null);
+  const leftAt = useRef(0);
+
+  // This phone was removed from the account (Settings → Devices, possibly from another phone):
+  // forget the saved sign-in so whoever holds it needs the password.
+  useEffect(() => {
+    setOnDeviceRemoved(() => setUser(null, null));
+    return () => setOnDeviceRemoved(null);
+  }, [setUser]);
+
+  useEffect(() => {
+    if (!user) {
+      setLocked(false);
+      return;
+    }
+    biometricEnabled().then((on) => setLocked(on));
+  }, [user]);
+
+  // Re-lock after a minute in the background.
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", async (st) => {
+      if (st === "background") leftAt.current = Date.now();
+      if (st === "active" && user && leftAt.current && Date.now() - leftAt.current > RELOCK_AFTER_MS) {
+        if (await biometricEnabled()) setLocked(true);
+      }
+    });
+    return () => sub.remove();
+  }, [user]);
 
   if (!loaded) {
     return (
@@ -42,11 +74,26 @@ function AuthGate() {
   }
   if (!user) {
     if (authMode === "register") {
-      return <RegisterScreen onLogin={() => setAuthMode("login")} />;
+      return <OpenAccountScreen onBack={() => setAuthMode("login")} onDone={() => setAuthMode("login")} />;
     }
-    return <LoginScreen onRegister={() => setAuthMode("register")} />;
+    if (authMode === "enrol") {
+      return <EnrolScreen onBack={() => setAuthMode("login")} onDone={() => setAuthMode("login")} />;
+    }
+    return <LoginScreen onRegister={() => setAuthMode("register")} onEnrol={() => setAuthMode("enrol")} />;
   }
 
+  if (locked === null) {
+    return (
+      <Screen>
+        <View style={styles.centered}>
+          <ActivityIndicator size="large" color={palette.accent} />
+        </View>
+      </Screen>
+    );
+  }
+  if (locked) {
+    return <LockScreen onUnlock={() => setLocked(false)} onUsePassword={() => setUser(null, null)} />;
+  }
   return <SignedInApp />;
 }
 
@@ -61,10 +108,8 @@ function MainTabs({ onRouteChange }) {
           if (routes && typeof index === "number") onRouteChange?.(routes[index]?.name);
         },
       }}
-      // The bar is rendered by us, not by the navigator: a floating translucent pill cannot be
-      // expressed through tabBarStyle, and the header is transparent so screens can paint their
-      // own backdrop right up under the status bar.
-      tabBar={(props) => <GlassTabBar {...props} />}
+      // Bottom bar after the bank's chosen reference: Home · Cards · [Pay] · Settings · Me.
+      tabBar={(props) => <FnbTabBar {...props} />}
       screenOptions={{
         headerTransparent: true,
         headerStyle: { backgroundColor: "transparent" },
@@ -74,11 +119,11 @@ function MainTabs({ onRouteChange }) {
         sceneContainerStyle: { backgroundColor: palette.bg0 },
       }}
     >
-      <Tab.Screen name="Accounts" component={AccountsScreen} options={{ title: "Accounts" }} />
-      <Tab.Screen name="Pay" component={MoveMoneyScreen} options={{ title: "Move Money" }} />
+      <Tab.Screen name="Home" component={AccountsScreen} options={{ title: "Home", headerShown: false }} />
       <Tab.Screen name="Cards" component={CardsScreen} options={{ title: "Cards" }} />
-      <Tab.Screen name="Profile" component={ProfileScreen} options={{ title: "Profile" }} />
+      <Tab.Screen name="Pay" component={MoveMoneyScreen} options={{ title: "Pay/Transfer", headerShown: false }} />
       <Tab.Screen name="Settings" component={SettingsScreen} options={{ title: "Settings" }} />
+      <Tab.Screen name="Me" component={ProfileScreen} options={{ title: "Me" }} />
     </Tab.Navigator>
   );
 }

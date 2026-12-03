@@ -9,7 +9,13 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Ionicons } from "@expo/vector-icons";
 import { brand, palette } from "../theme";
+import { Avatar } from "./Fintech";
+
+function symbolFor(currency) {
+  return { GHS: "GH₵", USD: "$", GBP: "£", EUR: "€" }[String(currency || "").toUpperCase()] || `${currency} `;
+}
 
 /**
  * The controls every payment form on this screen shares.
@@ -55,7 +61,16 @@ export function SelectRow({ label, value, placeholder, onPress, disabled }) {
  * Continue; here it cannot be wrong, because nothing but digits is accepted and the decimal
  * point is placed by the field rather than by the person.
  */
-export function AmountField({ currency = "GHS", value, onChange, autoFocus }) {
+export function AmountField({
+  currency = "GHS",
+  value,
+  onChange,
+  autoFocus,
+  available,
+  recipientName,
+  recipientSub,
+  quick = [50, 100, 250, 500],
+}) {
   // Held as a string of minor units: "12345" renders as 123.45. This avoids floating point
   // entirely on the way in, which is the only way to stop 0.1 + 0.2 appearing in a bank app.
   const [digits, setDigits] = useState(() =>
@@ -73,16 +88,31 @@ export function AmountField({ currency = "GHS", value, onChange, autoFocus }) {
     maximumFractionDigits: 2,
   });
 
+  const sym = symbolFor(currency);
+  const set = (n) => {
+    const next = String(Math.round(n * 100));
+    setDigits(next);
+    onChange?.(n);
+  };
+
   return (
-    <View style={s.amountCard}>
-      <Text style={s.amountLabel}>Amount</Text>
+    <View style={s.amountWrap}>
+      {recipientName ? (
+        <View style={s.who}>
+          <Avatar name={recipientName} size={68} />
+          <Text style={s.whoName} numberOfLines={1}>{recipientName}</Text>
+          {recipientSub ? <Text style={s.whoSub}>{recipientSub}</Text> : null}
+        </View>
+      ) : null}
+
       <View style={s.amountRow}>
-        <Text style={s.amountCurrency}>{currency}</Text>
+        <Text style={[s.amountCurrency, !Number(digits) && s.amountFaint]}>{sym}</Text>
         <TextInput
-          style={s.amountInput}
+          style={[s.amountInput, !Number(digits) && s.amountFaint]}
           value={major}
           keyboardType="number-pad"
           autoFocus={autoFocus}
+          accessibilityLabel="Amount"
           // The visible text is derived, so what the field reports back is ignored in favour of
           // the keystroke: append a digit, or drop one on backspace.
           onKeyPress={({ nativeEvent }) => {
@@ -101,6 +131,21 @@ export function AmountField({ currency = "GHS", value, onChange, autoFocus }) {
           selectTextOnFocus={false}
         />
       </View>
+
+      {available != null ? (
+        <Text style={s.available}>Available balance: {money(available, currency)}</Text>
+      ) : null}
+
+      <View style={s.quickRow}>
+        {quick.map((n) => {
+          const on = Number(digits) === n * 100;
+          return (
+            <Pressable key={n} onPress={() => set(n)} style={[s.quick, on && s.quickOn]}>
+              <Text style={[s.quickText, on && s.quickTextOn]}>{sym}{n}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
     </View>
   );
 }
@@ -111,38 +156,62 @@ export function WhenField({ value, onChange }) {
   const [dateText, setDateText] = useState(isLater ? value : "");
 
   return (
-    <View style={s.card}>
-      <Text style={s.cardLabel}>When</Text>
-      <View style={s.segment}>
+    <View style={s.speedWrap}>
+      <Text style={s.speedLabel}>Transfer speed</Text>
+      <View style={s.speedRow}>
         <Pressable
-          style={[s.segmentItem, !isLater && s.segmentItemOn]}
+          style={[s.speed, s.speedInstant, !isLater && s.speedOn]}
           onPress={() => onChange("now")}
+          accessibilityState={!isLater ? { selected: true } : {}}
         >
-          <Text style={[s.segmentText, !isLater && s.segmentTextOn]}>Now</Text>
+          <View style={s.speedHead}>
+            <Ionicons name="flash-outline" size={20} color="#0B1F1E" />
+            <Text style={s.speedTitle}>Instant</Text>
+          </View>
+          <Text style={s.speedSub}>Arrives in seconds</Text>
         </Pressable>
         <Pressable
-          style={[s.segmentItem, isLater && s.segmentItemOn]}
+          style={[s.speed, s.speedLater, isLater && s.speedOn]}
           onPress={() => onChange(dateText || defaultLaterDate())}
+          accessibilityState={isLater ? { selected: true } : {}}
         >
-          <Text style={[s.segmentText, isLater && s.segmentTextOn]}>Later</Text>
+          <View style={s.speedHead}>
+            <Ionicons name="time-outline" size={20} color="#0B1F1E" />
+            <Text style={s.speedTitle}>Scheduled</Text>
+          </View>
+          <Text style={s.speedSub}>On a day you choose</Text>
         </Pressable>
       </View>
-      {isLater ? (
-        <View style={s.laterRow}>
-          <Text style={s.laterLabel}>Send on</Text>
-          <TextInput
-            style={s.laterInput}
-            value={dateText || value}
-            placeholder="YYYY-MM-DD"
-            placeholderTextColor="#9BB3B1"
-            autoCapitalize="none"
-            onChangeText={(t) => {
-              setDateText(t);
-              if (/^\d{4}-\d{2}-\d{2}$/.test(t)) onChange(t);
-            }}
-          />
+
+      <View style={s.schedRow}>
+        <View style={s.schedIcon}>
+          <Ionicons name="calendar-outline" size={20} color="#0B1F1E" />
         </View>
-      ) : null}
+        <View style={{ flex: 1, marginLeft: 12 }}>
+          <Text style={s.schedTitle}>Schedule</Text>
+          {isLater ? (
+            <TextInput
+              style={s.schedInput}
+              value={dateText || value}
+              placeholder="YYYY-MM-DD"
+              placeholderTextColor="#9BB3B1"
+              autoCapitalize="none"
+              onChangeText={(t) => {
+                setDateText(t);
+                if (/^\d{4}-\d{2}-\d{2}$/.test(t)) onChange(t);
+              }}
+            />
+          ) : (
+            <Text style={s.schedSub}>Pick a day to send it!</Text>
+          )}
+        </View>
+        <Pressable
+          style={s.schedPill}
+          onPress={() => (isLater ? onChange("now") : onChange(dateText || defaultLaterDate()))}
+        >
+          <Text style={s.schedPillText}>{isLater ? "Send now" : "Schedule"}</Text>
+        </Pressable>
+      </View>
     </View>
   );
 }
@@ -252,10 +321,14 @@ const s = StyleSheet.create({
     shadowOffset: { width: 0, height: 3 }, elevation: 2,
   },
   amountLabel: { fontSize: 17, fontWeight: "700", color: "#0F2B2A" },
-  amountRow: { flexDirection: "row", alignItems: "baseline", marginTop: 8 },
-  amountCurrency: { fontSize: 30, fontWeight: "800", color: "#3A3A3A", marginRight: 10 },
+  amountRow: {
+    flexDirection: "row", alignItems: "center", justifyContent: "center",
+    marginTop: 18, marginBottom: 14,
+  },
+  amountCurrency: { fontSize: 30, fontWeight: "800", color: "#0B1F1E", marginRight: 4 },
   amountInput: {
-    flex: 1, fontSize: 30, fontWeight: "800", color: "#3A3A3A", padding: 0,
+    minWidth: 120, fontSize: 48, fontWeight: "800", color: "#0B1F1E", padding: 0,
+    letterSpacing: -1.5, textAlign: "center",
   },
 
   segment: {
@@ -296,4 +369,44 @@ const s = StyleSheet.create({
   pickRight: { fontSize: 15, color: "#37504E", marginLeft: 10 },
   pickTick: { fontSize: 17, color: brand.tealDeep, marginLeft: 10, fontWeight: "700" },
   pickEmpty: { paddingVertical: 28, textAlign: "center", color: "#7D9593" },
+
+  amountWrap: { marginBottom: 22 },
+  who: { alignItems: "center", marginBottom: 10 },
+  whoName: { fontSize: 22, fontWeight: "800", color: "#0B1F1E", marginTop: 12, letterSpacing: -0.4 },
+  whoSub: { fontSize: 14, color: "#5C7472", marginTop: 4, letterSpacing: 0.4 },
+  amountFaint: { color: "#C5D3D1" },
+  available: { fontSize: 14, color: "#5C7472", marginTop: 6, marginBottom: 12 },
+  quickRow: { flexDirection: "row", gap: 8 },
+  quick: {
+    flex: 1, paddingVertical: 12, borderRadius: 14, alignItems: "center",
+    backgroundColor: "rgba(255,255,255,0.9)", borderWidth: 1, borderColor: "rgba(11,31,30,0.08)",
+  },
+  quickOn: { backgroundColor: "#E2F6F4", borderColor: brand.teal },
+  quickText: { fontSize: 15, fontWeight: "700", color: "#0B1F1E" },
+  quickTextOn: { color: brand.tealDeep },
+
+  speedWrap: { marginBottom: 18 },
+  speedLabel: { fontSize: 15, color: "#5C7472", marginBottom: 10 },
+  speedRow: { flexDirection: "row", gap: 10 },
+  speed: { flex: 1, borderRadius: 18, padding: 14, borderWidth: 1.5, borderColor: "transparent" },
+  speedInstant: { backgroundColor: "#DDF4F2" },
+  speedLater: { backgroundColor: "#FDEBDD" },
+  speedOn: { borderColor: brand.tealDeep },
+  speedHead: { flexDirection: "row", alignItems: "center", gap: 8 },
+  speedTitle: { fontSize: 18, fontWeight: "600", color: "#0B1F1E" },
+  speedSub: { fontSize: 13, color: "#5C7472", marginTop: 6 },
+  schedRow: { flexDirection: "row", alignItems: "center", marginTop: 16 },
+  schedIcon: {
+    width: 48, height: 48, borderRadius: 24, backgroundColor: "rgba(255,255,255,0.95)",
+    alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "rgba(11,31,30,0.08)",
+  },
+  schedTitle: { fontSize: 18, fontWeight: "600", color: "#0B1F1E" },
+  schedSub: { fontSize: 13, color: "#5C7472", marginTop: 2 },
+  schedInput: {
+    marginTop: 4, fontSize: 15, color: "#0B1F1E", paddingVertical: 6, paddingHorizontal: 10,
+    borderRadius: 10, backgroundColor: "rgba(255,255,255,0.95)", borderWidth: 1,
+    borderColor: "rgba(11,31,30,0.08)",
+  },
+  schedPill: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 14, backgroundColor: "#FCE1CF" },
+  schedPillText: { fontSize: 15, fontWeight: "600", color: brand.orangeDeep },
 });

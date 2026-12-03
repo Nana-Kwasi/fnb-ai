@@ -7,14 +7,16 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
+  ScrollView,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
 import { loginUser, makeBasicAuth } from "../api";
-import { GlassButton, GlassCard, GlassField, Screen } from "../components/Glass";
+import { GlassCard, GlassField, Screen } from "../components/Glass";
+import { Badge, GlowButton, HeroCard, HeroText, HeroTitle } from "../components/Fintech";
 import { palette, radius, spacing, type } from "../theme";
 
-export default function LoginScreen({ onRegister }) {
+export default function LoginScreen({ onRegister, onEnrol }) {
   const { setUser } = useAuth();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -45,11 +47,18 @@ export default function LoginScreen({ onRegister }) {
     <Screen>
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
-        style={styles.container}
+        style={{ flex: 1 }}
       >
-        <View style={styles.mark}>
-          <Ionicons name="shield-checkmark" size={26} color={palette.accent} />
-        </View>
+        <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+        <HeroCard>
+          <Badge icon="shield-checkmark-outline" label="First National Bank" style={styles.heroBadge} />
+          <HeroTitle>Change the way you money</HeroTitle>
+          <HeroText>
+            Advanced fraud protection, rigorous security features, and 24/7 in-app customer
+            support — your safety is our priority.
+          </HeroText>
+        </HeroCard>
+
         <Text style={styles.title}>Welcome back</Text>
         <Text style={styles.subtitle}>Sign in to your accounts</Text>
 
@@ -69,40 +78,34 @@ export default function LoginScreen({ onRegister }) {
             secureTextEntry
           />
           {error ? <Text style={styles.error}>{error}</Text> : null}
-          <GlassButton
+          <GlowButton
             style={{ marginTop: spacing.md }}
             onPress={submit}
-            disabled={loading}
-            title="Sign in"
-          >
-            {loading ? <ActivityIndicator color={palette.ink} /> : null}
-          </GlassButton>
+            busy={loading}
+            label="Sign in"
+          />
         </GlassCard>
 
         {onRegister ? (
           <Pressable onPress={onRegister} style={styles.link} hitSlop={12}>
-            <Text style={styles.linkText}>Create an account</Text>
+            <Text style={styles.linkText}>New to First National Bank? Open an account</Text>
           </Pressable>
         ) : null}
+        {onEnrol ? (
+          <Pressable onPress={onEnrol} style={styles.link} hitSlop={12}>
+            <Text style={styles.linkText}>I already bank with FNB — set up the app</Text>
+          </Pressable>
+        ) : null}
+        </ScrollView>
       </KeyboardAvoidingView>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, padding: spacing.lg, justifyContent: "center" },
-  mark: {
-    width: 54,
-    height: 54,
-    borderRadius: radius.md,
-    backgroundColor: "rgba(34,211,238,0.14)",
-    borderWidth: 1,
-    borderColor: palette.glassBorder,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: spacing.md,
-  },
-  title: { ...type.display, color: palette.text },
+  container: { flexGrow: 1, padding: spacing.lg, paddingTop: 70, justifyContent: "center" },
+  heroBadge: { backgroundColor: "rgba(255,255,255,0.92)", marginBottom: 14 },
+  title: { ...type.title, color: palette.text, marginTop: spacing.xl },
   subtitle: { ...type.body, color: palette.textDim, marginTop: 4 },
   error: { ...type.caption, color: palette.danger, marginTop: spacing.sm },
   link: { marginTop: spacing.lg, alignItems: "center" },

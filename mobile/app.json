@@ -35,7 +35,20 @@
           "isAndroidBackgroundLocationEnabled": false
         }
       ],
-      "expo-audio"
+      "expo-audio",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow $(PRODUCT_NAME) to use Face ID to unlock your banking app."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow $(PRODUCT_NAME) to use the camera to scan First National Bank QR codes and take your identity photo.",
+          "recordAudioAndroid": false
+        }
+      ]
     ]
   }
 }

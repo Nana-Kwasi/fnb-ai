@@ -5,17 +5,62 @@ import {
   Pressable,
   RefreshControl,
   ScrollView,
+  Share,
   StyleSheet,
   Switch,
   Text,
   TextInput,
   View,
 } from "react-native";
+import * as SecureStore from "expo-secure-store";
+import { Ionicons } from "@expo/vector-icons";
+import { ReceiptSheet, TransactionSearchSheet, TxRow, dateLabel } from "../components/Banking";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../context/AuthContext";
-import { getAccounts, getNotifications, saveAccountPrefs } from "../api";
+import {
+  downloadOfficialStatement,
+  downloadStatement,
+  getAccounts,
+  getDashboard,
+  getNotifications,
+  getSpending,
+  saveAccountPrefs,
+} from "../api";
 import { brand, palette } from "../theme";
 import NotificationsSheet from "../components/NotificationsSheet";
+import { Screen } from "../components/Glass";
+import {
+  Badge,
+  FeatureRow,
+  Headline,
+  HeroButton,
+  HeroCard,
+  HeroGlassButton,
+  HeroText,
+  IconTile,
+  Lede,
+  TopBar,
+  fx,
+} from "../components/Fintech";
+import careOpener from "../careOpener";
+import ServicesHub from "./Services";
+
+const HIDE_KEY = "fnb_hide_balances";
+const mask = (hidden, text) => (hidden ? "GHS ••••••" : text);
+
+function greeting() {
+  const h = new Date().getHours();
+  return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+}
+
+/** An icon per product group, so a row reads before its text does. */
+function groupIcon(key) {
+  const k = String(key || "").toLowerCase();
+  if (k.includes("sav")) return "trending-up-outline";
+  if (k.includes("loan") || k.includes("credit")) return "card-outline";
+  if (k.includes("invest") || k.includes("fixed")) return "bar-chart-outline";
+  return "wallet-outline";
+}
 
 /**
  * What the customer sees first: what they hold, and what it is worth.
@@ -55,6 +100,23 @@ export default function AccountsScreen({ navigation }) {
   const [unread, setUnread] = useState(0);
   const [notesOpen, setNotesOpen] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [dash, setDash] = useState(null);
+  const [spend, setSpend] = useState(null);
+  const [hidden, setHidden] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [receiptTx, setReceiptTx] = useState(null);
+  const [accountOpen, setAccountOpen] = useState(null);
+  const [services, setServices] = useState(null); // null = closed, "" = hub, or a service key
+
+  // Hide/show balances, remembered on this device.
+  useEffect(() => {
+    SecureStore.getItemAsync(HIDE_KEY).then((v) => setHidden(v === "1")).catch(() => {});
+  }, []);
+  const toggleHidden = () => {
+    const next = !hidden;
+    setHidden(next);
+    SecureStore.setItemAsync(HIDE_KEY, next ? "1" : "0").catch(() => {});
+  };
 
   const load = useCallback(
     async ({ silent = false } = {}) => {
@@ -64,10 +126,14 @@ export default function AccountsScreen({ navigation }) {
       try {
         // Both in parallel: the bell's count is part of this screen's first paint, and asking
         // for it after the accounts have landed makes the badge pop in late.
-        const [acc, notes] = await Promise.all([
+        const [acc, notes, d, sp] = await Promise.all([
           getAccounts(authHeader, { includeHidden: editing }),
           getNotifications(authHeader, { limit: 1 }).catch(() => ({ unread: 0 })),
+          getDashboard(authHeader).catch(() => null),
+          getSpending(authHeader).catch(() => null),
         ]);
+        setDash(d);
+        setSpend(sp);
         setGroups(acc.groups || []);
         setHolder(acc.holder_name || "");
         setUnread(Number(notes.unread || 0));
@@ -101,38 +167,22 @@ export default function AccountsScreen({ navigation }) {
   );
   const currency = groups[0]?.accounts?.[0]?.currency || "GHS";
 
-  return (
-    <View style={styles.root}>
-      <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
-        <View style={styles.avatar}>
-          <Text style={styles.avatarText}>{initials(holder || user?.username)}</Text>
-        </View>
-        <View style={styles.headerText}>
-          <Text style={styles.name} numberOfLines={1}>
-            {(holder || user?.username || "").toUpperCase()}
-          </Text>
-          <Text style={styles.segment}>Personal</Text>
-        </View>
-        <Pressable
-          onPress={() => setNotesOpen(true)}
-          hitSlop={10}
-          style={styles.bell}
-          accessibilityLabel={unread ? `${unread} unread notifications` : "Notifications"}
-        >
-          <Text style={styles.bellGlyph}>🔔</Text>
-          {unread > 0 ? <View style={styles.dot} /> : null}
-        </Pressable>
-      </View>
+  const displayName = holder || user?.username || "";
 
-      <View style={styles.tabStrip}>
-        <View style={styles.tabActive}>
-          <Text style={styles.tabActiveText}>Accounts</Text>
-        </View>
-      </View>
+  return (
+    <Screen>
+      <TopBar
+        topInset={insets.top}
+        name={displayName}
+        subtitle={greeting()}
+        unread={unread}
+        onBell={() => setNotesOpen(true)}
+      />
 
       <ScrollView
         style={styles.body}
-        contentContainerStyle={[styles.bodyContent, { paddingBottom: insets.bottom + 150 }]}
+        contentContainerStyle={[styles.bodyContent, { paddingBottom: 40 }]}
+        showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -144,6 +194,112 @@ export default function AccountsScreen({ navigation }) {
           />
         }
       >
+        <HeroCard>
+          <View style={styles.heroTop}>
+            <Text style={styles.heroLabel}>Total balance</Text>
+            <Pressable onPress={toggleHidden} hitSlop={12} style={styles.eye}
+              accessibilityLabel={hidden ? "Show balances" : "Hide balances"}>
+              <Ionicons name={hidden ? "eye-off-outline" : "eye-outline"} size={18} color="#FFFFFF" />
+            </Pressable>
+          </View>
+          <Text style={styles.heroAmount} adjustsFontSizeToFit numberOfLines={1}>
+            {loading ? "—" : mask(hidden, money(total, currency))}
+          </Text>
+          <HeroText>
+            Advanced fraud protection, rigorous security, and 24/7 in-app customer support — your
+            safety is our priority.
+          </HeroText>
+          <HeroButton label="Send money" icon="paper-plane-outline" onPress={() => navigation?.navigate?.("Pay")} />
+          <HeroGlassButton label="Talk to us" icon="chatbubbles-outline" onPress={() => careOpener.open?.()} />
+        </HeroCard>
+
+        <View style={styles.quickRow}>
+          {[
+            ["paper-plane-outline", "Send", () => navigation?.navigate?.("Pay")],
+            ["qr-code-outline", "Scan QR", () => setServices("scan")],
+            ["phone-portrait-outline", "Airtime", () => setServices("airtime")],
+            ["grid-outline", "More", () => setServices("")],
+          ].map(([icon, label, onPress]) => (
+            <Pressable key={label} onPress={onPress} style={styles.quick}>
+              <IconTile icon={icon} size={54} />
+              <Text style={styles.quickText}>{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+
+        {dash?.pending?.length ? (
+          <View style={[styles.card, styles.pendingCard]}>
+            <Text style={styles.cardTitle}>Waiting on you</Text>
+            {dash.pending.map((p) => (
+              <View key={p.transaction_id} style={styles.pendingRow}>
+                <Ionicons name={p.status === "COOLING" ? "time-outline" : "shield-checkmark-outline"}
+                  size={20} color={brand.orangeDeep} />
+                <Text style={styles.pendingText}>
+                  {money(p.amount, p.currency)} to {p.recipient || "a recipient"} —{" "}
+                  {p.status === "COOLING"
+                    ? `safety pause, sends ${dateLabel(p.send_at)}`
+                    : "approve it with the code we sent you"}
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        {spend ? (
+          <Pressable style={styles.card} onPress={() => setServices("insights")}>
+            <View style={styles.cardHead}>
+              <Text style={styles.cardTitle}>This month</Text>
+              <Text style={styles.link}>Insights</Text>
+            </View>
+            <View style={styles.monthRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.monthLabel}>Spent</Text>
+                <Text style={styles.monthValue}>{hidden ? "••••" : money(spend.spent, "GHS")}</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.monthLabel}>Received</Text>
+                <Text style={[styles.monthValue, { color: "#0E8A5F" }]}>{hidden ? "••••" : money(spend.received, "GHS")}</Text>
+              </View>
+            </View>
+            {spend.top_category ? <Text style={styles.muted}>Most went on {spend.top_category.toLowerCase()}.</Text> : null}
+          </Pressable>
+        ) : null}
+
+        <View style={styles.card}>
+          <View style={styles.cardHead}>
+            <Text style={styles.cardTitle}>Recent transactions</Text>
+            <Pressable onPress={() => setSearchOpen(true)} hitSlop={8}>
+              <Text style={styles.link}>See all</Text>
+            </Pressable>
+          </View>
+          {(dash?.recent || []).length === 0 ? (
+            <Text style={styles.muted}>Nothing yet.</Text>
+          ) : (
+            dash.recent.map((t, i) => (
+              <TxRow key={`${t.transaction_id}-${i}`} t={t} hidden={hidden}
+                onPress={() => setReceiptTx(t.transaction_id)} />
+            ))
+          )}
+        </View>
+
+        {dash?.upcoming?.length ? (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Upcoming payments</Text>
+            {dash.upcoming.map((u) => (
+              <View key={u.scheduled_id} style={styles.upRow}>
+                <IconTile icon="calendar-outline" size={40} />
+                <Text style={styles.upText}>{dateLabel(u.run_on)}</Text>
+                <Text style={styles.balance}>{hidden ? "••••" : money(u.amount, u.currency)}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        <View style={styles.section}>
+          <Badge icon="wallet-outline" label="Your accounts" />
+          <Headline center>Everything you hold, in one place</Headline>
+        </View>
+
         {loading ? (
           <View style={styles.loading}>
             <ActivityIndicator color={brand.tealDeep} />
@@ -160,48 +316,90 @@ export default function AccountsScreen({ navigation }) {
         ) : (
           groups.map((group) => (
             <View key={group.key} style={styles.card}>
-              <Text style={styles.cardTitle}>{(group.label || "").toUpperCase()}</Text>
+              <Text style={styles.cardTitle}>{group.label}</Text>
               {(group.accounts || []).map((a, i) => (
-                <View
-                  key={a.account_id}
-                  style={[styles.row, i > 0 && styles.rowSpaced]}
-                >
+                <Pressable key={a.account_id} onPress={() => setAccountOpen(a)}
+                  style={[styles.row, i > 0 && styles.rowSpaced]}>
+                  <IconTile icon={groupIcon(group.key)} size={44} />
                   <View style={styles.rowLeft}>
                     <Text style={styles.product} numberOfLines={2}>
-                      {a.product_name}
+                      {a.name || a.product_name}
                     </Text>
-                    <Text style={styles.number}>{a.account_id}</Text>
+                    <Text style={styles.number}>•••• {String(a.account_id).slice(-4)}</Text>
                   </View>
                   <View style={styles.rowRight}>
-                    <Text
-                      style={[styles.balance, Number(a.balance) < 0 && styles.balanceNegative]}
-                    >
-                      {money(a.balance, a.currency)}
+                    <Text style={[styles.balance, Number(a.balance) < 0 && styles.balanceNegative]}>
+                      {hidden ? "••••" : money(a.balance, a.currency)}
                     </Text>
-                    <Text style={styles.balanceLabel}>Available balance</Text>
+                    <Text style={styles.balanceLabel}>Available</Text>
                   </View>
-                </View>
+                </Pressable>
               ))}
             </View>
           ))
         )}
 
         {!loading && !error && groups.length > 0 ? (
-          <>
-            <View style={styles.totalRow}>
-              <Text style={styles.totalLabel}>Total across listed accounts</Text>
-              <Text style={styles.totalValue}>{money(total, currency)}</Text>
-            </View>
-
-            <Pressable style={styles.editWrap} onPress={() => setEditing(true)}>
-              <View style={styles.editButton}>
-                <Text style={styles.editGlyph}>✎</Text>
-              </View>
-              <Text style={styles.editLabel}>Edit accounts</Text>
-            </Pressable>
-          </>
+          <Pressable style={styles.editPill} onPress={() => setEditing(true)}>
+            <Text style={styles.editPillText}>Edit accounts</Text>
+          </Pressable>
         ) : null}
+
+        <View style={[styles.section, { marginTop: 34 }]}>
+          <Badge icon="shield-checkmark-outline" label="How we protect you" />
+          <Headline center>Banking that watches your back</Headline>
+          <Lede center>
+            Every payment is checked by our fraud models before it leaves your account.
+          </Lede>
+        </View>
+        <View style={styles.features}>
+          <FeatureRow
+            icon="shield-checkmark-outline"
+            title="Checked before it moves"
+            text="Unusual payments are paused and we ask you first — nothing leaves without it."
+            accent
+          />
+          <FeatureRow
+            icon="lock-closed-outline"
+            title="Locked in a tap"
+            text="If someone else gets in, your account is locked automatically until we verify you."
+          />
+          <FeatureRow
+            icon="chatbubbles-outline"
+            title="Help, day and night"
+            text="Talk to us in the app at any hour — we reply in your language."
+            onPress={() => careOpener.open?.()}
+          />
+        </View>
       </ScrollView>
+
+      <ServicesHub
+        visible={services !== null}
+        initial={services || null}
+        onClose={() => {
+          setServices(null);
+          load({ silent: true });
+        }}
+      />
+      <TransactionSearchSheet
+        visible={searchOpen}
+        authHeader={authHeader}
+        onClose={() => setSearchOpen(false)}
+        onOpenReceipt={(id) => setReceiptTx(id)}
+      />
+      <ReceiptSheet
+        visible={!!receiptTx}
+        authHeader={authHeader}
+        transactionId={receiptTx}
+        onClose={() => setReceiptTx(null)}
+      />
+      <AccountSheet
+        account={accountOpen}
+        holder={displayName}
+        authHeader={authHeader}
+        hidden={hidden}
+        onClose={() => setAccountOpen(null)}
+      />
 
       <NotificationsSheet
         visible={notesOpen}
@@ -221,7 +419,115 @@ export default function AccountsScreen({ navigation }) {
           load({ silent: true });
         }}
       />
-    </View>
+    </Screen>
+  );
+}
+
+function lastMonths(n) {
+  const out = [];
+  const d = new Date();
+  d.setDate(1);
+  for (let i = 0; i < n; i += 1) {
+    out.push({
+      key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`,
+      label: d.toLocaleDateString([], { month: "long", year: "numeric" }),
+    });
+    d.setMonth(d.getMonth() - 1);
+  }
+  return out;
+}
+
+/** One account: details to share, and PDF statements for the last six months. */
+function AccountSheet({ account, holder, authHeader, hidden, onClose }) {
+  const insets = useSafeAreaInsets();
+  const [busy, setBusy] = useState(null);
+  const [err, setErr] = useState("");
+  if (!account) return null;
+
+  const shareDetails = () => {
+    Share.share({
+      message: [
+        "My First National Bank account details",
+        `Name: ${holder}`,
+        `Account number: ${account.account_id}`,
+        `Account: ${account.name || account.product_name}`,
+        "Bank: First National Bank Ghana",
+      ].join("\n"),
+    }).catch(() => {});
+  };
+
+  // For embassies, landlords and lenders: stamped, with a code anyone can verify.
+  const official = async () => {
+    setBusy("official");
+    setErr("");
+    try {
+      const uri = await downloadOfficialStatement(authHeader, account.account_id, 3);
+      await Share.share({ url: uri, title: "Official statement" });
+    } catch (e) {
+      setErr(e?.message || "Could not create the statement");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const statement = async (month) => {
+    setBusy(month);
+    setErr("");
+    try {
+      const uri = await downloadStatement(authHeader, account.account_id, month);
+      await Share.share({ url: uri, title: `Statement ${month}` });
+    } catch (e) {
+      setErr(e?.message || "Could not get that statement");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Modal visible={!!account} transparent animationType="slide" onRequestClose={onClose}>
+      <View style={styles.editRoot}>
+        <Pressable style={styles.editBackdrop} onPress={onClose} />
+        <View style={[styles.editSheet, { paddingBottom: insets.bottom + 16 }]}>
+          <View style={styles.editHandle} />
+          <Text style={styles.editTitle}>{account.name || account.product_name}</Text>
+          <Text style={styles.sheetBalance}>{hidden ? "GHS ••••••" : money(account.balance, account.currency)}</Text>
+          <View style={styles.detailBox}>
+            {[["Account number", account.account_id], ["Account type", account.product_name],
+              ["Currency", account.currency], ["Account holder", holder]].map(([k, v]) => (
+              <View key={k} style={styles.detailRow}>
+                <Text style={styles.detailK}>{k}</Text>
+                <Text style={styles.detailV} numberOfLines={1}>{v || "—"}</Text>
+              </View>
+            ))}
+          </View>
+          <Pressable style={styles.sheetBtn} onPress={shareDetails}>
+            <Ionicons name="share-social-outline" size={18} color={brand.tealDeep} />
+            <Text style={styles.sheetBtnText}>Share account details</Text>
+          </Pressable>
+          <Pressable style={styles.sheetBtn} onPress={official} disabled={busy === "official"}>
+            <Ionicons name="ribbon-outline" size={18} color={brand.tealDeep} />
+            <Text style={styles.sheetBtnText}>
+              {busy === "official" ? "Preparing…" : "Official stamped statement · GHS 50"}
+            </Text>
+          </Pressable>
+          <Text style={[styles.cardTitle, { marginTop: 16 }]}>Statements (PDF, free)</Text>
+          {err ? <Text style={styles.editError}>{err}</Text> : null}
+          <ScrollView style={{ maxHeight: 220 }}>
+            {lastMonths(6).map((mth) => (
+              <Pressable key={mth.key} style={styles.stmtRow} onPress={() => statement(mth.key)}>
+                <Ionicons name="document-text-outline" size={20} color={brand.tealDeep} />
+                <Text style={styles.stmtText}>{mth.label}</Text>
+                {busy === mth.key ? (
+                  <ActivityIndicator color={brand.tealDeep} />
+                ) : (
+                  <Ionicons name="download-outline" size={20} color={fx.inkSoft} />
+                )}
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -343,44 +649,55 @@ function EditAccountsSheet({ visible, authHeader, onClose }) {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: palette.bg1 },
-
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 18,
-    paddingBottom: 14,
-    backgroundColor: "#04605C",
-  },
-  avatar: {
-    width: 46, height: 46, borderRadius: 23, backgroundColor: "#D9DEDE",
-    alignItems: "center", justifyContent: "center",
-  },
-  avatarText: { fontSize: 15, fontWeight: "700", color: "#3D4F4E" },
-  headerText: { flex: 1, marginLeft: 12 },
-  name: { color: "#FFFFFF", fontSize: 19, fontWeight: "800", letterSpacing: 0.2 },
-  segment: { color: "rgba(255,255,255,0.78)", fontSize: 13, marginTop: 1 },
-  bell: { padding: 6 },
-  bellGlyph: { fontSize: 20 },
-  dot: {
-    position: "absolute", top: 4, right: 4, width: 9, height: 9, borderRadius: 5,
-    backgroundColor: brand.orange,
-  },
-
-  tabStrip: { backgroundColor: "#04605C", paddingHorizontal: 14, paddingBottom: 14 },
-  tabActive: {
-    alignSelf: "flex-start", backgroundColor: "#FFFFFF",
-    paddingHorizontal: 18, paddingVertical: 9, borderRadius: 10,
-  },
-  tabActiveText: { color: brand.tealDeep, fontSize: 16, fontWeight: "700" },
-
   body: { flex: 1 },
-  bodyContent: { padding: 16 },
+  bodyContent: { paddingHorizontal: 16, paddingTop: 6 },
   loading: { paddingVertical: 48, alignItems: "center" },
-  empty: { textAlign: "center", color: "#6E8886", paddingVertical: 40 },
+  empty: { textAlign: "center", color: fx.inkSoft, paddingVertical: 40 },
+
+  heroLabel: { color: "rgba(255,255,255,0.8)", fontSize: 14, fontWeight: "600", textAlign: "center" },
+  heroAmount: {
+    color: "#FFFFFF", fontSize: 40, fontWeight: "800", letterSpacing: -1.2,
+    textAlign: "center", marginTop: 6,
+  },
+
+  section: { marginTop: 30, marginBottom: 16 },
+  heroTop: { flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 8 },
+  eye: {
+    width: 30, height: 30, borderRadius: 15, alignItems: "center", justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.18)",
+  },
+  quickRow: { flexDirection: "row", justifyContent: "space-between", marginTop: 22, marginBottom: 18 },
+  quick: { alignItems: "center", width: "24%" },
+  quickText: { marginTop: 8, fontSize: 13, fontWeight: "600", color: fx.ink },
+  cardHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "baseline" },
+  link: { fontSize: 14, fontWeight: "700", color: brand.tealDeep },
+  muted: { color: fx.inkSoft, fontSize: 14, paddingVertical: 8 },
+  monthRow: { flexDirection: "row", marginTop: 2 },
+  monthLabel: { fontSize: 13, color: fx.inkSoft },
+  monthValue: { fontSize: 20, fontWeight: "800", color: fx.ink, marginTop: 2, letterSpacing: -0.4 },
+  pendingCard: { backgroundColor: "#FFF6EE", borderColor: "#F9D9BF" },
+  pendingRow: { flexDirection: "row", gap: 10, alignItems: "flex-start", marginTop: 4 },
+  pendingText: { flex: 1, fontSize: 14, color: "#7A4314", lineHeight: 20 },
+  upRow: { flexDirection: "row", alignItems: "center", paddingVertical: 8 },
+  upText: { flex: 1, marginLeft: 12, fontSize: 15, fontWeight: "600", color: fx.ink },
+  sheetBalance: { fontSize: 28, fontWeight: "800", color: fx.ink, marginTop: 4, letterSpacing: -0.6 },
+  detailBox: { marginTop: 14, borderRadius: 18, backgroundColor: "#F4FAF9", paddingHorizontal: 14 },
+  detailRow: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 11 },
+  detailK: { fontSize: 14, color: fx.inkSoft },
+  detailV: { fontSize: 14, fontWeight: "700", color: fx.ink, maxWidth: "60%" },
+  sheetBtn: {
+    marginTop: 12, flexDirection: "row", gap: 8, alignItems: "center", justifyContent: "center",
+    height: 48, borderRadius: 14, borderWidth: 1, borderColor: "rgba(0,125,119,0.3)",
+  },
+  sheetBtnText: { fontSize: 15, fontWeight: "700", color: brand.tealDeep },
+  stmtRow: {
+    flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 13,
+    borderBottomWidth: 1, borderBottomColor: "#EDF3F2",
+  },
+  stmtText: { flex: 1, fontSize: 15, fontWeight: "600", color: fx.ink },
 
   errorBox: {
-    backgroundColor: "#FFF3EC", borderRadius: 14, padding: 16, borderWidth: 1,
+    backgroundColor: "#FFF3EC", borderRadius: 18, padding: 16, borderWidth: 1,
     borderColor: "#F6D3B8",
   },
   errorText: { color: "#A8521A", fontSize: 14 },
@@ -388,37 +705,33 @@ const styles = StyleSheet.create({
   retryText: { color: brand.tealDeep, fontWeight: "700" },
 
   card: {
-    backgroundColor: "#FFFFFF", borderRadius: 18, padding: 20, marginBottom: 16,
-    shadowColor: "#0A3E3B", shadowOpacity: 0.06, shadowRadius: 14,
-    shadowOffset: { width: 0, height: 5 }, elevation: 2,
+    backgroundColor: "rgba(255,255,255,0.88)", borderRadius: 24, padding: 18, marginBottom: 14,
+    borderWidth: 1, borderColor: "rgba(255,255,255,1)",
+    shadowColor: brand.tealDeep, shadowOpacity: 0.08, shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 }, elevation: 3,
   },
-  cardTitle: {
-    fontSize: 13, fontWeight: "800", letterSpacing: 0.9, color: "#0F2B2A", marginBottom: 16,
-  },
-  row: { flexDirection: "row", alignItems: "flex-start" },
-  rowSpaced: { marginTop: 22 },
-  rowLeft: { flex: 1, paddingRight: 12 },
+  cardTitle: { fontSize: 14, fontWeight: "700", color: fx.inkSoft, marginBottom: 14 },
+  row: { flexDirection: "row", alignItems: "center" },
+  rowSpaced: { marginTop: 18 },
+  rowLeft: { flex: 1, paddingHorizontal: 12 },
   rowRight: { alignItems: "flex-end" },
-  product: { fontSize: 17, fontWeight: "700", color: "#0F2B2A" },
-  number: { fontSize: 14, color: "#6E8886", marginTop: 3 },
-  balance: { fontSize: 17, fontWeight: "700", color: "#0F2B2A" },
+  product: { fontSize: 16, fontWeight: "700", color: fx.ink },
+  number: { fontSize: 13, color: fx.inkSoft, marginTop: 3, letterSpacing: 0.5 },
+  balance: { fontSize: 16, fontWeight: "800", color: fx.ink },
   balanceNegative: { color: "#B3392E" },
-  balanceLabel: { fontSize: 13, color: "#6E8886", marginTop: 3 },
+  balanceLabel: { fontSize: 12, color: fx.inkSoft, marginTop: 3 },
 
-  totalRow: {
-    flexDirection: "row", justifyContent: "space-between", alignItems: "center",
-    paddingHorizontal: 4, marginBottom: 22,
+  editPill: {
+    alignSelf: "center", marginTop: 6, paddingHorizontal: 18, paddingVertical: 10,
+    borderRadius: 14, backgroundColor: "rgba(255,255,255,0.9)", borderWidth: 1,
+    borderColor: "rgba(11,31,30,0.08)",
   },
-  totalLabel: { fontSize: 13, color: "#6E8886" },
-  totalValue: { fontSize: 15, fontWeight: "700", color: "#0F2B2A" },
+  editPillText: { fontSize: 14, fontWeight: "700", color: brand.tealDeep },
 
-  editWrap: { alignItems: "center", marginTop: 4 },
-  editButton: {
-    width: 62, height: 62, borderRadius: 31, backgroundColor: "#111111",
-    alignItems: "center", justifyContent: "center",
+  features: {
+    backgroundColor: "rgba(255,255,255,0.6)", borderRadius: 24, paddingHorizontal: 18,
+    paddingVertical: 8, borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
   },
-  editGlyph: { color: "#FFFFFF", fontSize: 22 },
-  editLabel: { marginTop: 10, fontSize: 16, fontWeight: "700", color: brand.tealDeep },
 
   editRoot: { flex: 1, justifyContent: "flex-end" },
   editBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(6,38,37,0.34)" },

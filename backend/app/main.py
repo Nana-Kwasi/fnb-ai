@@ -17,7 +17,7 @@ from app.database import engine, read_engine, admin_engine, Base
 from app import models  # pylint: disable=unused-import
 from app.database import AsyncSessionLocal
 from app.routers import bank_catalogue, care_handoff, specialists, admin, auth, care, compliance, fraud, platform_admin, reports, escalations
-from app.routers import knowledge, security_admin, uploads
+from app.routers import app_services, knowledge, security_admin, uploads
 from app.services.platform_bootstrap import ensure_bootstrap_platform_owner
 from app.services.production_hardening import assert_production_hardening
 
@@ -390,6 +390,7 @@ async def prometheus_raw():
 
 app.include_router(fraud.router, prefix="/api/v1/fraud", tags=["fraud"])
 app.include_router(care.router, prefix="/api/v1/care", tags=["care"])
+app.include_router(app_services.router, prefix="/api/v1/app", tags=["app"])
 app.include_router(
     care_handoff.router,
     prefix="/api/v1/care",
