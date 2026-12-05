@@ -538,7 +538,11 @@ export default function CareTestScreen({ embedded = false, bottomInset = null } 
   const alreadyShown = (content) => {
     const key = (content || "").trim();
     if (!key) return false;
-    const i = paintedRef.current.indexOf(key);
+    // Same reply even if one copy was shortened ("…Say full guide…") and the other wasn't:
+    // compare the opening of each, whitespace-normalised.
+    const head = (t) => t.replace(/\s+/g, " ").slice(0, 160);
+    let i = paintedRef.current.indexOf(key);
+    if (i === -1) i = paintedRef.current.findIndex((p) => head(p) === head(key));
     if (i === -1) return false;
     paintedRef.current.splice(i, 1);
     return true;

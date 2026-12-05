@@ -24,6 +24,7 @@ import {
 } from "../api";
 import { Switch, TextInput } from "react-native";
 import { brand, palette } from "../theme";
+import { usePullRefresh } from "../components/PullRefresh";
 import NotificationsSheet from "../components/NotificationsSheet";
 import { GlassIconButton, Screen } from "../components/Glass";
 import { GlowButton, fx } from "../components/Fintech";
@@ -75,7 +76,7 @@ function PinReset({ card, authHeader }) {
     try {
       const r = await pinStart(authHeader, card.card_id);
       setStep(r);
-      setMsg(`We sent a code to your phone${r.test_code ? ` (test code: ${r.test_code})` : ""}.`);
+      setMsg("We sent a 6-digit code by SMS to the phone number we hold for you.");
     } catch (e) {
       setMsg(e?.message || "Could not start");
     }
@@ -261,6 +262,8 @@ export default function CardsScreen({ navigation }) {
     return unsub;
   }, [navigation, load]);
 
+  const refresh = usePullRefresh(() => load({ silent: true }));
+
   const confirmReplace = (card) =>
     Alert.alert(
       "Replace this card?",
@@ -329,17 +332,9 @@ export default function CardsScreen({ navigation }) {
       <ScrollView
         contentContainerStyle={[styles.body, { paddingBottom: TAB_CLEARANCE }]}
         showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              setRefreshing(true);
-              load({ silent: true });
-            }}
-            tintColor={brand.tealDeep}
-          />
-        }
+        {...refresh.props}
       >
+      {refresh.indicator}
         <OrderCard authHeader={authHeader} onDone={() => load({ silent: true })} />
         {loading ? (
           <View style={styles.loading}>
@@ -483,7 +478,7 @@ const styles = StyleSheet.create({
   },
   avatarText: { fontSize: 15, fontWeight: "700", color: "#3D4F4E" },
   headerText: { flex: 1, marginLeft: 12 },
-  name: { color: "#FFFFFF", fontSize: 19, fontWeight: "800", letterSpacing: 0.2 },
+  name: { color: "#FFFFFF", fontSize: 19, fontWeight: "700", letterSpacing: 0.2 },
   segment: { color: "rgba(255,255,255,0.78)", fontSize: 13, marginTop: 1 },
   bell: { padding: 6 },
   bellGlyph: { fontSize: 20 },
@@ -519,9 +514,9 @@ const styles = StyleSheet.create({
   plasticEdge: { ...StyleSheet.absoluteFillObject, borderRadius: 24, borderWidth: 1, borderColor: "rgba(255,255,255,0.25)" },
   plasticTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   plasticBrand: { flexDirection: "row", alignItems: "center", gap: 8 },
-  plasticBank: { color: "#FFFFFF", fontSize: 14, fontWeight: "800", letterSpacing: 0.2 },
+  plasticBank: { color: "#FFFFFF", fontSize: 14, fontWeight: "700", letterSpacing: 0.2 },
   statusChip: { backgroundColor: "rgba(255,255,255,0.92)", paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10 },
-  statusChipText: { fontSize: 11, fontWeight: "800", color: "#8A3B12", letterSpacing: 0.6 },
+  statusChipText: { fontSize: 11, fontWeight: "700", color: "#8A3B12", letterSpacing: 0.6 },
   chip: { width: 44, height: 32, borderRadius: 7, backgroundColor: "#E9C46A", overflow: "hidden" },
   chipLine: { position: "absolute", left: 0, right: 0, top: 9, height: 1.5, backgroundColor: "rgba(120,90,20,0.45)" },
   pan: { color: "#FFFFFF", fontSize: 19, letterSpacing: 2, fontWeight: "600" },
@@ -553,11 +548,11 @@ const styles = StyleSheet.create({
     shadowColor: "#00585A", shadowOpacity: 0.07, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 2,
   },
   head: { flexDirection: "row", alignItems: "center", paddingHorizontal: 18, paddingBottom: 12 },
-  headTitle: { fontSize: 22, fontWeight: "800", color: fx.ink, letterSpacing: -0.5 },
+  headTitle: { fontSize: 22, fontWeight: "800", color: fx.ink, letterSpacing: -0.3 },
   headSub: { fontSize: 12.5, color: fx.inkSoft, marginTop: 1 },
   orderHead: { flexDirection: "row", alignItems: "center", gap: 12 },
   orderIcon: { width: 42, height: 42, borderRadius: 14, backgroundColor: "rgba(0,169,172,0.12)", alignItems: "center", justifyContent: "center" },
-  controlsTitle: { fontSize: 15.5, fontWeight: "800", color: "#0B1F1E", marginBottom: 4, letterSpacing: -0.2 },
+  controlsTitle: { fontSize: 15.5, fontWeight: "700", color: "#0B1F1E", marginBottom: 4 },
   controlRow: { flexDirection: "row", alignItems: "center", paddingVertical: 10, gap: 10 },
   controlName: { fontSize: 15, fontWeight: "600", color: "#0B1F1E" },
   controlSub: { fontSize: 12.5, color: "#5C7472", marginTop: 2 },

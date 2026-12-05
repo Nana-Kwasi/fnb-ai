@@ -7138,6 +7138,32 @@ def _list_items(block: str) -> list[str]:
     return items
 
 
+async def _sync_saved_reply(db: Any, session: Any, result: Dict[str, Any]) -> None:
+    """Make the transcript hold the reply the customer was actually sent.
+
+    Handlers save their full answer, and shortening happens afterwards. Without this the app saw
+    one text arrive live and a different (full) text in the history a second later, and showed
+    the same answer twice.
+    """
+    original = result.pop("_shortened_from", None)
+    if not original or db is None or session is None:
+        return
+    try:
+        from sqlalchemy import select as _sel
+
+        await db.flush()
+        row = (await db.execute(
+            _sel(ChatMessage).where(ChatMessage.session_id == session.id, ChatMessage.role == "assistant",
+                                    ChatMessage.content == original)
+            .order_by(ChatMessage.created_at.desc()).limit(1)
+        )).scalar_one_or_none()
+        if row is not None:
+            row.content = result.get("response") or row.content
+            await db.flush()
+    except Exception:  # noqa: BLE001 - a transcript mismatch is cosmetic; never fail the reply
+        logger.warning("sync_saved_reply_failed", exc_info=True)
+
+
 def _shorten_for_chat(result: Dict[str, Any], session: Any) -> Dict[str, Any]:
     """Lead with the useful part of a long answer and offer the rest.
 
@@ -7156,6 +7182,7 @@ def _shorten_for_chat(result: Dict[str, Any], session: Any) -> Dict[str, Any]:
     if not rest:
         return result
 
+    result["_shortened_from"] = text
     result["response"] = (
         lead
         + "\n\nThat is the part that matters most. Say \u201cfull guide\u201d and I will send "
@@ -7770,6 +7797,7 @@ async def _handle_chat_english(
     # Placed here rather than at the streaming boundary so the text that gets paced out, the
     # text that gets persisted, and the text a non-streaming client receives are the same.
     result = _shorten_for_chat(result, _session_for_rest)
+    await _sync_saved_reply(db, _session_for_rest, result)
     return result
 
 
@@ -8281,6 +8309,7 @@ async def handle_chat_stream(
 
     # ---- Deterministic reply: pace it out so it reads as writing ---------------------
     result = _shorten_for_chat(result, _session_for_rest)
+    await _sync_saved_reply(db, _session_for_rest, result)
     await db.flush()
     text = result.get("response") or ""
 

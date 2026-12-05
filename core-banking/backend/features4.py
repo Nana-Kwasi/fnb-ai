@@ -29,13 +29,13 @@ import re
 import secrets
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import JSON, Boolean, DateTime, Integer, Numeric, String, Text, select
+from sqlalchemy import JSON, Boolean, DateTime, Integer, LargeBinary, Numeric, String, Text, select
 from sqlalchemy.orm import Mapped, mapped_column
 
 import features2
@@ -208,19 +208,30 @@ class Wallet(m.Base):
     phone: Mapped[str] = mapped_column(String)
     network: Mapped[str] = mapped_column(String)
     name: Mapped[str | None] = mapped_column(String, nullable=True)
+    linked_account_id: Mapped[str | None] = mapped_column(String, nullable=True)
     status: Mapped[str] = mapped_column(String, default="LINKED")  # LINKED | UNLINKED
     linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class WalletIn(BaseModel):
-    phone: str
-    name: str | None = None
+    phone: str = Field(..., max_length=20)
+    name: str | None = Field(None, max_length=30)
+    linked_account_id: str | None = Field(None, max_length=40)
+
+
+def _mask_phone(p: str) -> str:
+    return f"{p[:3]}•••{p[-4:]}" if p and len(p) >= 7 else p
+
+
+def _wallet_out(w) -> dict:
+    return {"wallet_id": w.wallet_id, "phone": w.phone, "network": w.network, "name": w.name,
+            "linked_account_id": w.linked_account_id, "status": "Active" if w.status == "LINKED" else w.status}
 
 
 @router.get("/api/momo/wallets")
 async def wallets(username: str = Depends(m._get_current_username), session=Depends(m.get_session)):
     rows = (await session.execute(select(Wallet).where(Wallet.username == username, Wallet.status == "LINKED"))).scalars().all()
-    return {"wallets": [{"wallet_id": w.wallet_id, "phone": w.phone, "network": w.network, "name": w.name} for w in rows]}
+    return {"wallets": [_wallet_out(w) for w in rows]}
 
 
 @router.post("/api/momo/wallets/link")
@@ -230,12 +241,65 @@ async def link_wallet(payload: WalletIn, username: str = Depends(m._get_current_
     net = features2.network_of(phone)
     if not net:
         raise HTTPException(status_code=422, detail="Enter an MTN, Telecel or AT number")
+    name = " ".join((payload.name or "").split())[:30]
+    if len(name) < 2:
+        raise HTTPException(status_code=422, detail="Give the wallet a name, e.g. My MTN wallet")
+    _qr_limit(username, "wallet_link", 6, 3600)
+    linked = None
+    if payload.linked_account_id:
+        linked = (await m._owned_account(session, username, payload.linked_account_id)).account_id
+    dup = (await session.execute(select(Wallet).where(Wallet.username == username, Wallet.phone == phone,
+                                                      Wallet.status == "LINKED"))).first()
+    if dup:
+        raise HTTPException(status_code=409, detail="This wallet is already linked")
     v, code = await start_verification(
         session, purpose="wallet_link", phone=phone, username=username,
-        payload={"phone": phone, "network": net, "name": payload.name},
+        payload={"phone": phone, "network": net, "name": name, "linked": linked},
         message="First National Bank: {code} is your code to link this wallet to your bank account. Never share it.")
     await session.commit()
-    return {"verification_id": v.verification_id, "network": features2.NETWORKS[net]["name"], **_test(code)}
+    return {"verification_id": v.verification_id, "network": features2.NETWORKS[net]["name"],
+            "sent_to": _mask_phone(phone), **_test(code)}
+
+
+class ResendIn(BaseModel):
+    verification_id: str = Field(..., max_length=40)
+
+
+@router.post("/api/momo/wallets/link/resend")
+async def resend_wallet_code(payload: ResendIn, username: str = Depends(m._get_current_username), session=Depends(m.get_session)):
+    """A fresh code for a wallet link in progress; the old one stops working."""
+    _qr_limit(username, "wallet_resend", 3, 600)
+    old = await session.get(Verification, payload.verification_id)
+    if old is None or old.purpose != "wallet_link" or old.username != username or old.status != "PENDING":
+        raise HTTPException(status_code=404, detail="Start linking the wallet again")
+    old.status = "REPLACED"
+    v, code = await start_verification(
+        session, purpose="wallet_link", phone=old.target_phone, username=username, payload=old.payload,
+        message="First National Bank: {code} is your code to link this wallet to your bank account. Never share it.")
+    await session.commit()
+    return {"verification_id": v.verification_id, "sent_to": _mask_phone(old.target_phone), **_test(code)}
+
+
+class WalletUpdateIn(BaseModel):
+    name: str | None = Field(None, max_length=30)
+    linked_account_id: str | None = Field(None, max_length=40)
+
+
+@router.patch("/api/momo/wallets/{wallet_id}")
+async def update_wallet(wallet_id: str, payload: WalletUpdateIn, username: str = Depends(m._get_current_username),
+                        session=Depends(m.get_session)):
+    w = await session.get(Wallet, wallet_id)
+    if w is None or w.username != username or w.status != "LINKED":
+        raise HTTPException(status_code=404, detail="Wallet not found")
+    if payload.name is not None:
+        name = " ".join(payload.name.split())[:30]
+        if len(name) < 2:
+            raise HTTPException(status_code=422, detail="Give the wallet a name")
+        w.name = name
+    if payload.linked_account_id:
+        w.linked_account_id = (await m._owned_account(session, username, payload.linked_account_id)).account_id
+    await session.commit()
+    return _wallet_out(w)
 
 
 class VerifyIn(BaseModel):
@@ -248,13 +312,13 @@ async def confirm_wallet(payload: VerifyIn, username: str = Depends(m._get_curre
     v = await check_verification(session, payload.verification_id, payload.code, "wallet_link", username)
     v.status = "USED"
     p = v.payload or {}
-    w = Wallet(wallet_id=_id("wal"), username=username, phone=p["phone"],
+    w = Wallet(wallet_id=_id("wal"), username=username, phone=p["phone"], linked_account_id=p.get("linked"),
                network=features2.NETWORKS[p["network"]]["name"], name=p.get("name"), status="LINKED", linked_at=_now())
     session.add(w)
     await m._notify(session, username, title="Wallet linked", body=f"{w.network} {w.phone} is linked to your account.",
                     category="Security", kind="security")
     await session.commit()
-    return {"wallet_id": w.wallet_id, "phone": w.phone, "network": w.network}
+    return _wallet_out(w)
 
 
 @router.delete("/api/momo/wallets/{wallet_id}")
@@ -574,6 +638,70 @@ class IssuedDocument(m.Base):
     period: Mapped[str | None] = mapped_column(String, nullable=True)
     digest: Mapped[str] = mapped_column(String)
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # The exact file issued, so a verifier can see the bank's own copy and compare it line by line.
+    pdf: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+
+
+async def _render_statement(session, user, acc, d_from, d_to, code: str, official: bool = False) -> bytes:
+    """Rows, running balance and the PDF for one account between two dates (inclusive)."""
+    import statement_pdf as sp
+
+    start = datetime(d_from.year, d_from.month, d_from.day, tzinfo=timezone.utc)
+    end = datetime(d_to.year, d_to.month, d_to.day, tzinfo=timezone.utc) + timedelta(days=1)
+    after_start = (await session.execute(select(m.Transaction).where(
+        m.Transaction.account_id == acc.account_id, m.Transaction.at >= start).order_by(m.Transaction.at.asc()))).scalars().all()
+    opening = float(acc.balance) - sum(float(t.amount) for t in after_start)
+    rows, bal = [], opening
+    for t in after_start:
+        if t.at and t.at >= end:
+            break
+        bal += float(t.amount)
+        rows.append(sp.Row(at=t.at, description=t.merchant or (t.type or "").replace("_", " ").capitalize(),
+                           reference=t.transaction_id or "", amount=float(t.amount), balance=bal))
+    address = None
+    onb = (await session.execute(select(Onboarding).where(Onboarding.kind == "OPEN", Onboarding.status == "COMPLETED")
+                                 .order_by(Onboarding.updated_at.desc()))).scalars().all()
+    for o in onb:
+        dd = o.data or {}
+        if dd.get("ghana_card") and dd.get("ghana_card") == getattr(user, "ghana_card", None):
+            address = ", ".join(x for x in (dd.get("residential_address"), dd.get("digital_address")) if x)
+            break
+    return sp.build_statement(
+        holder=getattr(user, "full_name", None) or user.username, address=address,
+        account_name=getattr(acc, "product_name", None) or acc.name or "Account", account_number=acc.account_id,
+        currency=acc.currency, period_from=d_from, period_to=d_to, opening=opening, closing=bal, rows=rows,
+        verification_code=code, official=official, issued=_now())
+
+
+@router.get("/api/statements/{account_id}/range")
+async def statement_range(account_id: str, start: str = Query(..., max_length=10), end: str = Query(..., max_length=10),
+                          username: str = Depends(m._get_current_username), session=Depends(m.get_session)):
+    """A statement for any dates the customer picks (up to 12 months). Free, and verifiable."""
+    try:
+        d_from, d_to = date.fromisoformat(start), date.fromisoformat(end)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Choose a start and end date") from exc
+    today = _now().date()
+    if d_from > d_to:
+        raise HTTPException(status_code=422, detail="The start date must be before the end date")
+    if d_to > today:
+        raise HTTPException(status_code=422, detail="The end date can't be in the future")
+    if (d_to - d_from).days > 366:
+        raise HTTPException(status_code=422, detail="A statement can cover up to 12 months — choose a shorter period")
+    if d_from < today - timedelta(days=365 * 7):
+        raise HTTPException(status_code=422, detail="Statements go back up to 7 years")
+    _qr_limit(username, "statement", 20, 3600)
+    acc = await m._owned_account(session, username, account_id)
+    user = await session.get(m.CBUser, username)
+    code = f"FNB-{secrets.token_hex(4).upper()}-{secrets.token_hex(2).upper()}"
+    pdf = await _render_statement(session, user, acc, d_from, d_to, code)
+    session.add(IssuedDocument(code=code, username=username, kind="statement", account_id=account_id,
+                               period=f"{d_from.isoformat()} to {d_to.isoformat()}",
+                               digest=hashlib.sha256(pdf).hexdigest(), issued_at=_now(), pdf=pdf))
+    await session.commit()
+    return Response(content=pdf, media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="FNB-statement-{account_id}-{d_from}-to-{d_to}.pdf"',
+        "Cache-Control": "no-store"})
 
 
 @router.post("/api/statements/{account_id}/official")
@@ -596,58 +724,10 @@ async def official_statement(account_id: str, months: int = Query(3, ge=1, le=12
         m.Transaction.account_id == account_id, m.Transaction.at >= start).order_by(m.Transaction.at.asc()))).scalars().all()
     code = f"FNB-{secrets.token_hex(4).upper()}-{secrets.token_hex(2).upper()}"
     period = f"{start.date().isoformat()} to {end.date().isoformat()}"
-
-    from reportlab.graphics import renderPDF
-    from reportlab.graphics.barcode import qr as rqr
-    from reportlab.graphics.shapes import Drawing
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.units import mm
-    from reportlab.pdfgen import canvas
-
-    teal = colors.HexColor("#007D77")
-    buf = io.BytesIO()
-    c = canvas.Canvas(buf, pagesize=A4)
-    w, h = A4
-    c.setFillColor(teal); c.setFont("Helvetica-Bold", 18); c.drawString(20 * mm, h - 22 * mm, "First National Bank Ghana")
-    c.setFillColor(colors.black); c.setFont("Helvetica-Bold", 12); c.drawString(20 * mm, h - 30 * mm, "OFFICIAL ACCOUNT STATEMENT")
-    c.setFont("Helvetica", 10)
-    c.drawString(20 * mm, h - 38 * mm, f"Account holder: {getattr(user, 'full_name', None) or username}")
-    c.drawString(20 * mm, h - 44 * mm, f"Account: {getattr(acc, 'product_name', None) or acc.name} · {account_id} · {acc.currency}")
-    c.drawString(20 * mm, h - 50 * mm, f"Period: {period}     Closing balance: {acc.currency} {float(acc.balance):,.2f}")
-    y = h - 62 * mm
-    c.setFont("Helvetica-Bold", 9)
-    for x, t in ((20, "Date"), (50, "Description")):
-        c.drawString(x * mm, y, t)
-    c.drawRightString(170 * mm, y, "Amount")
-    c.setFont("Helvetica", 9)
-    for t in rows[-45:]:
-        y -= 5 * mm
-        c.drawString(20 * mm, y, t.at.strftime("%d %b %Y") if t.at else "")
-        c.drawString(50 * mm, y, (t.merchant or t.type or "")[:48])
-        c.drawRightString(170 * mm, y, f"{float(t.amount):,.2f}")
-    # The stamp.
-    c.saveState(); c.setStrokeColor(teal); c.setFillColor(teal); c.setLineWidth(2)
-    sx, sy = 168 * mm, 62 * mm
-    c.circle(sx, sy, 19 * mm); c.circle(sx, sy, 16 * mm)
-    c.setFont("Helvetica-Bold", 7); c.drawCentredString(sx, sy + 5 * mm, "FIRST NATIONAL")
-    c.drawCentredString(sx, sy + 1.5 * mm, "BANK GHANA LTD")
-    c.setFont("Helvetica-Bold", 8); c.drawCentredString(sx, sy - 3 * mm, end.strftime("%d %b %Y").upper())
-    c.setFont("Helvetica", 6); c.drawCentredString(sx, sy - 7 * mm, "OFFICIAL")
-    c.restoreState()
-    q = rqr.QrCodeWidget(f"FNB-VERIFY:{code}")
-    b = q.getBounds(); size = 28 * mm
-    d = Drawing(size, size, transform=[size / (b[2] - b[0]), 0, 0, size / (b[3] - b[1]), 0, 0]); d.add(q)
-    renderPDF.draw(d, c, 20 * mm, 20 * mm)
-    c.setFont("Helvetica", 9)
-    c.drawString(52 * mm, 38 * mm, f"Verification code: {code}")
-    c.drawString(52 * mm, 33 * mm, "Verify in the First National Bank app (Services → Verify a document)")
-    c.drawString(52 * mm, 28 * mm, "or call 0800 770 522. Do not accept a statement that does not verify.")
-    c.showPage(); c.save()
-    pdf = buf.getvalue()
+    pdf = await _render_statement(session, user, acc, start.date(), end.date(), code, official=True)
     acc.balance = float(acc.balance) - fee
     session.add(IssuedDocument(code=code, username=username, kind="official_statement", account_id=account_id,
-                               period=period, digest=hashlib.sha256(pdf).hexdigest(), issued_at=end))
+                               period=period, digest=hashlib.sha256(pdf).hexdigest(), issued_at=end, pdf=pdf))
     session.add(m.Transaction(transaction_id=code, account_id=account_id, amount=-fee, currency=acc.currency,
                               merchant="Bank charge: official statement", at=end, status="COMPLETED", type="bank_charge"))
     await session.commit()
@@ -665,7 +745,28 @@ async def verify_document(code: str, session=Depends(m.get_session)):
     name = getattr(user, "full_name", None) or d.username
     masked = " ".join(p[0] + "•" * (len(p) - 1) for p in name.split())
     return {"genuine": True, "kind": d.kind.replace("_", " "), "account_ending": d.account_id[-4:], "holder": masked,
-            "period": d.period, "issued": d.issued_at.date().isoformat()}
+            "period": d.period, "issued": d.issued_at.date().isoformat(), "has_copy": d.pdf is not None}
+
+
+@router.get("/api/verify/{code}/document")
+async def verify_document_copy(code: str, username: str = Depends(m._get_current_username), session=Depends(m.get_session)):
+    """The bank's own copy of a verified document, to compare with the one you were handed.
+
+    Signed-in customers only, rate-limited, and the account holder is told whenever someone else
+    opens it — a statement is personal, and its owner should know when it is being checked.
+    """
+    _qr_limit(username, "verify_view", 10, 3600)
+    d = await session.get(IssuedDocument, code.strip().upper())
+    if d is None or d.pdf is None:
+        raise HTTPException(status_code=404, detail="No copy is available for this code")
+    if d.username != username:
+        await m._notify(session, d.username, title="Your statement was checked",
+                        body=f"Someone verified your {d.kind.replace('_', ' ')} ({d.code}) in the First National Bank app "
+                             "and viewed the bank's copy. If you didn't share it, call 0800 770 522.",
+                        category="Security", kind="security")
+        await session.commit()
+    return Response(content=d.pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="FNB-{d.code}.pdf"', "Cache-Control": "no-store"})
 
 
 # ── Cardless cash vouchers ──────────────────────────────────────────────────────────────────
@@ -708,12 +809,14 @@ async def create_voucher(payload: VoucherIn, username: str = Depends(m._get_curr
     vouchers expire after 24 hours and the money comes back.
     """
     amt = float(payload.amount)
-    if amt % 10 or amt < 20 or amt > 2000:
-        raise HTTPException(status_code=422, detail="Amounts from GHS 20 to GHS 2,000, in tens")
+    if amt % 10 or amt < 50 or amt > 10000:
+        raise HTTPException(status_code=422, detail="Amounts from GHS 50 to GHS 10,000, in multiples of GHS 10")
     src = await m._owned_account(session, username, payload.from_account_id)
     if float(src.balance) < amt:
         raise HTTPException(status_code=409, detail="There is not enough in that account")
-    phone = features2._local_number(payload.recipient_phone) if payload.recipient_phone else None
+    user = await session.get(m.CBUser, username)
+    # The voucher number goes to the customer's own registered phone, as at the bank.
+    phone = features2._local_number(payload.recipient_phone or getattr(user, "phone", "") or "") or None
     ref = _id("cb-cv")
     try:
         await m.score_for_fraud(transaction_id=ref, account_id=src.account_id, amount=amt, currency=src.currency,
@@ -733,8 +836,8 @@ async def create_voucher(payload: VoucherIn, username: str = Depends(m._get_curr
     session.add(m.Transaction(transaction_id=ref, account_id=src.account_id, amount=-amt, currency=src.currency,
                               merchant=f"Cash voucher {number[-4:]}", at=_now(), status="COMPLETED", type="cash_voucher"))
     if phone:
-        await otp_sms.send_sms(phone, f"First National Bank: cash voucher {number} for GHS {amt:,.0f}. "
-                                      "Get the PIN from the sender. Valid 24 hours at FNB ATMs and CashPlus agents.")
+        await otp_sms.send_sms(phone, f"First National Bank: cash withdrawal voucher {number} for GHS {amt:,.0f}. "
+                                      "Use it with your PIN at an Agency Plus agent or FNB ATM within 24 hours. Never share it.")
     await session.commit()
     return {"voucher_id": ref, "number": number, "pin": pin, "amount": amt, "expires_at": v.expires_at.isoformat(),
             "message": "Give the PIN to the person collecting separately from the voucher number."}
@@ -744,9 +847,26 @@ async def create_voucher(payload: VoucherIn, username: str = Depends(m._get_curr
 async def list_vouchers(username: str = Depends(m._get_current_username), session=Depends(m.get_session)):
     rows = (await session.execute(select(Voucher).where(Voucher.username == username)
                                   .order_by(Voucher.created_at.desc()).limit(20))).scalars().all()
+    now = _now()
     return {"vouchers": [{"voucher_id": v.voucher_id, "number_ending": v.number[-4:], "amount": float(v.amount),
-                          "recipient_phone": v.recipient_phone, "status": v.status,
-                          "expires_at": v.expires_at.isoformat()} for v in rows]}
+                          "status": "EXPIRED" if v.status == "ACTIVE" and v.expires_at < now else v.status,
+                          "created_at": v.created_at.isoformat(), "expires_at": v.expires_at.isoformat()} for v in rows]}
+
+
+@router.get("/api/vouchers/{voucher_id}")
+async def voucher_detail(voucher_id: str, username: str = Depends(m._get_current_username), session=Depends(m.get_session)):
+    """One voucher for its sender. The PIN is never shown again — it is stored only as a hash."""
+    v = await session.get(Voucher, voucher_id)
+    if v is None or v.username != username:
+        raise HTTPException(status_code=404, detail="Voucher not found")
+    status = v.status
+    if status == "ACTIVE" and v.expires_at < _now():
+        status = "EXPIRED"
+    phone = v.recipient_phone or ""
+    return {"voucher_id": v.voucher_id, "number": v.number, "amount": float(v.amount), "status": status,
+            "from_account_ending": v.account_id[-4:],
+            "recipient_phone": (phone[:3] + " ••• " + phone[-4:]) if len(phone) >= 7 else None,
+            "created_at": v.created_at.isoformat(), "expires_at": v.expires_at.isoformat()}
 
 
 async def _refund_voucher(session, v: Voucher, status: str, why: str) -> None:
@@ -850,12 +970,39 @@ def _app_out(a: Onboarding) -> dict:
 
 
 class OpenStartIn(BaseModel):
-    full_name: str
-    phone: str
-    email: str | None = None
-    date_of_birth: str  # YYYY-MM-DD
-    ghana_card: str
-    product: str = "SMART"
+    full_name: str = Field(..., max_length=120)
+    phone: str = Field(..., max_length=20)
+    email: str | None = Field(None, max_length=120)
+    date_of_birth: str = Field(..., max_length=10)  # YYYY-MM-DD
+    ghana_card: str = Field(..., max_length=20)
+    product: str = Field("SMART", max_length=20)
+
+
+NAME_RE = re.compile(r"^[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'\-]*(\s+[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'\-]*)+$")
+EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[A-Za-z]{2,24}$")
+GPS_RE = re.compile(r"^[A-Z]{2}-\d{3,4}-\d{4}$")
+GH_MOBILE_PREFIXES = ("020", "023", "024", "025", "026", "027", "028", "050", "053", "054", "055", "056", "057", "059")
+
+
+def valid_name(n: str) -> str:
+    n = " ".join((n or "").split())
+    if not (4 <= len(n) <= 120) or not NAME_RE.match(n):
+        raise HTTPException(status_code=422, detail="Enter your full name as on your Ghana Card (first and last name, letters only)")
+    return n
+
+
+def valid_gh_mobile(p: str) -> str:
+    phone = features2._local_number(p or "")
+    if len(phone) != 10 or not phone.startswith(GH_MOBILE_PREFIXES):
+        raise HTTPException(status_code=422, detail="Enter a valid Ghana mobile number, e.g. 024 123 4567")
+    return phone
+
+
+def valid_email(e: str | None) -> str:
+    e = (e or "").strip()
+    if e and not EMAIL_RE.match(e):
+        raise HTTPException(status_code=422, detail="That email address doesn't look right")
+    return e.lower()
 
 
 @router.post("/api/onboarding/open")
@@ -868,25 +1015,31 @@ async def open_start(payload: OpenStartIn, session=Depends(m.get_session)):
     card = payload.ghana_card.strip().upper()
     if not GHANA_CARD.match(card):
         raise HTTPException(status_code=422, detail="Ghana Card number looks like GHA-123456789-0")
+    _qr_limit(f"open:{card}", "onboarding", 5, 3600)
+    full_name = valid_name(payload.full_name)
     try:
         dob = datetime.fromisoformat(payload.date_of_birth).date()
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail="Date of birth must be YYYY-MM-DD") from exc
+        raise HTTPException(status_code=422, detail="Enter a real date of birth") from exc
     age = (_now().date() - dob).days // 365
+    if dob > _now().date() or age > 120:
+        raise HTTPException(status_code=422, detail="Enter a real date of birth")
+    if (await session.execute(select(m.CBUser.username).where(m.CBUser.ghana_card == card))).first():
+        raise HTTPException(status_code=409, detail="This Ghana Card already has a First National Bank profile. "
+                                                    "Use “Register for mobile banking” instead.")
     product = payload.product.upper()
     if product not in PRODUCTS:
         raise HTTPException(status_code=422, detail="Unknown account type")
     if product == "FUTURE_FORWARD" and age >= 25 or product != "FUTURE_FORWARD" and age < 18:
         raise HTTPException(status_code=422, detail="This account isn't available at your age — try Future Forward (under 25)")
-    phone = features2._local_number(payload.phone)
-    if len(phone) != 10:
-        raise HTTPException(status_code=422, detail="Enter a 10-digit Ghana number")
+    phone = valid_gh_mobile(payload.phone)
+    _qr_limit(f"open:{phone}", "onboarding", 5, 3600)
     taken = (await session.execute(select(m.CBUser.username).where(m.CBUser.phone == phone))).first()
     if taken:
-        raise HTTPException(status_code=409, detail="This number is already registered — use “I already bank with FNB” to enrol")
+        raise HTTPException(status_code=409, detail="This number is already registered — use “Register for mobile banking”")
     resume = secrets.token_urlsafe(24)
     a = Onboarding(application_id=_id("onb"), kind="OPEN", status="STARTED", resume_secret_hash=_secret_hash(resume),
-                   data={"full_name": payload.full_name.strip()[:120], "phone": phone, "email": (payload.email or "").strip(),
+                   data={"full_name": full_name, "phone": phone, "email": valid_email(payload.email),
                          "date_of_birth": dob.isoformat(), "ghana_card": card, "product": product},
                    created_at=_now(), updated_at=_now())
     v, code = await start_verification(session, purpose="onboarding_phone", phone=phone, username=None,
@@ -964,10 +1117,102 @@ async def onboarding_identity(application_id: str, payload: SelfieIn, session=De
     return _app_out(a)
 
 
+OCCUPATIONS = ["Salaried employee", "Self-employed / trader", "Business owner", "Civil / public servant", "Student",
+               "Unemployed", "Retired", "Farmer / fisher", "Artisan", "Professional (doctor, lawyer, engineer…)", "Other"]
+SOURCES = ["Salary", "Business income", "Allowance from family", "Pension", "Investments", "Remittances from abroad",
+           "Farming", "Other"]
+INCOME_BANDS = ["Below GHS 1,000", "GHS 1,000 – 5,000", "GHS 5,000 – 20,000", "GHS 20,000 – 50,000", "Above GHS 50,000"]
+PURPOSES = ["Salary / everyday banking", "Savings", "Business transactions", "School fees and allowances",
+            "Receiving money from abroad", "Other"]
+RELATIONSHIPS = ["Spouse", "Parent", "Child", "Sibling", "Relative", "Friend", "Guardian"]
+GENDERS = ["Female", "Male"]
+
+
+@router.get("/api/onboarding/options")
+async def onboarding_options():
+    """Choices for the account-opening form, so the app and the bank's rules can't drift apart."""
+    return {"products": [{"key": k, "label": v} for k, v in PRODUCTS.items()], "occupations": OCCUPATIONS,
+            "sources_of_funds": SOURCES, "income_bands": INCOME_BANDS, "purposes": PURPOSES,
+            "relationships": RELATIONSHIPS, "genders": GENDERS}
+
+
+class NextOfKinIn(BaseModel):
+    full_name: str = Field(..., max_length=120)
+    relationship: str = Field(..., max_length=30)
+    phone: str = Field(..., max_length=20)
+
+
+class ProfileIn(BaseModel):
+    resume_token: str
+    gender: str = Field(..., max_length=10)
+    email: str | None = Field(None, max_length=120)
+    digital_address: str = Field(..., max_length=12)
+    residential_address: str = Field(..., max_length=160)
+    occupation: str = Field(..., max_length=60)
+    employer: str | None = Field(None, max_length=120)
+    source_of_funds: str = Field(..., max_length=40)
+    monthly_income: str = Field(..., max_length=40)
+    purpose: str = Field(..., max_length=60)
+    next_of_kin: NextOfKinIn
+
+
+def _pick(value: str, allowed: list[str], what: str) -> str:
+    if value not in allowed:
+        raise HTTPException(status_code=422, detail=f"Choose your {what} from the list")
+    return value
+
+
+@router.post("/api/onboarding/{application_id}/profile")
+async def onboarding_profile(application_id: str, payload: ProfileIn, session=Depends(m.get_session)):
+    """Know-your-customer details banks in Ghana collect: address, work, money and next of kin."""
+    a = await _load_app(session, application_id, payload.resume_token)
+    if a.status not in ("ID_CHECKED", "PROFILE_DONE"):
+        raise HTTPException(status_code=409, detail="Finish the identity check first")
+    gps = payload.digital_address.strip().upper()
+    if not GPS_RE.match(gps):
+        raise HTTPException(status_code=422, detail="Digital address looks like GA-123-4567 (GhanaPost GPS)")
+    addr = " ".join(payload.residential_address.split())
+    if len(addr) < 5:
+        raise HTTPException(status_code=422, detail="Enter your house number and street or area")
+    occupation = _pick(payload.occupation, OCCUPATIONS, "occupation")
+    employer = " ".join((payload.employer or "").split())[:120]
+    if occupation in ("Salaried employee", "Civil / public servant") and len(employer) < 2:
+        raise HTTPException(status_code=422, detail="Enter your employer's name")
+    nok_phone = valid_gh_mobile(payload.next_of_kin.phone)
+    d = dict(a.data or {})
+    if nok_phone == d.get("phone"):
+        raise HTTPException(status_code=422, detail="Your next of kin needs their own phone number")
+    d.update({
+        "gender": _pick(payload.gender, GENDERS, "gender"),
+        "email": valid_email(payload.email) or d.get("email", ""),
+        "digital_address": gps, "residential_address": addr, "occupation": occupation, "employer": employer,
+        "source_of_funds": _pick(payload.source_of_funds, SOURCES, "source of funds"),
+        "monthly_income": _pick(payload.monthly_income, INCOME_BANDS, "monthly income"),
+        "purpose": _pick(payload.purpose, PURPOSES, "reason for the account"),
+        "next_of_kin": {"full_name": valid_name(payload.next_of_kin.full_name),
+                        "relationship": _pick(payload.next_of_kin.relationship, RELATIONSHIPS, "relationship"),
+                        "phone": nok_phone},
+    })
+    a.data = d
+    a.status = "PROFILE_DONE"
+    a.updated_at = _now()
+    await session.commit()
+    return _app_out(a)
+
+
 class CredentialsIn(BaseModel):
     resume_token: str
     username: str
     password: str
+
+
+def _check_new_passcode(code: str) -> str:
+    """The 5-digit app passcode chosen during registration; returns its hash."""
+    import features5
+    weak = features5._pc_weak(code)
+    if weak:
+        raise HTTPException(status_code=422, detail=weak)
+    return features5._pc_hash(code)
 
 
 def _check_credentials(username: str, password: str) -> None:
@@ -980,14 +1225,16 @@ def _check_credentials(username: str, password: str) -> None:
 @router.post("/api/onboarding/{application_id}/complete")
 async def onboarding_complete(application_id: str, payload: CredentialsIn, session=Depends(m.get_session)):
     a = await _load_app(session, application_id, payload.resume_token)
-    if a.status != "ID_CHECKED":
-        raise HTTPException(status_code=409, detail="Finish the identity check first")
+    if a.status != "PROFILE_DONE":
+        raise HTTPException(status_code=409, detail="Finish your details first")
     _check_credentials(payload.username, payload.password)
     if await session.get(m.CBUser, payload.username):
         raise HTTPException(status_code=409, detail="That username is taken")
     d = a.data or {}
-    user = m.CBUser(username=payload.username, password=payload.password, full_name=d["full_name"],
-                    email=d.get("email") or "", phone=d["phone"], country="GH")
+    if (await session.execute(select(m.CBUser.username).where(m.CBUser.ghana_card == d["ghana_card"]))).first():
+        raise HTTPException(status_code=409, detail="This Ghana Card already has a First National Bank profile.")
+    user = m.CBUser(username=payload.username, password=m.hash_password(payload.password), full_name=d["full_name"],
+                    email=d.get("email") or "", phone=d["phone"], country="GH", ghana_card=d["ghana_card"])
     session.add(user)
     acc = m.Account(account_id=f"acc-{uuid.uuid4().hex[:8]}", username=payload.username, balance=0.0, currency="GHS",
                     name=PRODUCTS[d["product"]])
@@ -1006,20 +1253,28 @@ async def onboarding_complete(application_id: str, payload: CredentialsIn, sessi
 
 
 class EnrolStartIn(BaseModel):
-    account_number: str
-    phone: str
+    account_number: str = Field(..., max_length=40)
+    phone: str = Field(..., max_length=20)
+    ghana_card: str = Field(..., max_length=20)
 
 
 @router.post("/api/onboarding/enrol")
 async def enrol_start(payload: EnrolStartIn, session=Depends(m.get_session)):
     """Existing customer, no app login yet: prove you hold the phone on file for the account."""
-    acc = await session.get(m.Account, payload.account_number.strip())
+    number = payload.account_number.strip()
+    _qr_limit(f"enrol:{number}", "onboarding", 5, 3600)
+    card = payload.ghana_card.strip().upper()
+    if not GHANA_CARD.match(card):
+        raise HTTPException(status_code=422, detail="Ghana Card number looks like GHA-123456789-0")
+    acc = await session.get(m.Account, number)
     phone = features2._local_number(payload.phone)
     user = await session.get(m.CBUser, acc.username) if acc is not None else None
-    # Same answer whether the account or the phone is wrong: no account-number probing.
-    if user is None or features2._local_number(user.phone or "") != phone:
-        raise HTTPException(status_code=404, detail="We couldn't match that account number and phone number. "
-                                                    "Visit a branch to update your phone number.")
+    # Same answer whatever is wrong: no probing for account numbers. All three must match what
+    # the bank holds — account, the phone on file, and the Ghana Card on file.
+    if (user is None or features2._local_number(user.phone or "") != phone
+            or not user.ghana_card or not hmac.compare_digest(user.ghana_card, card)):
+        raise HTTPException(status_code=404, detail="We couldn't match those details with our records. "
+                                                    "Check them, or visit a branch with your Ghana Card.")
     resume = secrets.token_urlsafe(24)
     a = Onboarding(application_id=_id("enr"), kind="ENROL", status="STARTED", resume_secret_hash=_secret_hash(resume),
                    data={"username": user.username, "account_ending": acc.account_id[-4:]},
@@ -1037,6 +1292,7 @@ class EnrolCompleteIn(BaseModel):
     resume_token: str
     code: str
     password: str
+    passcode: str = Field(..., max_length=5)
 
 
 @router.post("/api/onboarding/enrol/{application_id}/complete")
@@ -1047,14 +1303,126 @@ async def enrol_complete(application_id: str, payload: EnrolCompleteIn, session=
     v = await check_verification(session, a.verification_id, payload.code, "onboarding_phone")
     username = (a.data or {})["username"]
     _check_credentials(username, payload.password)
+    passcode_hash = _check_new_passcode(payload.passcode)
     v.status = "USED"
     user = await session.get(m.CBUser, username)
-    user.password = payload.password
+    user.password = m.hash_password(payload.password)
+    user.passcode_hash, user.passcode_failed = passcode_hash, 0
     a.status = "COMPLETED"
     await m._notify(session, username, title="App set up", body="You set up the First National Bank app on a new phone.",
                     category="Security", kind="security")
     await session.commit()
     return {"status": "COMPLETED", "username": username}
+
+
+# ── Foreign currency accounts for existing customers ────────────────────────────────────────
+#
+# The way banks in Ghana do it: only for a customer already verified with a Ghana Card, through
+# a short form (which kind of account, why, where the money will come from), a declaration and
+# consent, then a code to the phone on file. Two kinds, as the Bank of Ghana separates them:
+#   FCA — Foreign Currency Account: funded only from abroad (remittances, foreign income,
+#         transfers in). No local cash; currency bought in Ghana can't be paid in.
+#   FEA — Foreign Exchange Account: foreign cash and currency bought locally.
+
+FOREIGN_TYPES = {
+    "FCA": {"label": "Foreign Currency Account (FCA)",
+            "summary": "For money from abroad — remittances, salary or income paid from outside Ghana.",
+            "rules": ["Funded only by transfers from abroad", "No local cash deposits",
+                      "Currency bought in Ghana can't be paid in"]},
+    "FEA": {"label": "Foreign Exchange Account (FEA)",
+            "summary": "For foreign cash and foreign currency you buy in Ghana.",
+            "rules": ["Foreign cash deposits accepted", "Buy foreign currency from your cedi account",
+                      "Money can't be moved from an FEA into an FCA"]},
+}
+FOREIGN_CURRENCIES = ["USD", "GBP", "EUR"]
+FOREIGN_PURPOSES = ["Receiving money from family abroad", "Salary or income paid from abroad", "Savings in foreign currency",
+                    "School fees abroad", "Travel", "Business or trade", "Other"]
+FOREIGN_SOURCES = {
+    "FCA": ["Remittances from abroad", "Salary paid from abroad", "Foreign business income", "Pension paid from abroad", "Other income from abroad"],
+    "FEA": ["Foreign cash I hold", "Currency bought from my cedi account", "Export proceeds", "Local payments in foreign currency"],
+}
+FOREIGN_MONTHLY = ["Below 500", "500 – 2,000", "2,000 – 10,000", "Above 10,000"]
+
+
+@router.get("/api/accounts/foreign/options")
+async def foreign_options(username: str = Depends(m._get_current_username), session=Depends(m.get_session)):
+    held = (await session.execute(select(m.Account).where(m.Account.username == username, m.Account.currency != "GHS"))).scalars().all()
+    have = [{"currency": a.currency, "type": features2.fx_kind(a).upper(), "account_id": a.account_id} for a in held]
+    return {"types": [{"key": k, **v} for k, v in FOREIGN_TYPES.items()], "currencies": FOREIGN_CURRENCIES,
+            "purposes": FOREIGN_PURPOSES, "sources": FOREIGN_SOURCES, "monthly_bands": FOREIGN_MONTHLY, "held": have}
+
+
+class ForeignStartIn(BaseModel):
+    account_type: str = Field(..., max_length=3)
+    currency: str = Field(..., max_length=3)
+    purpose: str = Field(..., max_length=60)
+    source_of_funds: str = Field(..., max_length=60)
+    expected_monthly: str = Field(..., max_length=30)
+    declaration: bool
+
+
+@router.post("/api/accounts/foreign/start")
+async def foreign_start(payload: ForeignStartIn, username: str = Depends(m._get_current_username),
+                        session=Depends(m.get_session)):
+    kind, ccy = payload.account_type.upper(), payload.currency.upper()
+    if kind not in FOREIGN_TYPES:
+        raise HTTPException(status_code=422, detail="Choose FCA or FEA")
+    if ccy not in FOREIGN_CURRENCIES:
+        raise HTTPException(status_code=422, detail="Choose USD, GBP or EUR")
+    if payload.purpose not in FOREIGN_PURPOSES:
+        raise HTTPException(status_code=422, detail="Choose the main reason for the account")
+    if payload.source_of_funds not in FOREIGN_SOURCES[kind]:
+        raise HTTPException(status_code=422, detail="Choose where the money will come from")
+    if payload.expected_monthly not in FOREIGN_MONTHLY:
+        raise HTTPException(status_code=422, detail="Choose how much you expect each month")
+    if not payload.declaration:
+        raise HTTPException(status_code=422, detail="Please confirm the declaration")
+    _qr_limit(username, "foreign_open", 5, 3600)
+    user = await session.get(m.CBUser, username)
+    if user.protect_until and user.protect_until > _now():
+        raise HTTPException(status_code=423, detail=m.PROTECT_MESSAGE)
+    has_local = (await session.execute(select(m.Account.account_id).where(
+        m.Account.username == username, m.Account.currency == "GHS"))).first()
+    if not has_local:
+        raise HTTPException(status_code=409, detail="You need a cedi account with us first.")
+    held = (await session.execute(select(m.Account).where(m.Account.username == username, m.Account.currency == ccy))).scalars().all()
+    if any(features2.fx_kind(a) == kind.lower() for a in held):
+        raise HTTPException(status_code=409, detail=f"You already have a {ccy} {kind}.")
+    v, code = await start_verification(
+        session, purpose="foreign_open", phone=getattr(user, "phone", None), username=username,
+        payload={"type": kind, "currency": ccy, "purpose": payload.purpose, "source": payload.source_of_funds,
+                 "monthly": payload.expected_monthly},
+        message="First National Bank: {code} is your code to open a foreign currency account. Never share it.")
+    await session.commit()
+    return {"verification_id": v.verification_id, **_test(code)}
+
+
+class ForeignCompleteIn(BaseModel):
+    verification_id: str = Field(..., max_length=40)
+    code: str = Field(..., max_length=6)
+
+
+@router.post("/api/accounts/foreign/complete")
+async def foreign_complete(payload: ForeignCompleteIn, username: str = Depends(m._get_current_username),
+                           session=Depends(m.get_session)):
+    v = await check_verification(session, payload.verification_id, payload.code, "foreign_open", username=username)
+    d = v.payload or {}
+    kind, ccy = d["type"], d["currency"]
+    held = (await session.execute(select(m.Account).where(m.Account.username == username, m.Account.currency == ccy))).scalars().all()
+    if any(features2.fx_kind(a) == kind.lower() for a in held):
+        raise HTTPException(status_code=409, detail=f"You already have a {ccy} {kind}.")
+    v.status = "USED"
+    label = "Foreign Currency Account" if kind == "FCA" else "Foreign Exchange Account"
+    acc = m.Account(account_id=f"acc-{uuid.uuid4().hex[:8]}", username=username, balance=0.0, currency=ccy,
+                    name=f"{label} ({ccy})", product_name=f"{label} ({ccy})", account_type=kind.lower())
+    session.add(acc)
+    await m._notify(session, username, title=f"{ccy} {kind} opened",
+                    body=(f"Your {label} in {ccy} ({acc.account_id}) is open. "
+                          + ("Ask senders abroad to pay into it with your account number and our SWIFT details."
+                             if kind == "FCA" else "Buy currency into it from your cedi account in Foreign currency.")),
+                    category="Accounts", kind="account")
+    await session.commit()
+    return {"status": "OPENED", "account_id": acc.account_id, "currency": ccy, "type": kind, "name": acc.name}
 
 
 # ── QR payments ─────────────────────────────────────────────────────────────────────────────
@@ -1154,6 +1522,8 @@ class QrCode(m.Base):
 
 
 QR_BACKFILL = (
+    "ALTER TABLE cb_momo_wallets ADD COLUMN IF NOT EXISTS linked_account_id VARCHAR",
+    "ALTER TABLE cb_issued_documents ADD COLUMN IF NOT EXISTS pdf BYTEA",
     "ALTER TABLE cb_qr_codes ADD COLUMN IF NOT EXISTS paid_tx VARCHAR",
     "ALTER TABLE cb_qr_codes ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(18,2)",
     "ALTER TABLE cb_qr_codes ADD COLUMN IF NOT EXISTS paid_by VARCHAR",
@@ -1264,7 +1634,7 @@ async def qr_pay(body: QrPayIn, username: str = Depends(m._get_current_username)
     if problem:
         raise HTTPException(status_code=422, detail=problem["warning"])
     if q.username == username:
-        raise HTTPException(status_code=422, detail="This is your own code")
+        raise HTTPException(status_code=422, detail="You can't pay into your own account with a QR code. Use Transfer to move money between your accounts.")
     amount = round(float(q.amount) if q.amount else float(body.amount or 0), 2)
     if amount <= 0:
         raise HTTPException(status_code=422, detail="Enter the amount")

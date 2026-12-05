@@ -10,13 +10,32 @@
  * deliberate instead of transparent.
  */
 import React from "react";
-import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { Image, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { BlurView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
 import { palette, radius, shadow, spacing, type } from "../theme";
 
 /** Full-screen backdrop. Wrap every screen in this. */
-export function Screen({ children, style }) {
+const LANDSCAPE = require("../../assets/bg-landscape.jpg");
+
+/**
+ * art="full"  the teal-and-gold landscape as it is (sign-in, success screens)
+ * art="soft"  the same picture washed with white, so cards and text stay crisp (Home)
+ */
+export function Screen({ children, style, art }) {
+  if (art) {
+    return (
+      <View style={[styles.screen, style]}>
+        <Image source={LANDSCAPE} style={StyleSheet.absoluteFill} resizeMode="cover" />
+        {art === "soft" ? (
+          <LinearGradient pointerEvents="none" style={StyleSheet.absoluteFill}
+            colors={["rgba(255,255,255,0.42)", "rgba(255,255,255,0.55)", "rgba(255,255,255,0.62)", "rgba(244,250,250,0.9)"]}
+            locations={[0, 0.35, 0.7, 1]} />
+        ) : null}
+        {children}
+      </View>
+    );
+  }
   return (
     <View style={[styles.screen, style]}>
       <LinearGradient
@@ -30,9 +49,10 @@ export function Screen({ children, style }) {
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
         {/* Low opacity on purpose: on a white ground these are meant to tint the light, not
             to be seen as shapes. Above ~0.12 they start reading as coloured blobs. */}
-        <Orb color={palette.orbTeal} size={340} top={-130} left={-100} opacity={0.10} />
-        <Orb color={palette.orbOrange} size={280} top={200} right={-120} opacity={0.07} />
-        <Orb color={palette.orbMint} size={300} bottom={-110} left={-70} opacity={0.10} />
+        <Orb color={palette.orbTeal} size={380} top={-140} left={-120} opacity={0.22} />
+        <Orb color={palette.orbOrange} size={300} top={240} right={-140} opacity={0.16} />
+        <Orb color={palette.orbMint} size={340} bottom={-120} left={-90} opacity={0.24} />
+        <Orb color={palette.orbTeal} size={220} top={560} left={120} opacity={0.10} />
       </View>
       {children}
     </View>
@@ -88,7 +108,7 @@ export function GlassCard({ children, style, intensity = 30, strong = false, pad
  * The standard frosted pane: real blur, a translucent white body, a bright edge and a soft
  * teal shadow. Every card in the app is one of these.
  */
-export function GlassPane({ children, style, intensity = 40, tint = "rgba(255,255,255,0.58)", padded = true }) {
+export function GlassPane({ children, style, intensity = 55, tint = "rgba(255,255,255,0.5)", padded = true }) {
   const flat = StyleSheet.flatten(style) || {};
   const r = flat.borderRadius ?? 24;
   return (
@@ -205,7 +225,7 @@ const styles = StyleSheet.create({
     marginBottom: 14,
     shadowColor: "#00585A", shadowOpacity: 0.09, shadowRadius: 20, shadowOffset: { width: 0, height: 10 }, elevation: 3,
   },
-  paneEdge: { borderWidth: 1, borderColor: "rgba(255,255,255,0.92)" },
+  paneEdge: { borderWidth: 1.2, borderColor: "rgba(255,255,255,0.95)" },
   paneInner: { padding: 18 },
   iconBtn: {
     alignItems: "center", justifyContent: "center", backgroundColor: "rgba(255,255,255,0.72)",

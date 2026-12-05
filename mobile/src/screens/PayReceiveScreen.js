@@ -32,6 +32,7 @@ import { GlowButton, fx, initialsOf } from "../components/Fintech";
 import { ListPickerSheet, money } from "../components/Pickers";
 import { ReceiptSheet, TransactionSearchSheet } from "../components/Banking";
 import FnbLogo from "../components/FnbLogo";
+import { usePullRefresh } from "../components/PullRefresh";
 import { brand } from "../theme";
 import MoveMoneyScreen from "./MoveMoneyScreen";
 import { VerifySheet } from "./Services4";
@@ -41,8 +42,8 @@ const RED = "#C4362B";
 function useGhsAccounts(authHeader) {
   const [accounts, setAccounts] = useState([]);
   const reload = useCallback(() => {
-    if (!authHeader) return;
-    getAccounts(authHeader)
+    if (!authHeader) return Promise.resolve();
+    return getAccounts(authHeader)
       .then((d) => setAccounts((d.accounts || []).filter((a) => a.currency === "GHS")))
       .catch(() => {});
   }, [authHeader]);
@@ -67,6 +68,10 @@ export default function PayReceiveScreen({ navigation, route }) {
   const [scanned, setScanned] = useState(null); // { payload, info }
   const [paid, setPaid] = useState(null);
   const [verifyCode, setVerifyCode] = useState(null);
+  // When Home opened a step directly (Send, Scan), back returns to Home — not to this hub.
+  const [origin, setOrigin] = useState(null);
+  // Opened from Home's Receive button: the hub shows only Scan and Receive.
+  const [viaReceive, setViaReceive] = useState(false);
 
   useEffect(() => {
     if (!fromId && accounts[0]) setFromId(accounts[0].account_id);
@@ -77,17 +82,35 @@ export default function PayReceiveScreen({ navigation, route }) {
   useEffect(() => {
     const p = route?.params || {};
     if (p.start) {
-      setView(p.start);
-      navigation.setParams({ start: undefined });
+      // "receive" from Home opens the Pay/Receive hub first; Send and Scan go straight in.
+      const target = p.start === "receive" ? "hub" : p.start;
+      setView(target);
+      setViaReceive(p.start === "receive");
+      setOrigin(target === "hub" ? null : p.from || null);
+      navigation.setParams({ start: undefined, from: undefined });
     } else if (p.reset) {
       setView("hub");
+      setOrigin(null);
+      setViaReceive(false);
       navigation.setParams({ reset: undefined });
     }
   }, [route?.params, navigation]);
 
   // Leaving the tab switches the camera off and returns to the hub.
+  const back = () => {
+    if (origin) {
+      setOrigin(null);
+      setView("hub");
+      navigation.navigate(origin);
+    } else setView("hub");
+  };
+
   useEffect(() => {
-    if (!focused && view !== "hub" && view !== "transfer") setView("hub");
+    if (!focused) setViaReceive(false);
+    if (!focused && view !== "hub") {
+      setView("hub");
+      setOrigin(null);
+    }
     if (focused) reloadAccounts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focused]);
@@ -97,12 +120,12 @@ export default function PayReceiveScreen({ navigation, route }) {
   }, [view, navigation]);
 
   if (view === "transfer") {
-    return <MoveMoneyScreen navigation={navigation} onBack={() => setView("hub")} />;
+    return <MoveMoneyScreen navigation={navigation} onBack={back} />;
   }
   if (view === "scan" && focused) {
     return (
       <ScanView
-        onBack={() => setView("hub")}
+        onBack={back}
         onResult={(payload, info) => {
           setScanned({ payload, info });
           setView(info.verified && !info.own_code ? "amount" : "warn");
@@ -121,7 +144,7 @@ export default function PayReceiveScreen({ navigation, route }) {
         info={scanned.info}
         onReport={() => qrReport(authHeader, scanned.payload, scanned.info.kind).catch(() => {})}
         onScanAgain={() => setView("scan")}
-        onBack={() => setView("hub")}
+        onBack={back}
       />
     );
   }
@@ -134,7 +157,7 @@ export default function PayReceiveScreen({ navigation, route }) {
         fromId={fromId}
         setFromId={setFromId}
         authHeader={authHeader}
-        onBack={() => setView("hub")}
+        onBack={back}
         onPaid={(r) => {
           setPaid(r);
           reloadAccounts();
@@ -144,17 +167,23 @@ export default function PayReceiveScreen({ navigation, route }) {
     );
   }
   if (view === "done" && paid) {
-    return <DoneView paid={paid} authHeader={authHeader} onDone={() => setView("hub")} />;
+    return <DoneView paid={paid} authHeader={authHeader} onDone={back} />;
   }
   if (view === "receive") {
     return <ReceiveView accounts={accounts} authHeader={authHeader} onBack={() => setView("hub")} />;
   }
 
   // ── Hub ──
+  return <Hub {...{ insets, from, accounts, fromId, setFromId, pickFrom, setPickFrom, setView, verifyCode, setVerifyCode, reloadAccounts, showTransfer: !viaReceive }} />;
+}
+
+function Hub({ insets, from, accounts, fromId, setFromId, pickFrom, setPickFrom, setView, verifyCode, setVerifyCode, reloadAccounts, showTransfer }) {
+  const refresh = usePullRefresh(reloadAccounts, { tint: "#FFFFFF" });
   return (
     <Screen>
       <LinearGradient colors={["#00A9AC", "#00878A", "#E9F7F6"]} locations={[0, 0.42, 0.75]} style={StyleSheet.absoluteFill} />
-      <ScrollView contentContainerStyle={{ paddingTop: insets.top + 8, paddingHorizontal: 16, paddingBottom: 140 }} showsVerticalScrollIndicator={false}>
+      <ScrollView {...refresh.props} style={{ marginTop: insets.top }} contentContainerStyle={{ paddingTop: 8, paddingHorizontal: 16, paddingBottom: 140 }} showsVerticalScrollIndicator={false}>
+      {refresh.indicator}
         <View style={st.hubHead}>
           <FnbLogo size={34} />
           <Text style={st.hubTitle}>Pay / Receive</Text>
@@ -194,17 +223,21 @@ export default function PayReceiveScreen({ navigation, route }) {
             </View>
             <Ionicons name="chevron-forward" size={18} color={fx.inkSoft} />
           </Pressable>
-          <View style={st.divider} />
-          <Pressable style={st.navRow} onPress={() => setView("transfer")}>
-            <View style={st.navIcon}>
-              <Ionicons name="swap-horizontal" size={20} color={brand.tealDeep} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={st.navTitle}>Transfer</Text>
-              <Text style={st.navSub}>Own accounts, other banks, abroad</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={fx.inkSoft} />
-          </Pressable>
+          {showTransfer ? (
+            <>
+              <View style={st.divider} />
+              <Pressable style={st.navRow} onPress={() => setView("transfer")}>
+                <View style={st.navIcon}>
+                  <Ionicons name="swap-horizontal" size={20} color={brand.tealDeep} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={st.navTitle}>Transfer</Text>
+                  <Text style={st.navSub}>Own accounts, other banks, abroad</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={fx.inkSoft} />
+              </Pressable>
+            </>
+          ) : null}
         </GlassPane>
 
         <View style={st.safety}>
@@ -308,7 +341,7 @@ function WarnView({ info, onReport, onScanAgain, onBack }) {
   const insets = useSafeAreaInsets();
   const [reported, setReported] = useState(false);
   const title = info.own_code
-    ? "This is your own code"
+    ? "You can't pay your own account"
     : info.kind === "link"
       ? "This QR code is a web link"
       : info.kind === "expired"
@@ -324,10 +357,14 @@ function WarnView({ info, onReport, onScanAgain, onBack }) {
         <View style={{ flex: 1, justifyContent: "center" }}>
           <GlassPane tint="rgba(255,255,255,0.9)" style={{ borderRadius: 28 }}>
             <View style={[st.bigBadge, { backgroundColor: danger ? RED : brand.orange }]}>
-              <Ionicons name={danger ? "warning" : "time-outline"} size={34} color="#FFFFFF" />
+              <Ionicons name={danger ? "warning" : info.own_code ? "ban-outline" : "time-outline"} size={34} color="#FFFFFF" />
             </View>
             <Text style={[st.warnTitle, danger && { color: RED }]}>{title}</Text>
-            <Text style={st.warnText}>{info.own_code ? "Someone else scans this code to pay you." : info.warning}</Text>
+            <Text style={st.warnText}>
+              {info.own_code
+                ? "This code was made by you to receive money into your own account, so it can't be paid from this profile. To move money between your accounts, use Transfer."
+                : info.warning}
+            </Text>
             {danger ? (
               <Text style={st.warnSmall}>
                 We haven't opened it. First National Bank will never ask you to sign in, or give a PIN
@@ -754,7 +791,7 @@ function ReceiveView({ accounts, authHeader, onBack }) {
 
 const st = StyleSheet.create({
   hubHead: { flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 18, marginTop: 4 },
-  hubTitle: { fontSize: 24, fontWeight: "800", color: "#FFFFFF", letterSpacing: -0.5 },
+  hubTitle: { fontSize: 24, fontWeight: "800", color: "#FFFFFF", letterSpacing: -0.3 },
   rowCenter: { flexDirection: "row", alignItems: "center", gap: 8 },
   cardHeading: { fontSize: 16, fontWeight: "700", color: fx.ink },
 
@@ -772,7 +809,7 @@ const st = StyleSheet.create({
 
   fromRow: { flexDirection: "row", alignItems: "center", marginTop: 16, gap: 12 },
   fromIcon: { width: 36, height: 36, borderRadius: 18, backgroundColor: brand.teal, alignItems: "center", justifyContent: "center" },
-  fromCedi: { color: "#FFFFFF", fontSize: 18, fontWeight: "800" },
+  fromCedi: { color: "#FFFFFF", fontSize: 18, fontWeight: "700" },
   fromTitle: { fontSize: 15, fontWeight: "700", color: fx.ink },
   fromSub: { fontSize: 12.5, color: fx.inkSoft, marginTop: 2 },
 
@@ -793,14 +830,14 @@ const st = StyleSheet.create({
   scanFoot: { color: "rgba(255,255,255,0.85)", fontSize: 13 },
 
   bigBadge: { alignSelf: "center", width: 68, height: 68, borderRadius: 34, alignItems: "center", justifyContent: "center" },
-  warnTitle: { fontSize: 22, fontWeight: "800", color: fx.ink, textAlign: "center", marginTop: 14, letterSpacing: -0.4 },
+  warnTitle: { fontSize: 22, fontWeight: "800", color: fx.ink, textAlign: "center", marginTop: 14, letterSpacing: -0.3 },
   warnText: { fontSize: 15, color: fx.ink, textAlign: "center", marginTop: 8, lineHeight: 22 },
   warnSmall: { fontSize: 13, color: fx.inkSoft, textAlign: "center", marginTop: 10, lineHeight: 19 },
 
   amtHead: { paddingHorizontal: 16, marginBottom: 14 },
   payee: { flexDirection: "row", alignItems: "center", paddingHorizontal: 18, marginBottom: 16 },
   payeeAvatar: { width: 52, height: 52, borderRadius: 16, backgroundColor: brand.teal, alignItems: "center", justifyContent: "center" },
-  payeeInit: { color: "#FFFFFF", fontSize: 19, fontWeight: "800" },
+  payeeInit: { color: "#FFFFFF", fontSize: 19, fontWeight: "700" },
   payeeName: { fontSize: 20, fontWeight: "800", color: fx.ink, letterSpacing: -0.3 },
   verified: { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 3 },
   verifiedText: { fontSize: 12.5, color: brand.tealDeep, fontWeight: "600" },
@@ -861,7 +898,7 @@ const st = StyleSheet.create({
   sheet: { borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingTop: 10, paddingHorizontal: 8 },
   sheetHandle: { alignSelf: "center", width: 42, height: 5, borderRadius: 3, backgroundColor: "rgba(0,125,119,0.25)", marginBottom: 10 },
   sheetHead: { flexDirection: "row", alignItems: "center", paddingHorizontal: 8 },
-  sheetTitle: { flex: 1, textAlign: "center", fontSize: 17, fontWeight: "800", color: fx.ink },
+  sheetTitle: { flex: 1, textAlign: "center", fontSize: 17, fontWeight: "700", color: fx.ink },
   sheetClose: {
     width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center",
     backgroundColor: "rgba(255,255,255,0.85)", borderWidth: 1, borderColor: "rgba(0,125,119,0.1)",

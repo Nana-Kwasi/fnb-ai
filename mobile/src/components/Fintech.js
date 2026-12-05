@@ -18,7 +18,7 @@ export const fx = {
   heroFrom: "#0FBFB5",
   heroTo: "#006F6A",
   ink: "#0B1F1E",
-  inkSoft: "#5C7472",
+  inkSoft: "#4C6462",
   line: "rgba(0,125,119,0.12)",
   tile: "rgba(255,255,255,0.92)",
 };
@@ -373,7 +373,7 @@ const s = StyleSheet.create({
 
   topBar: { flexDirection: "row", alignItems: "center", paddingHorizontal: 18, paddingBottom: 12 },
   topHello: { fontSize: 13, color: fx.inkSoft },
-  topName: { fontSize: 18, fontWeight: "800", color: fx.ink, letterSpacing: -0.3 },
+  topName: { fontSize: 18, fontWeight: "700", color: fx.ink },
   bell: {
     width: 42,
     height: 42,

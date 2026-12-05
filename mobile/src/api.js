@@ -493,24 +493,7 @@ export async function coreRequest(authHeader, path, options = {}) {
   return data;
 }
 
-export async function gwRequest(path, options = {}) {
-  const headers = { "Content-Type": "application/json", ...options.headers };
-  const res = await viaActiveHost(8002, path, { ...options, headers }, "the payments gateway");
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const d = data.detail;
-    const msg = Array.isArray(d) ? (d[0]?.msg || d[0]) : d;
-    throw new Error(msg || data.message || res.statusText);
-  }
-  return data;
-}
 
-export async function registerUser(body) {
-  return coreRequest(null, "/api/auth/register", {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-}
 
 export async function loginUser(authHeader) {
   return coreRequest(authHeader, "/api/auth/login", { method: "POST" });
@@ -535,28 +518,9 @@ export async function updateLimit(authHeader, { account_id, daily_transfer_limit
   });
 }
 
-export async function payViaGateway(body) {
-  return gwRequest("/api/pay", {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-}
 
-export async function transferViaGateway(body) {
-  return gwRequest("/api/transfers", {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-}
 
-export async function getBalance(accountId) {
-  return gwRequest(`/api/balance?account_id=${encodeURIComponent(accountId)}`);
-}
 
-export async function getTransactions(accountId, limit = 50) {
-  const data = await gwRequest(`/api/transactions?account_id=${encodeURIComponent(accountId)}&limit=${limit}`);
-  return data.transactions || [];
-}
 
 // New messages in a conversation, including anything a human agent has sent.
 //
@@ -643,6 +607,11 @@ export async function createRecipient(authHeader, body) {
   });
 }
 
+export const getRecipientOptions = (a) => coreRequest(a, "/api/recipients/options");
+export const searchBanks = (a, q) => coreRequest(a, `/api/banks/search?q=${encodeURIComponent(q)}`);
+export const createRecipientV2 = (a, body) => coreRequest(a, "/api/recipients/v2", { method: "POST", body: JSON.stringify(body) });
+export const editRecipient = (a, id, body) =>
+  coreRequest(a, `/api/recipients/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
 export async function deleteRecipient(authHeader, recipientId) {
   return coreRequest(authHeader, `/api/recipients/${encodeURIComponent(recipientId)}`, {
     method: "DELETE",
@@ -784,6 +753,47 @@ export async function downloadStatement(authHeader, accountId, month) {
   return res.uri;
 }
 
+/** The bank's own copy of a verified document, saved to the phone for viewing. */
+export async function downloadVerifiedDocument(authHeader, code) {
+  const FileSystem = require("expo-file-system/legacy");
+  const host = await activeHost();
+  const safe = String(code).replace(/[^A-Z0-9-]/gi, "");
+  const dest = `${FileSystem.cacheDirectory}FNB-verified-${safe}.pdf`;
+  const res = await FileSystem.downloadAsync(`${host}:8001/api/verify/${encodeURIComponent(safe)}/document`, dest,
+    { headers: { Authorization: authHeader, ...(await getDeviceHeaders()) } });
+  if (res.status !== 200) {
+    let msg = "The bank's copy isn't available for this document";
+    try {
+      msg = JSON.parse(await FileSystem.readAsStringAsync(res.uri)).detail || msg;
+    } catch {
+      /* generic */
+    }
+    FileSystem.deleteAsync(res.uri, { idempotent: true }).catch(() => {});
+    throw new Error(msg);
+  }
+  return res.uri;
+}
+
+/** A statement for any two dates, as a PDF on the phone. */
+export async function downloadRangeStatement(authHeader, accountId, start, end) {
+  const FileSystem = require("expo-file-system/legacy");
+  const host = await activeHost();
+  const url = `${host}:8001/api/statements/${encodeURIComponent(accountId)}/range?start=${start}&end=${end}`;
+  const dest = `${FileSystem.cacheDirectory}FNB-statement-${accountId}-${start}-to-${end}.pdf`;
+  const res = await FileSystem.downloadAsync(url, dest, { headers: { Authorization: authHeader, ...(await getDeviceHeaders()) } });
+  if (res.status !== 200) {
+    let msg = `Could not create the statement (${res.status})`;
+    try {
+      msg = JSON.parse(await FileSystem.readAsStringAsync(res.uri)).detail || msg;
+    } catch {
+      /* keep the generic message */
+    }
+    FileSystem.deleteAsync(res.uri, { idempotent: true }).catch(() => {});
+    throw new Error(msg);
+  }
+  return res.uri;
+}
+
 export async function updateRecipient(authHeader, recipientId, patch) {
   return coreRequest(authHeader, `/api/recipients/${encodeURIComponent(recipientId)}`, {
     method: "PATCH",
@@ -843,8 +853,11 @@ export const quoteFx = (authHeader, body) =>
   coreRequest(authHeader, "/api/fx/quote", { method: "POST", body: JSON.stringify(body) });
 export const convertFx = (authHeader, body) =>
   coreRequest(authHeader, "/api/fx/convert", { method: "POST", body: JSON.stringify(body) });
-export const openFca = (authHeader, currency) =>
-  coreRequest(authHeader, "/api/accounts/open-fca", { method: "POST", body: JSON.stringify({ currency }) });
+export const foreignOptions = (authHeader) => coreRequest(authHeader, "/api/accounts/foreign/options");
+export const foreignStart = (authHeader, body) =>
+  coreRequest(authHeader, "/api/accounts/foreign/start", { method: "POST", body: JSON.stringify(body) });
+export const foreignComplete = (authHeader, body) =>
+  coreRequest(authHeader, "/api/accounts/foreign/complete", { method: "POST", body: JSON.stringify(body) });
 
 export const getInvestmentProducts = (authHeader) => coreRequest(authHeader, "/api/investments/products");
 export const getInvestments = (authHeader) => coreRequest(authHeader, "/api/investments");
@@ -929,6 +942,9 @@ export const createStandingOrder = (a, body) => post(a, "/api/standing-orders", 
 export const getWallets = (a) => coreRequest(a, "/api/momo/wallets");
 export const linkWallet = (a, body) => post(a, "/api/momo/wallets/link", body);
 export const confirmWallet = (a, body) => post(a, "/api/momo/wallets/confirm", body);
+export const updateWallet = (a, id, body) =>
+  coreRequest(a, `/api/momo/wallets/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
+export const resendWalletCode = (a, verification_id) => post(a, "/api/momo/wallets/link/resend", { verification_id });
 export const unlinkWallet = (a, id) => coreRequest(a, `/api/momo/wallets/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const momoTopUp = (a, body) => post(a, "/api/momo/topup", body);
 export const requestCard = (a, body) => post(a, "/api/cards/request", body);
@@ -941,6 +957,7 @@ export const getDevices = (a) => coreRequest(a, "/api/me/devices");
 export const removeDevice = (a, id) => coreRequest(a, `/api/me/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const getVouchers = (a) => coreRequest(a, "/api/vouchers");
 export const createVoucher = (a, body) => post(a, "/api/vouchers", body);
+export const getVoucher = (a, id) => coreRequest(a, `/api/vouchers/${encodeURIComponent(id)}`);
 export const cancelVoucher = (a, id) => post(a, `/api/vouchers/${encodeURIComponent(id)}/cancel`);
 export const verifyDocument = (code) => coreRequest(null, `/api/verify/${encodeURIComponent(code)}`);
 export const qrRequest = (a, body) => post(a, "/api/qr/request", body);
@@ -984,5 +1001,14 @@ export const onboardingResume = (id, resume_token) => post(null, `/api/onboardin
 export const onboardingVerifyPhone = (id, body) => post(null, `/api/onboarding/${id}/verify-phone`, body);
 export const onboardingIdentity = (id, body) => post(null, `/api/onboarding/${id}/identity`, body);
 export const onboardingComplete = (id, body) => post(null, `/api/onboarding/${id}/complete`, body);
+export const onboardingProfile = (id, body) => post(null, `/api/onboarding/${id}/profile`, body);
+export const onboardingOptions = () => coreRequest(null, "/api/onboarding/options");
 export const enrolStart = (body) => post(null, "/api/onboarding/enrol", body);
 export const enrolComplete = (id, body) => post(null, `/api/onboarding/enrol/${id}/complete`, body);
+
+// ── Profile, passcode, block profile ──
+export const getProfile = (a) => coreRequest(a, "/api/me/profile");
+export const setPasscode = (a, body) => coreRequest(a, "/api/me/passcode", { method: "POST", body: JSON.stringify(body) });
+export const checkPasscode = (a, passcode) => coreRequest(a, "/api/auth/passcode", { method: "POST", body: JSON.stringify({ passcode }) });
+export const getProtection = (a) => coreRequest(a, "/api/me/protection");
+export const blockProfile = (a) => coreRequest(a, "/api/me/protection", { method: "POST" });

@@ -40,7 +40,11 @@ export function AuthProvider({ children }) {
     const u = username && password ? { username, password, accountId: extra.accountId || null, careToken: extra.careToken || null } : null;
     setUserState(u);
     if (u) await SecureStore.setItemAsync(AUTH_STORE, JSON.stringify(u));
-    else await SecureStore.deleteItemAsync(AUTH_STORE);
+    else {
+      await SecureStore.deleteItemAsync(AUTH_STORE);
+      // Signing out forgets the passcode unlock on this phone; the next person signs in with a password.
+      await SecureStore.deleteItemAsync("fnb_passcode_unlock").catch(() => {});
+    }
   }, []);
 
   const authHeader = user ? `Basic ${b64(`${user.username}:${user.password}`)}` : null;

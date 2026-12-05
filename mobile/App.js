@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { View, ActivityIndicator, AppState, StatusBar, StyleSheet } from "react-native";
 import LockScreen from "./src/components/LockScreen";
+import { consumeSignedIn, passcodeEnabled } from "./src/passcode";
+import Splash from "./src/components/Splash";
 import { RELOCK_AFTER_MS, biometricEnabled } from "./src/biometric";
 import { setOnDeviceRemoved } from "./src/api";
 import { NavigationContainer, createNavigationContainerRef } from "@react-navigation/native";
@@ -30,8 +32,21 @@ const Tab = createBottomTabNavigator();
 // customer actually reads what the agent said.
 const navigationRef = createNavigationContainerRef();
 
+// Keep iOS's still splash up until the animated one is drawn, so there is no white flash.
+try {
+  require("expo-splash-screen").preventAutoHideAsync().catch(() => {});
+} catch {
+  /* splash module unavailable */
+}
+
 function AuthGate() {
   const { user, loaded, setUser } = useAuth();
+  // The splash breathes for at least a moment on a cold start, even if everything is ready.
+  const [minSplash, setMinSplash] = useState(true);
+  useEffect(() => {
+    const t = setTimeout(() => setMinSplash(false), 1800);
+    return () => clearTimeout(t);
+  }, []);
   const [authMode, setAuthMode] = useState("login");
   // Biometric lock: null = still checking, true = locked, false = open.
   const [locked, setLocked] = useState(null);
@@ -49,7 +64,11 @@ function AuthGate() {
       setLocked(false);
       return;
     }
-    biometricEnabled().then((on) => setLocked(on));
+    if (consumeSignedIn()) {
+      setLocked(false); // they've just typed their password
+      return;
+    }
+    Promise.all([biometricEnabled(), passcodeEnabled()]).then(([b, p]) => setLocked(b || p));
   }, [user]);
 
   // Re-lock after a minute in the background.
@@ -57,20 +76,14 @@ function AuthGate() {
     const sub = AppState.addEventListener("change", async (st) => {
       if (st === "background") leftAt.current = Date.now();
       if (st === "active" && user && leftAt.current && Date.now() - leftAt.current > RELOCK_AFTER_MS) {
-        if (await biometricEnabled()) setLocked(true);
+        if ((await biometricEnabled()) || (await passcodeEnabled())) setLocked(true);
       }
     });
     return () => sub.remove();
   }, [user]);
 
-  if (!loaded) {
-    return (
-      <Screen>
-        <View style={styles.centered}>
-          <ActivityIndicator size="large" color={palette.accent} />
-        </View>
-      </Screen>
-    );
+  if (!loaded || minSplash) {
+    return <Splash />;
   }
   if (!user) {
     if (authMode === "register") {
@@ -83,13 +96,7 @@ function AuthGate() {
   }
 
   if (locked === null) {
-    return (
-      <Screen>
-        <View style={styles.centered}>
-          <ActivityIndicator size="large" color={palette.accent} />
-        </View>
-      </Screen>
-    );
+    return <Splash />;
   }
   if (locked) {
     return <LockScreen onUnlock={() => setLocked(false)} onUsePassword={() => setUser(null, null)} />;

@@ -8,6 +8,7 @@ import SecuritySettings from "../components/SecuritySettings";
 import { GlowButton, fx } from "../components/Fintech";
 import FnbLogo from "../components/FnbLogo";
 import { TAB_CLEARANCE } from "../components/FnbTabBar";
+import { usePullRefresh } from "../components/PullRefresh";
 import { brand } from "../theme";
 
 /**
@@ -22,6 +23,12 @@ export default function SettingsScreen() {
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
   const [devOpen, setDevOpen] = useState(false);
+  // Pull to refresh reloads the security, device and notification settings from the bank.
+  const [gen, setGen] = useState(0);
+  const refresh = usePullRefresh(async () => {
+    setGen((g) => g + 1);
+    await new Promise((r) => setTimeout(r, 600));
+  });
 
   if (!loaded) {
     return (
@@ -49,17 +56,19 @@ export default function SettingsScreen() {
     <Screen>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
         <View style={[styles.head, { paddingTop: insets.top + 8 }]}>
-          <FnbLogo size={38} />
+          <Pressable onLongPress={() => setDevOpen(true)} delayLongPress={3000}><FnbLogo size={38} /></Pressable>
           <View style={{ marginLeft: 12 }}>
             <Text style={styles.headTitle}>Settings</Text>
             <Text style={styles.headSub}>Security, devices and alerts</Text>
           </View>
         </View>
-        <ScrollView contentContainerStyle={[styles.scroll, { paddingBottom: TAB_CLEARANCE }]} showsVerticalScrollIndicator={false}>
-          <SecuritySettings />
+        <ScrollView {...refresh.props} contentContainerStyle={[styles.scroll, { paddingBottom: TAB_CLEARANCE }]} showsVerticalScrollIndicator={false}>
+      {refresh.indicator}
+          <SecuritySettings key={gen} />
 
+          {devOpen ? (
           <View style={styles.card}>
-            <Pressable style={styles.devHead} onPress={() => setDevOpen(!devOpen)}>
+            <Pressable style={styles.devHead} onPress={() => setDevOpen(false)}>
               <View style={styles.devIcon}><Ionicons name="construct-outline" size={18} color={brand.tealDeep} /></View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.title}>Connection</Text>
@@ -89,6 +98,7 @@ export default function SettingsScreen() {
               </>
             ) : null}
           </View>
+          ) : null}
         </ScrollView>
       </KeyboardAvoidingView>
     </Screen>
@@ -98,7 +108,7 @@ export default function SettingsScreen() {
 const styles = StyleSheet.create({
   centered: { flex: 1, justifyContent: "center", alignItems: "center" },
   head: { flexDirection: "row", alignItems: "center", paddingHorizontal: 18, paddingBottom: 12 },
-  headTitle: { fontSize: 22, fontWeight: "800", color: fx.ink, letterSpacing: -0.5 },
+  headTitle: { fontSize: 22, fontWeight: "800", color: fx.ink, letterSpacing: -0.3 },
   headSub: { fontSize: 12.5, color: fx.inkSoft, marginTop: 1 },
   scroll: { paddingHorizontal: 16, paddingTop: 4 },
   card: {
@@ -108,7 +118,7 @@ const styles = StyleSheet.create({
   },
   devHead: { flexDirection: "row", alignItems: "center", gap: 10 },
   devIcon: { width: 34, height: 34, borderRadius: 12, backgroundColor: "rgba(0,169,172,0.12)", alignItems: "center", justifyContent: "center" },
-  title: { fontSize: 16, fontWeight: "800", color: fx.ink },
+  title: { fontSize: 16, fontWeight: "700", color: fx.ink },
   sub: { fontSize: 12.5, color: fx.inkSoft, marginTop: 2 },
   label: { fontSize: 13, fontWeight: "700", color: fx.inkSoft, marginBottom: 6, marginTop: 16 },
   input: {

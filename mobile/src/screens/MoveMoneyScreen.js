@@ -30,10 +30,10 @@ import {
   getRecipients,
   getReferenceData,
   getScheduledPayments,
-  getTransactions,
   payLocal,
   transferOwn,
 } from "../api";
+import { usePullRefresh } from "../components/PullRefresh";
 import { brand, palette } from "../theme";
 import NotificationsSheet from "../components/NotificationsSheet";
 import { AmountField, ListPickerSheet, SelectRow, WhenField, money } from "../components/Pickers";
@@ -43,6 +43,7 @@ import { GlassIconButton, Screen } from "../components/Glass";
 import { ChipTabs, GlowButton, IconTile, StepProgress, TopBar, fx } from "../components/Fintech";
 import { ReceiptSheet, TxRow } from "../components/Banking";
 import { openCare } from "../careOpener";
+import { PayFlow, RecipientsPanel, TransferFlow } from "./Payments";
 
 /**
  * Everything to do with moving money, behind one tab.
@@ -167,27 +168,27 @@ export default function MoveMoneyScreen({ navigation, onBack }) {
           </Pressable>
         </View>
       ) : tab === "pay" ? (
-        <PayAndTransfer onOpen={setFlow} insets={insets} />
+        <PayAndTransfer onOpen={setFlow} insets={insets} onRefresh={() => load({ silent: true })} />
       ) : tab === "other" ? (
-        <OtherActions onOpen={setFlow} insets={insets} />
+        <OtherActions onOpen={setFlow} insets={insets} onRefresh={() => load({ silent: true })} />
       ) : tab === "scheduled" ? (
         <ScheduledTab authHeader={authHeader} insets={insets} />
       ) : tab === "history" ? (
         <HistoryTab accounts={accounts} insets={insets} authHeader={authHeader} onOpenReceipt={setReceiptTx} />
       ) : (
-        <RecipientsTab
+        <RecipientsPanel
           authHeader={authHeader}
           recipients={recipients}
-          banks={reference.banks}
           insets={insets}
           onChanged={() => load({ silent: true })}
         />
       )}
 
-      <TransferSheet
+      <TransferFlow
         visible={flow === "transfer"}
         authHeader={authHeader}
         accounts={accounts}
+        asFraud={asFraudDecision}
         onClose={(moved, stopped, receiptId) => {
           setFlow(null);
           if (stopped) setFraud(stopped);
@@ -195,13 +196,27 @@ export default function MoveMoneyScreen({ navigation, onBack }) {
           if (receiptId) setReceiptTx(receiptId);
         }}
       />
-      <LocalPaymentSheet
+      <TransferFlow
+        visible={flow === "globalTransfer"}
+        global
+        authHeader={authHeader}
+        accounts={accounts}
+        asFraud={asFraudDecision}
+        onClose={(moved, stopped, receiptId) => {
+          setFlow(null);
+          if (stopped) setFraud(stopped);
+          if (moved) load({ silent: true });
+          if (receiptId) setReceiptTx(receiptId);
+        }}
+      />
+      <PayFlow
         visible={flow === "local"}
         global={false}
         authHeader={authHeader}
         accounts={accounts}
         recipients={recipients}
-        reference={reference}
+        asFraud={asFraudDecision}
+        onRecipientsChanged={() => load({ silent: true })}
         onClose={(moved, stopped, receiptId) => {
           setFlow(null);
           if (stopped) setFraud(stopped);
@@ -209,13 +224,14 @@ export default function MoveMoneyScreen({ navigation, onBack }) {
           if (receiptId) setReceiptTx(receiptId);
         }}
       />
-      <LocalPaymentSheet
+      <PayFlow
         visible={flow === "global"}
         global
         authHeader={authHeader}
         accounts={accounts}
         recipients={recipients}
-        reference={reference}
+        asFraud={asFraudDecision}
+        onRecipientsChanged={() => load({ silent: true })}
         onClose={(moved, stopped, receiptId) => {
           setFlow(null);
           if (stopped) setFraud(stopped);
@@ -320,9 +336,11 @@ function ActionRow({ glyph, title, subtitle, onPress }) {
   );
 }
 
-function PayAndTransfer({ onOpen, insets }) {
+function PayAndTransfer({ onOpen, insets, onRefresh }) {
+  const refresh = usePullRefresh(onRefresh);
   return (
-    <ScrollView contentContainerStyle={[st.body, { paddingBottom: insets.bottom + 150 }]}>
+    <ScrollView contentContainerStyle={[st.body, { paddingBottom: insets.bottom + 150 }]} {...refresh.props}>
+      {refresh.indicator}
       <Text style={st.groupLabel}>Local transactions</Text>
       <View style={st.card}>
         <ActionRow
@@ -346,7 +364,7 @@ function PayAndTransfer({ onOpen, insets }) {
           glyph="🌐"
           title="Global transfer"
           subtitle="Move money to one of your global accounts"
-          onPress={() => onOpen("global")}
+          onPress={() => onOpen("globalTransfer")}
         />
         <View style={st.divider} />
         <ActionRow
@@ -360,9 +378,11 @@ function PayAndTransfer({ onOpen, insets }) {
   );
 }
 
-function OtherActions({ onOpen, insets }) {
+function OtherActions({ onOpen, insets, onRefresh }) {
+  const refresh = usePullRefresh(onRefresh);
   return (
-    <ScrollView contentContainerStyle={[st.body, { paddingBottom: insets.bottom + 150 }]}>
+    <ScrollView contentContainerStyle={[st.body, { paddingBottom: insets.bottom + 150 }]} {...refresh.props}>
+      {refresh.indicator}
       <Text style={st.groupLabel}>Other</Text>
       <View style={st.card}>
         <ActionRow
@@ -1001,8 +1021,10 @@ function RecipientsTab({ authHeader, recipients, banks, insets, onChanged }) {
       },
     ]);
 
+  const refresh = usePullRefresh(onChanged);
   return (
-    <ScrollView contentContainerStyle={[st.body, { paddingBottom: insets.bottom + 150 }]}>
+    <ScrollView contentContainerStyle={[st.body, { paddingBottom: insets.bottom + 150 }]} {...refresh.props}>
+      {refresh.indicator}
       <Pressable style={st.addRow} onPress={() => setAddOpen(true)}>
         <Text style={st.addGlyph}>＋</Text>
         <Text style={st.addText}>Add a recipient</Text>
@@ -1077,6 +1099,7 @@ function ScheduledTab({ authHeader, insets }) {
     }
   }, [authHeader]);
 
+  const sched = usePullRefresh(load);
   useEffect(() => {
     load();
   }, [load]);
@@ -1109,11 +1132,9 @@ function ScheduledTab({ authHeader, insets }) {
   return (
     <ScrollView
       contentContainerStyle={[st.body, { paddingBottom: insets.bottom + 150 }]}
-      refreshControl={
-        <RefreshControl refreshing={refreshing} tintColor={brand.tealDeep}
-          onRefresh={() => { setRefreshing(true); load(); }} />
-      }
+      {...sched.props}
     >
+      {sched.indicator}
       {rows.length === 0 ? (
         <Text style={st.note}>Nothing scheduled. Choose “Later” on a payment to set one up.</Text>
       ) : (
@@ -1163,6 +1184,10 @@ function HistoryTab({ accounts, insets, authHeader, onOpenReceipt }) {
   const [loading, setLoading] = useState(true);
   const [picking, setPicking] = useState(false);
   const [q, setQ] = useState("");
+  const refresh = usePullRefresh(async () => {
+    if (!account) return;
+    setRows(await searchTransactions(authHeader, { q: q.trim(), accountId: account, limit: 100 }).catch(() => rows));
+  });
 
   useEffect(() => {
     if (!account && accounts[0]) setAccount(accounts[0].account_id);
@@ -1188,7 +1213,8 @@ function HistoryTab({ accounts, insets, authHeader, onOpenReceipt }) {
 
   return (
     <ScrollView contentContainerStyle={[st.body, { paddingBottom: insets.bottom + 40 }]}
-      keyboardShouldPersistTaps="handled">
+      keyboardShouldPersistTaps="handled" {...refresh.props}>
+      {refresh.indicator}
       <View style={st.card}>
         <SelectRow
           label="Account"
@@ -1239,7 +1265,7 @@ function HistoryTab({ accounts, insets, authHeader, onOpenReceipt }) {
 
 const st = StyleSheet.create({
   topHead: { flexDirection: "row", alignItems: "center", paddingHorizontal: 16, paddingBottom: 12 },
-  topTitle: { fontSize: 20, fontWeight: "800", color: fx.ink, letterSpacing: -0.4 },
+  topTitle: { fontSize: 20, fontWeight: "800", color: fx.ink, letterSpacing: -0.3 },
   topSub: { fontSize: 12.5, color: fx.inkSoft, marginTop: 2 },
   bellDot: {
     position: "absolute", top: 9, right: 10, width: 9, height: 9, borderRadius: 5,
@@ -1257,7 +1283,7 @@ const st = StyleSheet.create({
   errorText: { color: "#A8521A" },
   retry: { color: brand.tealDeep, fontWeight: "700", marginTop: 8 },
 
-  groupLabel: { fontSize: 12, fontWeight: "800", color: fx.inkSoft, marginBottom: 10, marginTop: 6, letterSpacing: 0.8, textTransform: "uppercase", marginLeft: 4 },
+  groupLabel: { fontSize: 12, fontWeight: "700", color: fx.inkSoft, marginBottom: 10, marginTop: 6, letterSpacing: 0.8, textTransform: "uppercase", marginLeft: 4 },
   card: {
     backgroundColor: "rgba(255,255,255,0.62)", borderRadius: 24, padding: 16, marginBottom: 18,
     borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
@@ -1267,7 +1293,7 @@ const st = StyleSheet.create({
   divider: { height: 1, backgroundColor: "rgba(0,125,119,0.08)", marginVertical: 2, marginLeft: 62 },
 
   action: { flexDirection: "row", alignItems: "center", paddingVertical: 12 },
-  actionTitle: { fontSize: 16, fontWeight: "700", color: fx.ink, letterSpacing: -0.2 },
+  actionTitle: { fontSize: 16, fontWeight: "700", color: fx.ink },
   actionSub: { fontSize: 14, color: "#5C7A78", marginTop: 2 },
 
   arrowRow: { flexDirection: "row", alignItems: "center", marginVertical: 8 },
@@ -1294,7 +1320,7 @@ const st = StyleSheet.create({
     flexDirection: "row", alignItems: "center", paddingHorizontal: 18, paddingBottom: 14,
   },
   sheetClose: { fontSize: 20, color: "#0F2B2A", width: 22 },
-  sheetTitle: { flex: 1, textAlign: "center", fontSize: 19, fontWeight: "800", color: fx.ink, letterSpacing: -0.3 },
+  sheetTitle: { flex: 1, textAlign: "center", fontSize: 19, fontWeight: "700", color: fx.ink },
   sheetBody: { paddingHorizontal: 16, paddingTop: 4 },
   sheetFooter: {
     paddingHorizontal: 16, paddingTop: 12, backgroundColor: "rgba(255,255,255,0.7)",
@@ -1307,7 +1333,7 @@ const st = StyleSheet.create({
   primaryOff: { opacity: 0.4 },
   primaryText: { color: "#FFFFFF", fontSize: 17, fontWeight: "700" },
 
-  reviewTitle: { fontSize: 18, fontWeight: "800", color: "#0F2B2A", marginTop: 14, marginBottom: 12, letterSpacing: -0.3 },
+  reviewTitle: { fontSize: 18, fontWeight: "700", color: "#0F2B2A", marginTop: 14, marginBottom: 12 },
   reviewRow: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 12 },
   reviewRowDivided: { borderTopWidth: 1, borderTopColor: "#EFF5F4" },
   reviewKey: { fontSize: 15, color: "#5C7A78", flex: 1 },
@@ -1322,7 +1348,7 @@ const st = StyleSheet.create({
   rcpName: { fontSize: 16, fontWeight: "700", color: "#0F2B2A" },
   rcpSub: { fontSize: 13, color: "#7D9593", marginTop: 2 },
   rcpWhen: { fontSize: 12, color: "#7D9593" },
-  status: { fontSize: 11, fontWeight: "800", color: "#8A6D1F", marginTop: 3, letterSpacing: 0.4 },
+  status: { fontSize: 11, fontWeight: "700", color: "#8A6D1F", marginTop: 3, letterSpacing: 0.4 },
   statusOk: { color: "#1E7A52" },
   statusBad: { color: "#B3392E" },
   statusOff: { color: "#8AA3A1" },

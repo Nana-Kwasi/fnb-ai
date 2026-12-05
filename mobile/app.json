@@ -5,9 +5,6 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
-    "splash": {
-      "backgroundColor": "#0f4c75"
-    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.bankai.tester",
@@ -49,6 +46,15 @@
         {
           "cameraPermission": "Allow $(PRODUCT_NAME) to use the camera to scan First National Bank QR codes and take your identity photo.",
           "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-logo.png",
+          "backgroundColor": "#66CFD1",
+          "imageWidth": 300,
+          "resizeMode": "contain"
         }
       ]
     ],

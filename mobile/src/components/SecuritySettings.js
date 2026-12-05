@@ -72,7 +72,7 @@ export default function SecuritySettings() {
   const LABELS = {
     Transactions: "Money in and out", Scheduled: "Scheduled payments", Accounts: "Accounts and letters",
     Cards: "Cards", Offers: "Offers and news", Security: "Security alerts (always on)",
-    push: "Push notifications", sms: "SMS", email: "Email",
+    push: "Push notifications", sms: "SMS (always on)", email: "Email (always on)",
   };
 
   return (
@@ -147,7 +147,8 @@ export default function SecuritySettings() {
         {Object.keys(prefs.channels).map((k) => (
           <View key={k} style={s.row}>
             <Text style={[s.name, { flex: 1 }]}>{LABELS[k] || k}</Text>
-            <Switch value={!!prefs.channels[k]} onValueChange={(v) => togglePref("channels", k, v)}
+            <Switch value={k === "sms" || k === "email" ? true : !!prefs.channels[k]} disabled={k === "sms" || k === "email"}
+              onValueChange={(v) => togglePref("channels", k, v)}
               trackColor={{ true: brand.teal, false: "#D4E3E1" }} />
           </View>
         ))}
@@ -166,7 +167,7 @@ const s = StyleSheet.create({
   },
   headRow: { flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 6 },
   headIcon: { width: 34, height: 34, borderRadius: 12, backgroundColor: "rgba(0,169,172,0.12)", alignItems: "center", justifyContent: "center" },
-  title: { fontSize: 16, fontWeight: "800", color: fx.ink, letterSpacing: -0.2 },
+  title: { fontSize: 16, fontWeight: "700", color: fx.ink },
   row: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 12, borderTopWidth: 1, borderTopColor: "rgba(0,125,119,0.07)" },
   name: { fontSize: 15, fontWeight: "600", color: fx.ink },
   sub: { fontSize: 12.5, color: fx.inkSoft, marginTop: 2, lineHeight: 17 },

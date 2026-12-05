@@ -193,7 +193,7 @@ const s = StyleSheet.create({
     width: 26, height: 26, borderRadius: 13, backgroundColor: "#CFE7E5", alignItems: "center", justifyContent: "center",
   },
   meOn: { backgroundColor: ACTIVE },
-  meText: { fontSize: 10.5, fontWeight: "800", color: brand.tealDeep },
+  meText: { fontSize: 10.5, fontWeight: "700", color: brand.tealDeep },
   meDot: {
     position: "absolute", top: -2, right: -3, width: 10, height: 10, borderRadius: 5,
     backgroundColor: brand.orange, borderWidth: 1.5, borderColor: "#FFFFFF",

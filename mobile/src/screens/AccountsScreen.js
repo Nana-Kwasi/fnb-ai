@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
+  Dimensions,
+  Image,
   Modal,
   Pressable,
   RefreshControl,
@@ -13,30 +15,33 @@ import {
   View,
 } from "react-native";
 import * as SecureStore from "expo-secure-store";
-import { Ionicons } from "@expo/vector-icons";
+import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { ReceiptSheet, TransactionSearchSheet, TxRow, dateLabel } from "../components/Banking";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../context/AuthContext";
 import {
-  downloadOfficialStatement,
   downloadStatement,
   getAccounts,
   getDashboard,
+  getFxRates,
   getNotifications,
   getSpending,
   saveAccountPrefs,
 } from "../api";
 import { brand, palette } from "../theme";
+import { usePullRefresh } from "../components/PullRefresh";
 import NotificationsSheet from "../components/NotificationsSheet";
 import { GlassIconButton, GlassPane, GlassSheetBg, Screen } from "../components/Glass";
 import { fx } from "../components/Fintech";
 import FnbLogo from "../components/FnbLogo";
+import ActionTile from "../components/ActionTile";
 import { TAB_CLEARANCE } from "../components/FnbTabBar";
 import { LinearGradient } from "expo-linear-gradient";
 import careOpener from "../careOpener";
 import ServicesHub from "./Services";
 
 const HIDE_KEY = "fnb_hide_balances";
+const HERO_H = 236;
 const mask = (hidden, text) => (hidden ? "GHS ••••••" : text);
 
 function greeting() {
@@ -98,6 +103,8 @@ export default function AccountsScreen({ navigation }) {
   const [receiptTx, setReceiptTx] = useState(null);
   const [accountOpen, setAccountOpen] = useState(null);
   const [services, setServices] = useState(null); // null = closed, "" = hub, or a service key
+  const [rates, setRates] = useState({});
+  const [showAll, setShowAll] = useState(false);
 
   // Hide/show balances, remembered on this device.
   useEffect(() => {
@@ -117,12 +124,14 @@ export default function AccountsScreen({ navigation }) {
       try {
         // Both in parallel: the bell's count is part of this screen's first paint, and asking
         // for it after the accounts have landed makes the badge pop in late.
-        const [acc, notes, d, sp] = await Promise.all([
+        const [acc, notes, d, sp, fxr] = await Promise.all([
           getAccounts(authHeader, { includeHidden: editing }),
           getNotifications(authHeader, { limit: 1 }).catch(() => ({ unread: 0 })),
           getDashboard(authHeader).catch(() => null),
           getSpending(authHeader).catch(() => null),
+          getFxRates(authHeader).catch(() => null),
         ]);
+        if (fxr?.rates) setRates(Object.fromEntries(fxr.rates.map((r) => [r.currency, r.bank_buys])));
         setDash(d);
         setSpend(sp);
         setGroups(acc.groups || []);
@@ -149,31 +158,63 @@ export default function AccountsScreen({ navigation }) {
     return unsub;
   }, [navigation, load]);
 
+  // Everything in cedis: foreign balances at the rate the bank would buy them today.
+  const allAccounts = useMemo(() => groups.flatMap((g) => (g.accounts || []).map((a) => ({ ...a, _group: g.key }))), [groups]);
   const total = useMemo(
-    () =>
-      groups
-        .flatMap((g) => g.accounts || [])
-        .reduce((sum, a) => sum + Number(a.balance || 0), 0),
-    [groups],
+    () => allAccounts.reduce((sum, a) => sum + Number(a.balance || 0) * (a.currency === "GHS" ? 1 : rates[a.currency] || 0), 0),
+    [allAccounts, rates],
   );
-  const currency = groups[0]?.accounts?.[0]?.currency || "GHS";
+  const currency = "GHS";
 
   const displayName = holder || user?.username || "";
 
-  const go = (start) => navigation?.navigate?.("Pay", { start });
+  const refresh = usePullRefresh(() => load({ silent: true }));
+  const go = (start) => navigation?.navigate?.("Pay", { start, from: "Home" });
   const firstName = String(displayName).split(" ")[0];
+  const cedis = (n) => `GH\u20B5 ${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const amountOf = (a) => (a.currency === "GHS" ? cedis(a.balance) : money(a.balance, a.currency));
+  const primaryId = allAccounts.find((a) => a.currency === "GHS")?.account_id;
+  const kindOf = (a) => {
+    const k = `${a._group || ""} ${a.account_type || ""}`.toLowerCase();
+    if (a.currency !== "GHS") return { title: String(a.account_type).toLowerCase() === "fea" ? "Foreign Exchange Account" : "Foreign Currency Account", icon: ["ion", "globe-outline"], sub: `${a.currency} account` };
+    if (k.includes("sav")) return { title: "Savings Account", icon: ["mci", "piggy-bank-outline"] };
+    if (k.includes("invest") || k.includes("fixed")) return { title: "Investment Account", icon: ["ion", "trending-up-outline"] };
+    return { title: "Current Account", icon: ["ion", "wallet-outline"] };
+  };
+  const shown = showAll ? allAccounts : allAccounts.slice(0, 3);
+  const { width: winW } = Dimensions.get("window");
+  // Four and a bit tiles on screen, so it reads as a row you can scroll.
+  const tileW = (winW - 32 - 4 * 10) / 4.4;
+
+  const SectionHead = ({ title, action, onPress }) => (
+    <View style={styles.secHead}>
+      <View style={styles.secBar} />
+      <Text style={styles.secTitle}>{title}</Text>
+      {action ? (
+        <Pressable onPress={onPress} hitSlop={8} style={styles.secLink}>
+          <Text style={styles.secLinkText}>{action}</Text>
+          <Ionicons name="arrow-forward" size={17} color={brand.tealDeep} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
 
   return (
-    <Screen>
-      <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
-        <FnbLogo size={40} />
-        <View style={{ flex: 1, marginLeft: 12 }}>
-          <Text style={styles.hello}>{greeting()},</Text>
-          <Text style={styles.helloName} numberOfLines={1}>{firstName || "Welcome"}</Text>
+    <Screen art="soft">
+      <View style={[styles.header, { paddingTop: insets.top + 6 }]}>
+        <FnbLogo size={44} />
+        <View style={styles.brandBlock}>
+          <Text style={styles.brandFnb}>FNB</Text>
+          <Text style={styles.brandSub}>First National Bank</Text>
         </View>
-        <GlassIconButton icon="search-outline" onPress={() => setSearchOpen(true)} label="Search transactions" />
+        <View style={styles.headDivider} />
+        <View style={{ flex: 1 }}>
+          <Text style={styles.hello}>{greeting()},</Text>
+          <Text style={styles.helloName} numberOfLines={1}>{firstName || "Welcome"} {"\u{1F44B}"}</Text>
+        </View>
+        <GlassIconButton icon="search-outline" size={46} onPress={() => setSearchOpen(true)} label="Search transactions" />
         <View style={{ width: 10 }} />
-        <GlassIconButton icon="notifications-outline" onPress={() => setNotesOpen(true)}
+        <GlassIconButton icon="notifications-outline" size={46} onPress={() => setNotesOpen(true)}
           label={unread ? `${unread} unread notifications` : "Notifications"}>
           {unread > 0 ? <View style={styles.bellDot} /> : null}
         </GlassIconButton>
@@ -183,67 +224,43 @@ export default function AccountsScreen({ navigation }) {
         style={styles.body}
         contentContainerStyle={[styles.bodyContent, { paddingBottom: TAB_CLEARANCE }]}
         showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => {
-              setRefreshing(true);
-              load({ silent: true });
-            }}
-            tintColor={brand.tealDeep}
-          />
-        }
+        {...refresh.props}
       >
-        {/* Balance: the one coloured card, frosted with soft light. */}
+        {refresh.indicator}
+        {/* Balance */}
         <View style={styles.hero}>
-          <LinearGradient colors={["#13BDB9", "#00A9AC", "#007A7D"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
-          <View pointerEvents="none" style={styles.heroGlow} />
-          <View pointerEvents="none" style={styles.heroGlow2} />
+          <Image source={require("../../assets/balance-card.png")} resizeMode="cover"
+            style={[styles.heroImage, { width: HERO_H * 2.54 }]} />
           <View pointerEvents="none" style={styles.heroEdge} />
           <View style={styles.heroTop}>
-            <Text style={styles.heroLabel}>Total balance</Text>
-            <Pressable onPress={toggleHidden} hitSlop={12} style={styles.eye}
-              accessibilityLabel={hidden ? "Show balances" : "Hide balances"}>
-              <Ionicons name={hidden ? "eye-off-outline" : "eye-outline"} size={17} color="#FFFFFF" />
+            <Text style={styles.heroLabel}>Total Balance</Text>
+            <Pressable onPress={toggleHidden} hitSlop={12} accessibilityLabel={hidden ? "Show balances" : "Hide balances"}>
+              <Ionicons name={hidden ? "eye-off-outline" : "eye-outline"} size={20} color="#FFFFFF" />
             </Pressable>
           </View>
           <Text style={styles.heroAmount} adjustsFontSizeToFit numberOfLines={1}>
-            {loading ? "—" : mask(hidden, money(total, currency))}
+            {loading ? "\u2014" : hidden ? "GH\u20B5 \u2022\u2022\u2022\u2022\u2022\u2022" : cedis(total)}
           </Text>
-          <Text style={styles.heroSub}>
-            {groups.flatMap((g) => g.accounts || []).length} account{groups.flatMap((g) => g.accounts || []).length === 1 ? "" : "s"} · First National Bank Ghana
-          </Text>
+          <Pressable style={styles.heroAcross} onPress={() => setShowAll(true)}>
+            <Text style={styles.heroSub}>Across {allAccounts.length} account{allAccounts.length === 1 ? "" : "s"}</Text>
+            <Ionicons name="chevron-down" size={16} color={brand.orange} />
+          </Pressable>
+          <View style={styles.heroRule} />
           <View style={styles.heroBtns}>
             <Pressable style={({ pressed }) => [styles.heroBtn, pressed && styles.pressed]} onPress={() => go("transfer")}>
-              <Ionicons name="arrow-up" size={17} color={brand.tealDeep} />
-              <Text style={styles.heroBtnText}>Send</Text>
+              <Ionicons name="paper-plane-outline" size={19} color={brand.tealDeep} />
+              <Text style={styles.heroBtnText}>Send Money</Text>
             </Pressable>
             <Pressable style={({ pressed }) => [styles.heroBtnGlass, pressed && styles.pressed]} onPress={() => go("receive")}>
-              <Ionicons name="arrow-down" size={17} color="#FFFFFF" />
+              <Ionicons name="arrow-down" size={19} color="#FFFFFF" />
               <Text style={styles.heroBtnGlassText}>Receive</Text>
             </Pressable>
           </View>
         </View>
 
-        <GlassPane style={styles.quickPane} padded={false}>
-          <View style={styles.quickRow}>
-            {[
-              ["scan-outline", "Scan", () => go("scan")],
-              ["phone-portrait-outline", "Airtime", () => setServices("airtime")],
-              ["wallet-outline", "MoMo", () => setServices("momo")],
-              ["grid-outline", "More", () => setServices("")],
-            ].map(([icon, label, onPress]) => (
-              <Pressable key={label} onPress={onPress} style={({ pressed }) => [styles.quick, pressed && styles.pressed]}>
-                <View style={styles.quickIcon}><Ionicons name={icon} size={22} color={brand.tealDeep} /></View>
-                <Text style={styles.quickText}>{label}</Text>
-              </Pressable>
-            ))}
-          </View>
-        </GlassPane>
-
         {dash?.pending?.length ? (
           <GlassPane tint="rgba(255,244,232,0.85)">
-            <Text style={[styles.sectionTitle, { color: "#9A5A12" }]}>Waiting on you</Text>
+            <Text style={[styles.cardTitle, { color: "#9A5A12" }]}>Waiting on you</Text>
             {dash.pending.map((p) => (
               <View key={p.transaction_id} style={styles.pendingRow}>
                 <Ionicons name={p.status === "COOLING" ? "time-outline" : "shield-checkmark-outline"} size={20} color={brand.orangeDeep} />
@@ -256,12 +273,29 @@ export default function AccountsScreen({ navigation }) {
           </GlassPane>
         ) : null}
 
-        <View style={styles.sectionHead}>
-          <Text style={styles.sectionTitle}>Accounts</Text>
-          {!loading && !error && groups.length > 0 ? (
-            <Pressable onPress={() => setEditing(true)} hitSlop={8}><Text style={styles.link}>Edit</Text></Pressable>
-          ) : null}
-        </View>
+        <SectionHead title="Quick Actions" action="See all" onPress={() => setServices("")} />
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.quickStrip}
+          contentContainerStyle={styles.quickRow} decelerationRate="fast" snapToInterval={tileW + 10}>
+          {[
+            ["scan-outline", "Scan", () => go("scan")],
+            ["document-text-outline", "Statement", () => setServices("statement")],
+            ["phone-portrait-outline", "Airtime/Data", () => setServices("airtime")],
+            ["wallet-outline", "MoMo", () => setServices("momo")],
+            ["repeat-outline", "Standing", () => setServices("standing")],
+            ["cash-outline", "Cardless", () => setServices("vouchers")],
+            ["globe-outline", "Forex", () => setServices("forex")],
+            ["trending-up-outline", "Invest", () => setServices("invest")],
+            ["briefcase-outline", "Loans", () => setServices("loans")],
+            ["pie-chart-outline", "Insights", () => setServices("insights")],
+            ["reader-outline", "Cheques", () => setServices("cheques")],
+            ["location-outline", "Branches", () => setServices("finder")],
+          ].map(([icon, label, onPress], i) => (
+            <ActionTile key={label} icon={icon} label={label} onPress={onPress} width={tileW} tone={i % 2 ? "amber" : "teal"} />
+          ))}
+        </ScrollView>
+
+        <SectionHead title="My Accounts" action={allAccounts.length > 3 ? (showAll ? "Show less" : "View all") : null}
+          onPress={() => setShowAll(!showAll)} />
         {loading ? (
           <View style={styles.loading}><ActivityIndicator color={brand.tealDeep} /></View>
         ) : error ? (
@@ -269,63 +303,48 @@ export default function AccountsScreen({ navigation }) {
             <Text style={styles.errorText}>{error}</Text>
             <Pressable onPress={() => load()} style={styles.retry}><Text style={styles.retryText}>Try again</Text></Pressable>
           </GlassPane>
-        ) : groups.length === 0 ? (
+        ) : allAccounts.length === 0 ? (
           <Text style={styles.empty}>No accounts on this profile yet.</Text>
         ) : (
-          <GlassPane padded={false}>
-            {groups.flatMap((group) => (group.accounts || []).map((a) => ({ a, group }))).map(({ a, group }, i) => (
-              <Pressable key={a.account_id} onPress={() => setAccountOpen(a)}
-                style={({ pressed }) => [styles.accRow, i > 0 && styles.accLine, pressed && { backgroundColor: "rgba(0,169,172,0.05)" }]}>
-                <View style={styles.accIcon}><Ionicons name={groupIcon(group.key)} size={20} color={brand.tealDeep} /></View>
-                <View style={styles.rowLeft}>
-                  <Text style={styles.product} numberOfLines={1}>{a.name || a.product_name}</Text>
-                  <Text style={styles.number}>{group.label} · ••{String(a.account_id).slice(-4)}</Text>
-                </View>
-                <View style={styles.rowRight}>
-                  <Text style={[styles.balance, Number(a.balance) < 0 && styles.balanceNegative]}>
-                    {hidden ? "••••" : money(a.balance, a.currency)}
-                  </Text>
-                  <Text style={styles.balanceLabel}>Available</Text>
-                </View>
-              </Pressable>
-            ))}
+          <GlassPane padded={false} tint="rgba(255,255,255,0.72)">
+            {shown.map((a, i) => {
+              const k = kindOf(a);
+              const Icon = k.icon[0] === "mci" ? MaterialCommunityIcons : Ionicons;
+              return (
+                <Pressable key={a.account_id} onPress={() => setAccountOpen(a)}
+                  style={({ pressed }) => [styles.accRow, i > 0 && styles.accLine, pressed && { backgroundColor: "rgba(0,169,172,0.05)" }]}>
+                  <View style={styles.accIcon}><Icon name={k.icon[1]} size={24} color={brand.tealDeep} /></View>
+                  <View style={styles.rowLeft}>
+                    <Text style={styles.product} numberOfLines={1}>{k.title}</Text>
+                    <Text style={styles.number} numberOfLines={1}>
+                      {k.sub || `\u2022\u2022${String(a.account_id).slice(-4)}`}
+                      {a.account_id === primaryId ? <Text style={styles.primary}>{"  \u00B7  "}Primary</Text> : null}
+                    </Text>
+                  </View>
+                  <View style={styles.rowRight}>
+                    <Text style={[styles.balance, Number(a.balance) < 0 && styles.balanceNegative]}>{hidden ? "\u2022\u2022\u2022\u2022" : amountOf(a)}</Text>
+                    <Text style={styles.balanceLabel}>Available</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={20} color={fx.inkSoft} style={{ marginLeft: 6 }} />
+                </Pressable>
+              );
+            })}
           </GlassPane>
         )}
 
-        {spend ? (
-          <Pressable onPress={() => setServices("insights")}>
-            <GlassPane>
-              <View style={styles.cardHead}>
-                <Text style={styles.sectionTitle}>This month</Text>
-                <Text style={styles.link}>Insights</Text>
-              </View>
-              <View style={styles.monthRow}>
-                <View style={styles.monthCell}>
-                  <View style={[styles.monthDot, { backgroundColor: brand.orange }]} />
-                  <View>
-                    <Text style={styles.monthLabel}>Spent</Text>
-                    <Text style={styles.monthValue}>{hidden ? "••••" : money(spend.spent, "GHS")}</Text>
-                  </View>
-                </View>
-                <View style={styles.monthCell}>
-                  <View style={[styles.monthDot, { backgroundColor: brand.teal }]} />
-                  <View>
-                    <Text style={styles.monthLabel}>Received</Text>
-                    <Text style={styles.monthValue}>{hidden ? "••••" : money(spend.received, "GHS")}</Text>
-                  </View>
-                </View>
-              </View>
-              {Number(spend.spent) + Number(spend.received) > 0 ? (
-                <View style={styles.bar}>
-                  <View style={{ flex: Number(spend.spent) || 0.001, backgroundColor: brand.orange }} />
-                  <View style={{ flex: Number(spend.received) || 0.001, backgroundColor: brand.teal }} />
-                </View>
-              ) : null}
-            </GlassPane>
-          </Pressable>
-        ) : null}
+        {/* Promotion */}
+        <Pressable onPress={() => setServices("")}
+          style={({ pressed }) => [styles.promo, { width: winW - 32, height: (winW - 32) * (435 / 1300) }, pressed && { opacity: 0.95 }]}>
+          <Image source={require("../../assets/promo-bank-smarter.png")} resizeMode="cover"
+            style={{ width: winW - 32, height: (winW - 32) * (435 / 1300) }} />
+          <View style={styles.promoBtn}>
+            <Text style={styles.promoBtnText}>Discover More</Text>
+            <Ionicons name="arrow-forward" size={15} color={brand.tealDeep} />
+          </View>
+        </Pressable>
 
-        <GlassPane>
+        {/* Recent activity is hidden on Home for now; History in Transfer has the full list. */}
+        {false && <GlassPane>
           <View style={styles.cardHead}>
             <Text style={styles.sectionTitle}>Recent activity</Text>
             <Pressable onPress={() => setSearchOpen(true)} hitSlop={8}><Text style={styles.link}>See all</Text></Pressable>
@@ -337,30 +356,32 @@ export default function AccountsScreen({ navigation }) {
               <TxRow key={`${t.transaction_id}-${i}`} t={t} hidden={hidden} onPress={() => setReceiptTx(t.transaction_id)} />
             ))
           )}
-        </GlassPane>
+        </GlassPane>}
 
         {dash?.upcoming?.length ? (
           <GlassPane>
             <Text style={styles.sectionTitle}>Upcoming payments</Text>
             {dash.upcoming.map((u) => (
               <View key={u.scheduled_id} style={styles.upRow}>
-                <View style={styles.accIcon}><Ionicons name="calendar-outline" size={19} color={brand.tealDeep} /></View>
+                <View style={styles.upIcon}><Ionicons name="calendar-outline" size={19} color={brand.tealDeep} /></View>
                 <Text style={styles.upText}>{dateLabel(u.run_on)}</Text>
-                <Text style={styles.balance}>{hidden ? "••••" : money(u.amount, u.currency)}</Text>
+                <Text style={styles.balance}>{hidden ? "\u2022\u2022\u2022\u2022" : money(u.amount, u.currency)}</Text>
               </View>
             ))}
           </GlassPane>
         ) : null}
-
-        <Pressable style={styles.trust} onPress={() => careOpener.open?.()}>
-          <Ionicons name="shield-checkmark" size={16} color={brand.tealDeep} />
-          <Text style={styles.trustText}>Every payment is checked by our fraud models. Need help? Talk to us any time.</Text>
-        </Pressable>
+        {!loading && !error && allAccounts.length > 0 ? (
+          <Pressable style={styles.editLink} onPress={() => setEditing(true)}>
+            <Ionicons name="options-outline" size={16} color={brand.tealDeep} />
+            <Text style={styles.secLinkText}>Edit accounts</Text>
+          </Pressable>
+        ) : null}
       </ScrollView>
 
       <ServicesHub
         visible={services !== null}
         initial={services || null}
+        onOpen={(key) => setServices(key)}
         onClose={() => {
           setServices(null);
           load({ silent: true });
@@ -429,32 +450,6 @@ function AccountSheet({ account, holder, authHeader, hidden, onClose }) {
   const [err, setErr] = useState("");
   if (!account) return null;
 
-  const shareDetails = () => {
-    Share.share({
-      message: [
-        "My First National Bank account details",
-        `Name: ${holder}`,
-        `Account number: ${account.account_id}`,
-        `Account: ${account.name || account.product_name}`,
-        "Bank: First National Bank Ghana",
-      ].join("\n"),
-    }).catch(() => {});
-  };
-
-  // For embassies, landlords and lenders: stamped, with a code anyone can verify.
-  const official = async () => {
-    setBusy("official");
-    setErr("");
-    try {
-      const uri = await downloadOfficialStatement(authHeader, account.account_id, 3);
-      await Share.share({ url: uri, title: "Official statement" });
-    } catch (e) {
-      setErr(e?.message || "Could not create the statement");
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const statement = async (month) => {
     setBusy(month);
     setErr("");
@@ -486,16 +481,6 @@ function AccountSheet({ account, holder, authHeader, hidden, onClose }) {
               </View>
             ))}
           </View>
-          <Pressable style={styles.sheetBtn} onPress={shareDetails}>
-            <Ionicons name="share-social-outline" size={18} color={brand.tealDeep} />
-            <Text style={styles.sheetBtnText}>Share account details</Text>
-          </Pressable>
-          <Pressable style={styles.sheetBtn} onPress={official} disabled={busy === "official"}>
-            <Ionicons name="ribbon-outline" size={18} color={brand.tealDeep} />
-            <Text style={styles.sheetBtnText}>
-              {busy === "official" ? "Preparing…" : "Official stamped statement · GHS 50"}
-            </Text>
-          </Pressable>
           <Text style={[styles.cardTitle, { marginTop: 16 }]}>Statements (PDF, free)</Text>
           {err ? <Text style={styles.editError}>{err}</Text> : null}
           <ScrollView style={{ maxHeight: 220 }}>
@@ -642,58 +627,85 @@ const styles = StyleSheet.create({
   loading: { paddingVertical: 40, alignItems: "center" },
   empty: { textAlign: "center", color: fx.inkSoft, paddingVertical: 30 },
 
-  header: { flexDirection: "row", alignItems: "center", paddingHorizontal: 18, paddingBottom: 14 },
+  header: { flexDirection: "row", alignItems: "center", paddingHorizontal: 16, paddingBottom: 14 },
+  brandBlock: { marginLeft: 8 },
+  brandFnb: { fontSize: 22, fontWeight: "800", color: "#10272A", letterSpacing: -0.3, lineHeight: 24 },
+  brandSub: { fontSize: 8.5, fontWeight: "600", color: "#10272A" },
+  headDivider: { width: 1, height: 38, backgroundColor: "rgba(16,39,42,0.18)", marginHorizontal: 12 },
   hello: { fontSize: 13, color: fx.inkSoft },
-  helloName: { fontSize: 21, fontWeight: "800", color: fx.ink, letterSpacing: -0.5 },
+  helloName: { fontSize: 21, fontWeight: "700", color: fx.ink },
   bellDot: {
-    position: "absolute", top: 9, right: 10, width: 9, height: 9, borderRadius: 5,
+    position: "absolute", top: 10, right: 11, width: 10, height: 10, borderRadius: 5,
     backgroundColor: brand.orange, borderWidth: 1.5, borderColor: "#FFFFFF",
   },
 
   hero: {
-    borderRadius: 28, overflow: "hidden", padding: 22, marginBottom: 14,
-    shadowColor: "#00585A", shadowOpacity: 0.3, shadowRadius: 24, shadowOffset: { width: 0, height: 14 }, elevation: 10,
+    height: HERO_H, borderRadius: 28, overflow: "hidden", paddingHorizontal: 22, paddingTop: 22, marginBottom: 18,
+    backgroundColor: "#008A8C",
+    shadowColor: "#00585A", shadowOpacity: 0.3, shadowRadius: 22, shadowOffset: { width: 0, height: 12 }, elevation: 10,
   },
-  heroGlow: {
-    position: "absolute", width: 260, height: 260, borderRadius: 130, top: -120, right: -80,
-    backgroundColor: "rgba(255,255,255,0.14)",
-  },
-  heroGlow2: {
-    position: "absolute", width: 180, height: 180, borderRadius: 90, bottom: -90, left: -40,
-    backgroundColor: "rgba(250,157,30,0.22)",
-  },
-  heroEdge: { ...StyleSheet.absoluteFillObject, borderRadius: 28, borderWidth: 1, borderColor: "rgba(255,255,255,0.28)" },
-  heroTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  heroLabel: { color: "rgba(255,255,255,0.85)", fontSize: 14, fontWeight: "600" },
-  eye: {
-    width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center",
-    backgroundColor: "rgba(255,255,255,0.2)", borderWidth: 1, borderColor: "rgba(255,255,255,0.3)",
-  },
-  heroAmount: { color: "#FFFFFF", fontSize: 38, fontWeight: "800", letterSpacing: -1.2, marginTop: 8 },
-  heroSub: { color: "rgba(255,255,255,0.8)", fontSize: 13, marginTop: 4 },
-  heroBtns: { flexDirection: "row", gap: 10, marginTop: 20 },
+  heroImage: { position: "absolute", top: 0, right: 0, bottom: 0, height: "100%" },
+  heroEdge: { ...StyleSheet.absoluteFillObject, borderRadius: 28, borderWidth: 1, borderColor: "rgba(255,255,255,0.3)" },
+  heroTop: { flexDirection: "row", alignItems: "center", gap: 10 },
+  heroLabel: { color: "#FFFFFF", fontSize: 16, fontWeight: "600" },
+  heroAmount: { color: "#FFFFFF", fontSize: 38, fontWeight: "800", letterSpacing: -0.8, marginTop: 6 },
+  heroAcross: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2, alignSelf: "flex-start" },
+  heroSub: { color: "rgba(255,255,255,0.92)", fontSize: 14.5, fontWeight: "500" },
+  heroRule: { height: 1, backgroundColor: "rgba(255,255,255,0.25)", marginTop: 14, marginRight: 40 },
+  heroBtns: { flexDirection: "row", gap: 12, marginTop: 14 },
   heroBtn: {
-    flex: 1, height: 48, borderRadius: 16, backgroundColor: "#FFFFFF", flexDirection: "row",
-    alignItems: "center", justifyContent: "center", gap: 6,
+    flex: 1, height: 50, borderRadius: 25, backgroundColor: "#FFFFFF", flexDirection: "row",
+    alignItems: "center", justifyContent: "center", gap: 8,
   },
-  heroBtnText: { color: brand.tealDeep, fontSize: 15, fontWeight: "800" },
+  heroBtnText: { color: brand.tealDeep, fontSize: 16, fontWeight: "700" },
   heroBtnGlass: {
-    flex: 1, height: 48, borderRadius: 16, backgroundColor: "rgba(255,255,255,0.18)", borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.45)", flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6,
+    flex: 1, height: 50, borderRadius: 25, backgroundColor: "rgba(255,255,255,0.16)", borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.5)", flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
   },
-  heroBtnGlassText: { color: "#FFFFFF", fontSize: 15, fontWeight: "800" },
+  heroBtnGlassText: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },
 
-  quickPane: { borderRadius: 24 },
-  quickRow: { flexDirection: "row", justifyContent: "space-around", paddingVertical: 14 },
-  quick: { alignItems: "center", width: "24%" },
-  quickIcon: {
-    width: 50, height: 50, borderRadius: 17, alignItems: "center", justifyContent: "center",
-    backgroundColor: "rgba(0,169,172,0.1)", borderWidth: 1, borderColor: "rgba(255,255,255,0.9)",
+  secHead: { flexDirection: "row", alignItems: "center", marginTop: 6, marginBottom: 12 },
+  secBar: { width: 4, height: 20, borderRadius: 2, backgroundColor: brand.teal, marginRight: 10 },
+  secTitle: { flex: 1, fontSize: 19, fontWeight: "700", color: "#10272A" },
+  secLink: { flexDirection: "row", alignItems: "center", gap: 6 },
+  secLinkText: { fontSize: 14.5, fontWeight: "600", color: brand.tealDeep },
+
+  quickStrip: { marginHorizontal: -16, marginBottom: 20 },
+  quickRow: { paddingHorizontal: 16, paddingVertical: 4, gap: 10 },
+  qShadow: {
+    borderRadius: 24, backgroundColor: "#FFFFFF",
+    shadowColor: "#00585A", shadowOpacity: 0.14, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 4,
   },
-  quickText: { marginTop: 7, fontSize: 12.5, fontWeight: "700", color: fx.ink },
+  qTile: {
+    height: 100, borderRadius: 24, alignItems: "center", justifyContent: "center", overflow: "hidden",
+    borderWidth: 1.2, borderColor: "rgba(255,255,255,1)",
+  },
+  qGloss: {
+    position: "absolute", top: 0, left: 0, right: 0, height: "45%", borderTopLeftRadius: 24, borderTopRightRadius: 24,
+    backgroundColor: "rgba(255,255,255,0.65)",
+  },
+  qSheen: {
+    position: "absolute", right: -18, bottom: -16, width: 92, height: 34, borderRadius: 30,
+    transform: [{ rotate: "-14deg" }],
+  },
+  qText: { marginTop: 9, fontSize: 13, fontWeight: "600", color: "#10272A", paddingHorizontal: 4 },
+  qUnderline: { position: "absolute", bottom: 0, width: "62%", height: 4, borderTopLeftRadius: 3, borderTopRightRadius: 3, backgroundColor: brand.teal },
+
+  promo: {
+    borderRadius: 24, overflow: "hidden", marginBottom: 20, marginTop: 2, backgroundColor: "#FFFFFF",
+    shadowColor: "#00585A", shadowOpacity: 0.1, shadowRadius: 14, shadowOffset: { width: 0, height: 6 },
+  },
+  promoBtn: {
+    position: "absolute", left: "44%", top: "66%", flexDirection: "row", alignItems: "center", gap: 6,
+    paddingHorizontal: 12, paddingVertical: 5, borderRadius: 16, borderWidth: 1.4, borderColor: brand.tealDeep,
+    backgroundColor: "rgba(255,255,255,0.6)",
+  },
+  promoBtnText: { fontSize: 11.5, fontWeight: "700", color: "#10272A" },
+  primary: { color: brand.tealDeep, fontWeight: "600" },
+  editLink: { flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "center", paddingVertical: 10 },
 
   sectionHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 6, marginBottom: 10, paddingHorizontal: 4 },
-  sectionTitle: { fontSize: 15, fontWeight: "800", color: fx.ink, letterSpacing: -0.2, marginBottom: 6 },
+  sectionTitle: { fontSize: 15, fontWeight: "700", color: fx.ink, marginBottom: 6 },
   cardHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 },
   link: { fontSize: 14, fontWeight: "700", color: brand.tealDeep },
   muted: { color: fx.inkSoft, fontSize: 14, paddingVertical: 8 },
@@ -701,17 +713,21 @@ const styles = StyleSheet.create({
   accRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 16, paddingVertical: 15 },
   accLine: { borderTopWidth: 1, borderTopColor: "rgba(0,125,119,0.08)" },
   accIcon: {
-    width: 42, height: 42, borderRadius: 14, alignItems: "center", justifyContent: "center",
-    backgroundColor: "rgba(0,169,172,0.1)",
+    width: 50, height: 50, borderRadius: 25, alignItems: "center", justifyContent: "center",
+    backgroundColor: "rgba(0,169,172,0.12)",
   },
   monthRow: { flexDirection: "row", marginTop: 6 },
   monthCell: { flex: 1, flexDirection: "row", gap: 10, alignItems: "flex-start" },
   monthDot: { width: 10, height: 10, borderRadius: 5, marginTop: 5 },
   monthLabel: { fontSize: 13, color: fx.inkSoft },
-  monthValue: { fontSize: 18, fontWeight: "800", color: fx.ink, marginTop: 2, letterSpacing: -0.4 },
+  monthValue: { fontSize: 18, fontWeight: "700", color: fx.ink, marginTop: 2 },
   bar: { flexDirection: "row", height: 8, borderRadius: 4, overflow: "hidden", marginTop: 14 },
   pendingRow: { flexDirection: "row", gap: 10, alignItems: "flex-start", marginTop: 6 },
   pendingText: { flex: 1, fontSize: 14, color: "#7A4314", lineHeight: 20 },
+  upIcon: {
+    width: 42, height: 42, borderRadius: 14, alignItems: "center", justifyContent: "center",
+    backgroundColor: "rgba(0,169,172,0.1)",
+  },
   upRow: { flexDirection: "row", alignItems: "center", paddingVertical: 8 },
   upText: { flex: 1, marginLeft: 12, fontSize: 15, fontWeight: "600", color: fx.ink },
   trust: { flexDirection: "row", gap: 8, paddingHorizontal: 8, paddingVertical: 6, alignItems: "flex-start" },
@@ -733,7 +749,7 @@ const styles = StyleSheet.create({
   },
   stmtText: { flex: 1, fontSize: 15, fontWeight: "600", color: fx.ink },
 
-  cardTitle: { fontSize: 14, fontWeight: "800", color: fx.inkSoft, marginBottom: 10 },
+  cardTitle: { fontSize: 14, fontWeight: "700", color: fx.inkSoft, marginBottom: 10 },
   errorText: { color: "#A8521A", fontSize: 14 },
   retry: { marginTop: 10, alignSelf: "flex-start" },
   retryText: { color: brand.tealDeep, fontWeight: "700" },
@@ -742,7 +758,7 @@ const styles = StyleSheet.create({
   rowRight: { alignItems: "flex-end" },
   product: { fontSize: 15.5, fontWeight: "700", color: fx.ink },
   number: { fontSize: 12.5, color: fx.inkSoft, marginTop: 3 },
-  balance: { fontSize: 15.5, fontWeight: "800", color: fx.ink },
+  balance: { fontSize: 15.5, fontWeight: "700", color: fx.ink },
   balanceNegative: { color: "#B3392E" },
   balanceLabel: { fontSize: 11.5, color: fx.inkSoft, marginTop: 3 },
 
@@ -772,7 +788,7 @@ const styles = StyleSheet.create({
     flexDirection: "row", justifyContent: "space-between", alignItems: "center",
     marginBottom: 10,
   },
-  editTitle: { fontSize: 18, fontWeight: "800", color: "#0F2B2A" },
+  editTitle: { fontSize: 18, fontWeight: "700", color: "#0F2B2A" },
   editDone: { fontSize: 16, fontWeight: "700", color: brand.tealDeep },
   editError: { color: "#B3392E", fontSize: 13, marginBottom: 8 },
   editRow: {

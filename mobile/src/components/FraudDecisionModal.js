@@ -289,9 +289,9 @@ const styles = StyleSheet.create({
     alignSelf: "flex-start", borderWidth: 1, borderRadius: 999,
     paddingHorizontal: 12, paddingVertical: 5, marginBottom: 14,
   },
-  badgeText: { fontSize: 12, fontWeight: "800", letterSpacing: 0.6, textTransform: "uppercase" },
+  badgeText: { fontSize: 12, fontWeight: "700", letterSpacing: 0.6, textTransform: "uppercase" },
 
-  title: { fontSize: 25, fontWeight: "800", color: "#0F2B2A", letterSpacing: -0.5, lineHeight: 30 },
+  title: { fontSize: 25, fontWeight: "800", color: "#0F2B2A", letterSpacing: -0.3, lineHeight: 30 },
   lede: { fontSize: 15, color: "#37504E", marginTop: 8, lineHeight: 21 },
 
   scoreRow: { marginTop: 18 },
@@ -307,7 +307,7 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: "rgba(0,133,127,0.12)",
   },
   reasonHead: {
-    fontSize: 11, fontWeight: "800", color: "#5C7A78",
+    fontSize: 11, fontWeight: "700", color: "#5C7A78",
     letterSpacing: 0.8, textTransform: "uppercase", marginBottom: 9,
   },
   reasonRow: { flexDirection: "row", alignItems: "flex-start", marginBottom: 9 },
@@ -319,7 +319,7 @@ const styles = StyleSheet.create({
     marginTop: 16, borderRadius: 16, padding: 14, backgroundColor: "rgba(179,57,46,0.08)",
     borderWidth: 1, borderColor: "rgba(179,57,46,0.25)",
   },
-  scamTitle: { fontSize: 15, fontWeight: "800", color: "#8E2A22" },
+  scamTitle: { fontSize: 15, fontWeight: "700", color: "#8E2A22" },
   scamText: { fontSize: 14, color: "#5A2A25", marginTop: 6, lineHeight: 20 },
   codeWrap: { marginTop: 18, alignItems: "center" },
   codeInput: {

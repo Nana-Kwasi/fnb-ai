@@ -23,7 +23,8 @@ if _env_file.exists():
     load_dotenv(_env_file)
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+import hmac
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -39,6 +40,15 @@ app.add_middleware(
 BANKAI_URL = os.environ.get("BANKAI_API_URL", "http://127.0.0.1:8000/api/v1")
 BANKAI_API_KEY = os.environ.get("BANKAI_API_KEY", "")
 CORE_BANKING_URL = os.environ.get("CORE_BANKING_URL", "http://127.0.0.1:8001")
+# The gateway is an internal service: only the bank's own systems may call it, with the
+# service key. It never takes a customer's word for which account to debit.
+SERVICE_KEY = os.environ.get("CORE_BANKING_SERVICE_KEY", "").strip()
+_SVC_HEADERS = {"X-API-Key": SERVICE_KEY}
+
+
+def _require_service(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
+    if not SERVICE_KEY or not x_api_key or not hmac.compare_digest(x_api_key, SERVICE_KEY):
+        raise HTTPException(status_code=401, detail="Invalid or missing service credentials")
 
 
 class PayIn(BaseModel):
@@ -84,23 +94,23 @@ class TransferOut(BaseModel):
 
 
 @app.get("/api/balance")
-async def get_balance(account_id: str):
+async def get_balance(account_id: str, _svc: None = Depends(_require_service)):
     async with httpx.AsyncClient(timeout=5.0) as client:
-        r = await client.get(f"{CORE_BANKING_URL}/api/balance", params={"account_id": account_id})
+        r = await client.get(f"{CORE_BANKING_URL}/api/balance", params={"account_id": account_id}, headers=_SVC_HEADERS)
         r.raise_for_status()
         return r.json()
 
 
 @app.get("/api/transactions")
-async def list_transactions(account_id: str, limit: int = 50):
+async def list_transactions(account_id: str, limit: int = 50, _svc: None = Depends(_require_service)):
     async with httpx.AsyncClient(timeout=5.0) as client:
-        r = await client.get(f"{CORE_BANKING_URL}/api/transactions", params={"account_id": account_id, "limit": limit})
+        r = await client.get(f"{CORE_BANKING_URL}/api/transactions", params={"account_id": account_id, "limit": limit}, headers=_SVC_HEADERS)
         r.raise_for_status()
         return r.json()
 
 
 @app.post("/api/pay", response_model=PayOut)
-async def pay(payload: PayIn):
+async def pay(payload: PayIn, _svc: None = Depends(_require_service)):
     if payload.amount <= 0:
         raise HTTPException(status_code=400, detail="Amount must be positive")
 
@@ -181,6 +191,7 @@ async def pay(payload: PayIn):
     async with httpx.AsyncClient(timeout=5.0) as client:
         r = await client.post(
             f"{CORE_BANKING_URL}/api/pay/complete",
+            headers=_SVC_HEADERS,
             json={
                 "transaction_id": tx_id,
                 "account_id": payload.account_id,
@@ -225,7 +236,7 @@ def _client_ip(request: Request, payload_ip: str | None) -> str | None:
 
 
 @app.post("/api/transfers", response_model=TransferOut)
-async def transfer(payload: TransferIn, request: Request):
+async def transfer(payload: TransferIn, request: Request, _svc: None = Depends(_require_service)):
     """
     Transfer between two accounts.
     Flow: Gateway → Fraud (score) → Ledger /api/transfers/complete on approve/limited.
@@ -314,6 +325,7 @@ async def transfer(payload: TransferIn, request: Request):
     async with httpx.AsyncClient(timeout=5.0) as client:
         r = await client.post(
             f"{CORE_BANKING_URL}/api/transfers/complete",
+            headers=_SVC_HEADERS,
             json={
                 "transaction_id": tx_id,
                 "from_account_id": payload.from_account_id,

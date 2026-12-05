@@ -25,6 +25,10 @@ import secrets
 import httpx
 
 logger = logging.getLogger("core_banking.otp")
+# httpx logs every request URL at INFO. Hubtel takes its credentials and the message (codes,
+# voucher numbers) in the query string, so those lines must never be written.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 OTP_TTL_SECONDS = 5 * 60
 OTP_MAX_ATTEMPTS = 5

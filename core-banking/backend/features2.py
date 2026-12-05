@@ -47,14 +47,30 @@ NETWORKS = {
     "AT": {"name": "AT", "prefixes": ("026", "056", "027", "057")},
 }
 
-BUNDLES = {
-    "MTN": [("MTN-D1", "1.5 GB · 7 days", 10.0), ("MTN-D2", "4 GB · 30 days", 25.0),
-            ("MTN-D3", "10 GB · 30 days", 50.0), ("MTN-D4", "25 GB · 30 days", 100.0)],
-    "TELECEL": [("TEL-D1", "1.2 GB · 7 days", 10.0), ("TEL-D2", "4.5 GB · 30 days", 25.0),
-                ("TEL-D3", "11 GB · 30 days", 50.0)],
-    "AT": [("AT-D1", "2 GB · 7 days", 10.0), ("AT-D2", "5 GB · 30 days", 25.0),
-           ("AT-D3", "12 GB · 30 days", 50.0)],
+# Products per network and category, the way the bank's prepaid menu lists them.
+PREPAID_CATEGORIES = [("DATA", "Data Bundle"), ("SOCIAL", "Social Bundle"), ("VIDEO", "Video Bundle"), ("AIRTIME", "Airtime")]
+PREPAID = {
+    "MTN": {
+        "DATA": [("MTN-D20", "1.39 GB", 20.0), ("MTN-D10", "837.55 MB", 10.0), ("MTN-D3", "406.89 MB", 3.0),
+                 ("MTN-D1", "41.46 MB", 1.0), ("MTN-D05", "20.73 MB", 0.5)],
+        "SOCIAL": [("MTN-S3", "WhatsApp + Facebook · 1 day", 3.0), ("MTN-S10", "Social pack · 7 days", 10.0),
+                   ("MTN-S25", "Social pack · 30 days", 25.0)],
+        "VIDEO": [("MTN-V5", "YouTube 1 GB · 1 day", 5.0), ("MTN-V20", "YouTube 5 GB · 7 days", 20.0),
+                  ("MTN-V50", "YouTube 15 GB · 30 days", 50.0)],
+    },
+    "TELECEL": {
+        "DATA": [("TEL-D20", "1.5 GB", 20.0), ("TEL-D10", "750 MB", 10.0), ("TEL-D5", "350 MB", 5.0), ("TEL-D1", "40 MB", 1.0)],
+        "SOCIAL": [("TEL-S5", "Social pack · 3 days", 5.0), ("TEL-S20", "Social pack · 30 days", 20.0)],
+        "VIDEO": [("TEL-V10", "Video 2 GB · 7 days", 10.0), ("TEL-V40", "Video 12 GB · 30 days", 40.0)],
+    },
+    "AT": {
+        "DATA": [("AT-D20", "2 GB", 20.0), ("AT-D10", "900 MB", 10.0), ("AT-D5", "400 MB", 5.0), ("AT-D1", "45 MB", 1.0)],
+        "SOCIAL": [("AT-S5", "Social pack · 7 days", 5.0), ("AT-S15", "Social pack · 30 days", 15.0)],
+        "VIDEO": [("AT-V10", "Video 3 GB · 7 days", 10.0), ("AT-V30", "Video 10 GB · 30 days", 30.0)],
+    },
 }
+# Kept for older clients: plain data bundles.
+BUNDLES = {net: cats["DATA"] for net, cats in PREPAID.items()}
 
 
 def _local_number(phone: str) -> str:
@@ -72,13 +88,20 @@ def network_of(phone: str) -> str | None:
 
 
 @router.get("/api/prepaid/catalogue")
-async def prepaid_catalogue(username: str = Depends(m._get_current_username)):
+async def prepaid_catalogue(username: str = Depends(m._get_current_username), session=Depends(m.get_session)):
+    user = await session.get(m.CBUser, username)
+    mine = _local_number(getattr(user, "phone", "") or "")
     return {
         "networks": [{"key": k, "name": v["name"]} for k, v in NETWORKS.items()],
+        "categories": [{"key": k, "label": l} for k, l in PREPAID_CATEGORIES],
+        "products": {net: {cat: [{"code": c, "label": l, "price": p} for c, l, p in items] for cat, items in cats.items()}
+                     for net, cats in PREPAID.items()},
         "bundles": {k: [{"code": c, "label": l, "price": p} for c, l, p in b] for k, b in BUNDLES.items()},
         "airtime_amounts": [5, 10, 20, 50, 100],
+        "my_phone": mine if len(mine) == 10 else None,
+        "my_network": network_of(mine) if len(mine) == 10 else None,
         "fee": 0.0,
-        "note": "Prepaid purchases in the app are free. Bundle prices are indicative.",
+        "note": "Prepaid purchases in the app are free.",
     }
 
 
@@ -86,7 +109,7 @@ class PrepaidIn(BaseModel):
     from_account_id: str
     phone: str
     network: str | None = None
-    kind: str = "airtime"  # airtime | data
+    kind: str = "airtime"  # airtime | data | social | video
     amount: float | None = None
     bundle_code: str | None = None
     device_id: str | None = None
@@ -105,11 +128,13 @@ async def prepaid_buy(payload: PrepaidIn, username: str = Depends(m._get_current
     if detected and detected != net:
         raise HTTPException(status_code=422,
                             detail=f"{phone} looks like a {NETWORKS[detected]['name']} number, not {NETWORKS[net]['name']}.")
-    if payload.kind == "data":
-        bundle = next((b for b in BUNDLES[net] if b[0] == payload.bundle_code), None)
+    kind = (payload.kind or "airtime").upper()
+    if kind in ("DATA", "SOCIAL", "VIDEO"):
+        bundle = next((b for b in PREPAID[net][kind] if b[0] == payload.bundle_code), None)
         if bundle is None:
-            raise HTTPException(status_code=422, detail="Choose a data bundle")
-        amount, what = bundle[2], f"{NETWORKS[net]['name']} data {bundle[1]}"
+            raise HTTPException(status_code=422, detail="Choose a product from the list")
+        label = dict(PREPAID_CATEGORIES)[kind]
+        amount, what = bundle[2], f"{NETWORKS[net]['name']} {label.lower()} {bundle[1]}"
     else:
         amount = float(payload.amount or 0)
         if amount < 1 or amount > 1000:
@@ -207,7 +232,21 @@ async def _fx_accounts(session, username, payload: FxIn):
             raise HTTPException(status_code=422, detail=f"{a.currency} is not supported")
     if src.currency == dst.currency:
         raise HTTPException(status_code=422, detail="Both accounts are in the same currency — use a transfer")
+    # Bank of Ghana: a Foreign Currency Account (FCA) may only be funded from abroad. Foreign
+    # currency bought in Ghana — from cedis, or out of an FEA — belongs in a Foreign Exchange
+    # Account (FEA).
+    if fx_kind(dst) == "fca" and fx_kind(src) in ("local", "fea"):
+        raise HTTPException(status_code=422, detail=(
+            "Foreign currency bought in Ghana can't go into a Foreign Currency Account (FCA) — those take money "
+            "from abroad only. Choose your Foreign Exchange Account (FEA), or open one in Foreign currency."))
     return src, dst
+
+
+def fx_kind(acc) -> str:
+    """local (cedis) | fca | fea."""
+    if (acc.currency or "").upper() == "GHS":
+        return "local"
+    return "fea" if (acc.account_type or "").lower() == "fea" else "fca"
 
 
 @router.post("/api/fx/quote")
@@ -257,7 +296,8 @@ class OpenFcaIn(BaseModel):
 @router.post("/api/accounts/open-fca")
 async def open_fca(payload: OpenFcaIn, username: str = Depends(m._get_current_username),
                    session=Depends(m.get_session)):
-    """Open a foreign currency account. Fund it with at least 500 in the currency to activate."""
+    """Retired: opening a foreign account now goes through /api/accounts/foreign (form + code)."""
+    raise HTTPException(status_code=410, detail="Update the app to open a foreign currency account.")
     ccy = payload.currency.upper()
     if ccy not in MID:
         raise HTTPException(status_code=422, detail="USD, GBP or EUR")

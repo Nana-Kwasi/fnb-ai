@@ -205,7 +205,7 @@ const s = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", paddingVertical: 10 },
   rowTitle: { fontSize: 15, fontWeight: "700", color: fx.ink },
   rowSub: { fontSize: 12.5, color: fx.inkSoft, marginTop: 2 },
-  rowAmt: { fontSize: 15, fontWeight: "800" },
+  rowAmt: { fontSize: 15, fontWeight: "700" },
   out: { color: fx.ink },
   in: { color: "#0E8A5F" },
 

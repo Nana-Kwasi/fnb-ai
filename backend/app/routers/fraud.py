@@ -197,6 +197,27 @@ async def _remember_fraud_score(db, tenant_id, payload: "TransactionIn", respons
     ))
 
 
+async def _commit_or_replay(db, tenant_id, payload: "TransactionIn"):
+    """Commit a new decision; if a concurrent retry of the same transaction got there first,
+    return that decision instead of failing.
+
+    The bank retries a fraud call that timed out with the same transaction_id. If the first call
+    was still running, both score and both try to store the decision; the unique key stops the
+    second, which must then answer with the first's decision rather than a 500.
+    """
+    from sqlalchemy.exc import IntegrityError
+
+    try:
+        await db.commit()
+        return None
+    except IntegrityError:
+        await db.rollback()
+        stored = await _replay_fraud_score(db, tenant_id, payload)
+        if stored is None:
+            raise
+        return stored
+
+
 def _snapshot_threshold(snapshot, name: str):
     """Pull a threshold out of the policy snapshot, which nests them under "thresholds"."""
     if not isinstance(snapshot, dict):
@@ -1457,14 +1478,13 @@ async def score_transaction(
         txn.status = "DECLINED"
         _crisis_out = _crisis_block_response(payload, t0, _crisis_reason)
         await _remember_fraud_score(db, bank.id, payload, _crisis_out)
-        await db.commit()
-        return FraudScoreOut(**_apply_score_include(_crisis_out, include_parts))
+        _first = await _commit_or_replay(db, bank.id, payload)
+        return FraudScoreOut(**_apply_score_include(_first or _crisis_out, include_parts))
     if not _scoring_enabled(bank):
-        await _remember_fraud_score(db, bank.id, payload, _scoring_off_response(payload, t0))
-        await db.commit()
-        return FraudScoreOut(
-            **_apply_score_include(_scoring_off_response(payload, t0), include_parts)
-        )
+        _off = _scoring_off_response(payload, t0)
+        await _remember_fraud_score(db, bank.id, payload, _off)
+        _first = await _commit_or_replay(db, bank.id, payload)
+        return FraudScoreOut(**_apply_score_include(_first or _off, include_parts))
 
     # Features come from the online store: one indexed lookup instead of the 17 sequential
     # aggregates the offline builder runs, which were 98% of authorisation latency. A shadow
@@ -1867,8 +1887,8 @@ async def score_transaction(
 
     # Remember the decision so a retry replays it rather than re-scoring and re-inserting.
     await _remember_fraud_score(db, bank.id, payload, full)
-    await db.commit()
-    return FraudScoreOut(**_apply_score_include(full, include_parts))
+    _first = await _commit_or_replay(db, bank.id, payload)
+    return FraudScoreOut(**_apply_score_include(_first or full, include_parts))
 
 
 @router.post(

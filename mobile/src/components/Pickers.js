@@ -382,7 +382,7 @@ const s = StyleSheet.create({
 
   amountWrap: { marginBottom: 22 },
   who: { alignItems: "center", marginBottom: 10 },
-  whoName: { fontSize: 22, fontWeight: "800", color: "#0B1F1E", marginTop: 12, letterSpacing: -0.4 },
+  whoName: { fontSize: 22, fontWeight: "800", color: "#0B1F1E", marginTop: 12, letterSpacing: -0.3 },
   whoSub: { fontSize: 14, color: "#5C7472", marginTop: 4, letterSpacing: 0.4 },
   amountFaint: { color: "#C5D3D1" },
   available: { fontSize: 14, color: "#5C7472", marginTop: 6, marginBottom: 12 },

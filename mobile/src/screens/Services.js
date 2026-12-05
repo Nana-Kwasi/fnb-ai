@@ -5,6 +5,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
+  Dimensions,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -42,23 +43,32 @@ import {
   getLoanProducts,
   getPrepaidCatalogue,
   getPrepaidRecent,
-  openFca,
+  foreignComplete,
+  foreignOptions,
+  foreignStart,
   openInvestment,
   quoteFx,
   quoteLoan,
   requestLetter,
   withdrawInvestment,
 } from "../api";
-import { GlassIconButton, Screen } from "../components/Glass";
+import { GlassIconButton, GlassPane, GlassSheetBg, Screen } from "../components/Glass";
+import { BlurView } from "expo-blur";
+import { LinearGradient } from "expo-linear-gradient";
+import FnbLogo from "../components/FnbLogo";
+import ActionTile from "../components/ActionTile";
 import { Badge, GlowButton, Headline, IconTile, Lede, fx } from "../components/Fintech";
 import { ListPickerSheet, SelectRow, money } from "../components/Pickers";
 import { ReceiptSheet } from "../components/Banking";
 import { brand } from "../theme";
+import { checkPhone, digits, formatAmount, formatPhone, localPhone } from "../validate";
 import careOpener from "../careOpener";
+import { AirtimeFlow, CashFlow, WalletsFlow } from "./Flows";
 import {
   ChequesSheet,
   MomoSheet,
   StandingOrdersSheet,
+  StatementSheet,
   VerifySheet,
   VouchersSheet,
 } from "./Services4";
@@ -167,14 +177,14 @@ function AirtimeSheet({ visible, onClose }) {
 
   const bundles = (cat?.bundles || {})[net] || [];
   const price = kind === "data" ? bundles.find((b) => b.code === bundle)?.price || 0 : Number(amount || 0);
-  const ready = phone.replace(/\D/g, "").length >= 10 && net && from && price > 0;
+  const ready = !checkPhone(phone) && net && from && price > 0 && price <= 2000;
 
   const buy = async () => {
     setBusy(true);
     setErr("");
     try {
       const r = await buyPrepaid(authHeader, {
-        from_account_id: from, phone, network: net, kind,
+        from_account_id: from, phone: localPhone(phone), network: net, kind,
         amount: kind === "airtime" ? Number(amount) : null, bundle_code: kind === "data" ? bundle : null,
       });
       setReceipt(r.transaction_id);
@@ -186,15 +196,15 @@ function AirtimeSheet({ visible, onClose }) {
   };
 
   return (
-    <Sheet visible={visible} title="Airtime & data" onClose={onClose}
+    <Sheet visible={visible} title="Airtime/Bundle" onClose={onClose}
       footer={<GlowButton label={price ? `Buy for ${money(price, "GHS")} · free` : "Buy"} disabled={!ready} busy={busy} onPress={buy} />}>
       <Card>
         <Text style={s.label}>Phone number</Text>
-        <TextInput style={s.input} value={phone} onChangeText={setPhone} keyboardType="phone-pad"
+        <TextInput style={s.input} value={phone} onChangeText={(t) => setPhone(formatPhone(t))} keyboardType="phone-pad"
           placeholder="0244 123 456" placeholderTextColor="#9BB3B1" />
         {recent.length ? (
           <View style={s.chips}>
-            {recent.map((r) => <Chip key={r.phone} label={r.phone} on={phone === r.phone} onPress={() => setPhone(r.phone)} />)}
+            {recent.map((r) => <Chip key={r.phone} label={r.phone} on={localPhone(phone) === localPhone(r.phone)} onPress={() => setPhone(formatPhone(r.phone))} />)}
           </View>
         ) : null}
         <Text style={[s.label, { marginTop: 14 }]}>Network</Text>
@@ -215,7 +225,7 @@ function AirtimeSheet({ visible, onClose }) {
               ))}
             </View>
             <TextInput style={[s.input, { marginTop: 10 }]} value={amount} keyboardType="decimal-pad"
-              onChangeText={(t) => setAmount(t.replace(/[^0-9.]/g, ""))} placeholder="Other amount" placeholderTextColor="#9BB3B1" />
+              onChangeText={(t) => setAmount(formatAmount(t))} placeholder="Other amount" placeholderTextColor="#9BB3B1" />
           </>
         ) : !net ? (
           <Text style={s.muted}>Enter a number or pick a network to see bundles.</Text>
@@ -239,47 +249,166 @@ function AirtimeSheet({ visible, onClose }) {
 
 // ── Foreign currency ────────────────────────────────────────────────────────────────────────
 
+function Pick({ label, value, options, onChange, placeholder = "Choose" }) {
+  const [open, setOpen] = useState(false);
+  const cur = options.find((o) => o.key === value);
+  return (
+    <View style={{ marginTop: 12 }}>
+      <Text style={s.label}>{label}</Text>
+      <Pressable style={s.pickBox} onPress={() => setOpen(true)}>
+        <Text style={[s.pickText, !cur && { color: "#9BB3B1" }]} numberOfLines={1}>{cur ? cur.label : placeholder}</Text>
+        <Ionicons name="chevron-down" size={18} color={fx.inkSoft} />
+      </Pressable>
+      <ListPickerSheet visible={open} title={label} selectedKey={value} options={options}
+        onPick={(o) => onChange(o.key)} onClose={() => setOpen(false)} />
+    </View>
+  );
+}
+
+const fxKind = (a) => (a.currency === "GHS" ? "local" : String(a.account_type || "").toLowerCase() === "fea" ? "fea" : "fca");
+
+/** Open an FCA or FEA — the bank-standard form for an existing, verified customer. */
+function OpenForeign({ authHeader, onDone, onCancel }) {
+  const [o, setO] = useState(null);
+  const [kind, setKind] = useState(null);
+  const [ccy, setCcy] = useState(null);
+  const [purpose, setPurpose] = useState(null);
+  const [source, setSource] = useState(null);
+  const [monthly, setMonthly] = useState(null);
+  const [agree, setAgree] = useState(false);
+  const [ver, setVer] = useState(null);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [done, setDone] = useState(null);
+  useEffect(() => {
+    foreignOptions(authHeader).then(setO).catch((e) => setErr(e?.message || "Couldn't load the form"));
+  }, [authHeader]);
+  if (!o) return <Card><ActivityIndicator color={brand.tealDeep} />{err ? <Err text={err} /> : null}</Card>;
+  const held = (c, k) => o.held.some((h) => h.currency === c && h.type === k);
+  const ready = kind && ccy && purpose && source && monthly && agree;
+  const start = async () => {
+    setBusy(true); setErr("");
+    try {
+      setVer(await foreignStart(authHeader, { account_type: kind, currency: ccy, purpose, source_of_funds: source, expected_monthly: monthly, declaration: agree }));
+    } catch (e) { setErr(e?.message || "Couldn't start"); } finally { setBusy(false); }
+  };
+  const finish = async () => {
+    setBusy(true); setErr("");
+    try {
+      setDone(await foreignComplete(authHeader, { verification_id: ver.verification_id, code }));
+    } catch (e) { setErr(e?.message || "That code didn't work"); } finally { setBusy(false); }
+  };
+  if (done) {
+    return (
+      <Card style={{ alignItems: "center" }}>
+        <View style={s.okBadge}><Ionicons name="checkmark" size={28} color="#FFFFFF" /></View>
+        <Text style={[s.cardTitle, { marginTop: 10 }]}>{done.name} is open</Text>
+        <Text style={s.small}>Account number {done.account_id}</Text>
+        <Text style={[s.note, { textAlign: "center" }]}>
+          {done.type === "FCA"
+            ? "Give the sender abroad your account number. Only money from abroad can be paid into this account."
+            : "Buy currency into it below from your cedi account, or pay in foreign cash at a branch."}
+        </Text>
+        <GlowButton label="Done" style={{ marginTop: 14, alignSelf: "stretch" }} onPress={() => onDone(done)} />
+      </Card>
+    );
+  }
+  if (ver) {
+    return (
+      <Card>
+        <Text style={s.cardTitle}>Confirm it's you</Text>
+        <Text style={s.small}>Enter the 6-digit code we sent to the phone number we hold for you.</Text>
+        <TextInput style={[s.input, { marginTop: 12 }]} value={code} keyboardType="number-pad" maxLength={6}
+          textContentType="oneTimeCode" onChangeText={(t) => setCode(digits(t, 6))} placeholder="6-digit code" placeholderTextColor="#9BB3B1" />
+        <GlowButton label="Open account" style={{ marginTop: 14 }} disabled={code.length !== 6} busy={busy} onPress={finish} />
+        <Err text={err} />
+      </Card>
+    );
+  }
+  return (
+    <>
+      <Card>
+        <Text style={s.cardTitle}>Which account do you need?</Text>
+        {o.types.map((t) => (
+          <Pressable key={t.key} onPress={() => { setKind(t.key); setSource(null); }} style={[s.typeCard, kind === t.key && s.typeOn]}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Ionicons name={kind === t.key ? "radio-button-on" : "radio-button-off"} size={20} color={brand.tealDeep} />
+              <Text style={s.bold}>{t.label}</Text>
+            </View>
+            <Text style={[s.small, { marginTop: 4 }]}>{t.summary}</Text>
+            {t.rules.map((r) => <Text key={r} style={s.rule}>• {r}</Text>)}
+          </Pressable>
+        ))}
+      </Card>
+      {kind ? (
+        <Card>
+          <Text style={s.label}>Currency</Text>
+          <View style={s.chips}>
+            {o.currencies.map((c) => (
+              <Chip key={c} label={held(c, kind) ? `${c} · open` : c} on={ccy === c} onPress={() => !held(c, kind) && setCcy(c)} />
+            ))}
+          </View>
+          <Pick label="Main reason for the account" value={purpose} options={o.purposes.map((x) => ({ key: x, label: x }))} onChange={setPurpose} />
+          <Pick label="Where the money will come from" value={source} options={(o.sources[kind] || []).map((x) => ({ key: x, label: x }))} onChange={setSource} />
+          <Pick label={`Expected each month${ccy ? ` (${ccy})` : ""}`} value={monthly} options={o.monthly_bands.map((x) => ({ key: x, label: x }))} onChange={setMonthly} />
+          <Pressable style={s.agreeRow} onPress={() => setAgree(!agree)}>
+            <View style={[s.check, agree && s.checkOn]}>{agree ? <Ionicons name="checkmark" size={15} color="#FFFFFF" /> : null}</View>
+            <Text style={s.agreeText}>
+              I confirm this information is true, the money will come from the source above, and I accept the
+              {kind === "FCA" ? " FCA" : " FEA"} terms and the Bank of Ghana foreign exchange rules.
+            </Text>
+          </Pressable>
+          <GlowButton label="Continue" style={{ marginTop: 14 }} disabled={!ready} busy={busy} onPress={start} />
+          <Err text={err} />
+        </Card>
+      ) : null}
+      <Pressable onPress={onCancel} style={{ alignItems: "center", padding: 8 }}><Text style={s.linkText}>Cancel</Text></Pressable>
+    </>
+  );
+}
+
 function ForexSheet({ visible, onClose }) {
   const { authHeader } = useAuth();
   const [accounts, reload] = useAccounts(authHeader, visible);
   const [rates, setRates] = useState(null);
+  const [mode, setMode] = useState("main");
   const [from, setFrom] = useState(null);
   const [to, setTo] = useState(null);
   const [amount, setAmount] = useState("");
   const [quote, setQuote] = useState(null);
+  const [qErr, setQErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
 
   useEffect(() => {
-    if (visible) getFxRates(authHeader).then(setRates).catch(() => {});
+    if (visible) { getFxRates(authHeader).then(setRates).catch(() => {}); setMode("main"); setOk(""); setErr(""); }
   }, [visible, authHeader]);
+  const src = accounts.find((a) => a.account_id === from);
+  // Only destinations the money may legally go to: never cedis (or FEA money) into an FCA.
+  const targets = accounts.filter((a) => a.account_id !== from && src && a.currency !== src.currency
+    && !(fxKind(a) === "fca" && ["local", "fea"].includes(fxKind(src))));
   useEffect(() => {
-    setQuote(null);
+    if (to && !targets.some((a) => a.account_id === to)) setTo(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [from, accounts.length]);
+  useEffect(() => {
+    setQuote(null); setQErr("");
     if (!from || !to || !(Number(amount) > 0)) return undefined;
     const t = setTimeout(() => {
       quoteFx(authHeader, { from_account_id: from, to_account_id: to, amount: Number(amount) })
-        .then(setQuote).catch((e) => setErr(e?.message || ""));
+        .then(setQuote).catch((e) => setQErr(e?.message || ""));
     }, 300);
     return () => clearTimeout(t);
   }, [from, to, amount, authHeader]);
 
-  const fcas = accounts.filter((a) => a.currency !== "GHS");
-  const open = async (ccy) => {
-    setErr(""); setOk("");
-    try {
-      const r = await openFca(authHeader, ccy);
-      setOk(`${ccy} account ${r.account_id} opened. Fund it with at least ${ccy} 500.`);
-      reload();
-    } catch (e) {
-      setErr(e?.message || "Could not open it");
-    }
-  };
+  const foreign = accounts.filter((a) => a.currency !== "GHS");
   const convert = async () => {
     setBusy(true); setErr(""); setOk("");
     try {
       const r = await convertFx(authHeader, { from_account_id: from, to_account_id: to, amount: Number(amount) });
-      setOk(`Done — ${quote?.to_currency} ${r.converted.toLocaleString()} credited.`);
+      setOk(`Done — ${quote?.to_currency} ${Number(r.converted).toLocaleString(undefined, { minimumFractionDigits: 2 })} is in your account.`);
       setAmount("");
       reload();
     } catch (e) {
@@ -289,10 +418,19 @@ function ForexSheet({ visible, onClose }) {
     }
   };
 
+  if (mode === "open") {
+    return (
+      <Sheet visible={visible} title="Open a foreign account" onClose={() => setMode("main")}>
+        <OpenForeign authHeader={authHeader} onCancel={() => setMode("main")}
+          onDone={(d) => { reload(); setMode("main"); setOk(`${d.name} (${d.account_id}) is open.`); }} />
+      </Sheet>
+    );
+  }
+
   return (
     <Sheet visible={visible} title="Foreign currency" onClose={onClose}>
       <Card>
-        <Text style={s.cardTitle}>Exchange rates (GHS)</Text>
+        <Text style={s.cardTitle}>Today's rates (GHS)</Text>
         <View style={s.rateHead}><Text style={s.rateK}>Currency</Text><Text style={s.rateV}>We buy</Text><Text style={s.rateV}>We sell</Text></View>
         {(rates?.rates || []).map((r) => (
           <View key={r.currency} style={s.rateRow}>
@@ -301,32 +439,50 @@ function ForexSheet({ visible, onClose }) {
             <Text style={s.rateV}>{r.bank_sells.toFixed(2)}</Text>
           </View>
         ))}
-        <Text style={s.note}>{rates?.note}</Text>
+        <Text style={s.note}>"We sell" is what you pay per unit when you buy currency; "we buy" is what you get when you sell it.</Text>
       </Card>
+
       <Card>
-        <Text style={s.cardTitle}>Your foreign currency accounts</Text>
-        {fcas.length === 0 ? <Text style={s.muted}>None yet.</Text> : fcas.map((a) => (
-          <View key={a.account_id} style={s.kv}><Text style={s.k}>{a.name || a.product_name}</Text><Text style={s.v}>{money(a.balance, a.currency)}</Text></View>
+        <Text style={s.cardTitle}>Your foreign accounts</Text>
+        {foreign.length === 0 ? <Text style={s.muted}>You don't have one yet.</Text> : foreign.map((a) => (
+          <View key={a.account_id} style={s.kv}>
+            <View style={{ flex: 1 }}>
+              <Text style={s.bold}>{a.currency} · {fxKind(a).toUpperCase()}</Text>
+              <Text style={s.small}>{a.name || a.product_name} · ••{String(a.account_id).slice(-4)}</Text>
+            </View>
+            <Text style={s.v}>{money(a.balance, a.currency)}</Text>
+          </View>
         ))}
-        <View style={[s.chips, { marginTop: 10 }]}>
-          {["USD", "GBP", "EUR"].filter((c) => !fcas.some((a) => a.currency === c)).map((c) => (
-            <Chip key={c} label={`Open ${c} account`} onPress={() => open(c)} />
-          ))}
-        </View>
+        <GlowButton tone="light" icon="add-circle-outline" label="Open a foreign account" style={{ marginTop: 12 }} onPress={() => setMode("open")} />
       </Card>
+
       <Card>
-        <Text style={s.cardTitle}>Convert between your accounts</Text>
-        <AccountPick label="From" accounts={accounts} value={from} onChange={setFrom} />
+        <Text style={s.cardTitle}>Buy or sell foreign currency</Text>
+        <Text style={s.small}>
+          Exchange money between your own accounts at today's rate — for example, buy US dollars with cedis into your
+          USD FEA, or sell dollars back into cedis. Money never leaves your accounts.
+        </Text>
+        <AccountPick label="Pay from" accounts={accounts} value={from} onChange={(v) => { setFrom(v); setTo(null); }} />
         <View style={{ height: 10 }} />
-        <AccountPick label="To" accounts={accounts} value={to} onChange={setTo} />
-        <TextInput style={[s.input, { marginTop: 12 }]} value={amount} keyboardType="decimal-pad"
-          onChangeText={(t) => setAmount(t.replace(/[^0-9.]/g, ""))} placeholder="Amount to convert" placeholderTextColor="#9BB3B1" />
-        {quote ? (
-          <Text style={s.quote}>
-            {quote.from_currency} {Number(amount).toLocaleString()} → {quote.to_currency} {quote.converted.toLocaleString()} · rate {quote.rate}
-          </Text>
+        {src ? (
+          targets.length ? (
+            <AccountPick label="Receive into" accounts={targets} value={to} onChange={setTo} />
+          ) : (
+            <Text style={s.err}>
+              {fxKind(src) === "fca" ? "Open another currency account to exchange into." : "You need a Foreign Exchange Account (FEA) to buy currency with cedis — open one above."}
+            </Text>
+          )
         ) : null}
-        <GlowButton label="Convert" style={{ marginTop: 14 }} disabled={!quote} busy={busy} onPress={convert} />
+        <TextInput style={[s.input, { marginTop: 12 }]} value={amount} keyboardType="decimal-pad"
+          onChangeText={(t) => setAmount(formatAmount(t))} placeholder={`Amount${src ? ` in ${src.currency}` : ""}`} placeholderTextColor="#9BB3B1" />
+        {quote ? (
+          <View style={s.quoteBox}>
+            <View style={s.kv}><Text style={s.k}>You pay</Text><Text style={s.v}>{money(Number(amount), quote.from_currency)}</Text></View>
+            <View style={s.kv}><Text style={s.k}>You get</Text><Text style={[s.v, { color: brand.tealDeep }]}>{money(quote.converted, quote.to_currency)}</Text></View>
+            <View style={s.kv}><Text style={s.k}>Rate</Text><Text style={s.v}>{quote.rate}</Text></View>
+          </View>
+        ) : qErr ? <Text style={s.err}>{qErr}</Text> : null}
+        <GlowButton label="Confirm exchange" style={{ marginTop: 14 }} disabled={!quote} busy={busy} onPress={convert} />
       </Card>
       <Ok text={ok} /><Err text={err} />
     </Sheet>
@@ -427,7 +583,7 @@ function InvestSheet({ visible, onClose }) {
                 </View>
               ) : null}
               <TextInput style={[s.input, { marginTop: 10 }]} value={amount} keyboardType="decimal-pad"
-                onChangeText={(t) => setAmount(t.replace(/[^0-9.]/g, ""))} placeholder={`Amount (min GHS ${p.minimum.toLocaleString()})`} placeholderTextColor="#9BB3B1" />
+                onChangeText={(t) => setAmount(formatAmount(t))} placeholder={`Amount (min GHS ${p.minimum.toLocaleString()})`} placeholderTextColor="#9BB3B1" />
               {est ? <Text style={s.quote}>Estimated interest over {days} days: {money(est, "GHS")}</Text> : null}
               <View style={{ height: 10 }} />
               <AccountPick label="From" accounts={accounts} value={from} onChange={setFrom} filter={(a) => a.currency === "GHS"} />
@@ -552,7 +708,7 @@ function LoansSheet({ visible, onClose }) {
             <View style={{ marginTop: 12 }}>
               <Text style={s.label}>How much?</Text>
               <TextInput style={s.input} value={amount} keyboardType="decimal-pad"
-                onChangeText={(t) => setAmount(t.replace(/[^0-9.]/g, ""))} />
+                onChangeText={(t) => setAmount(formatAmount(t))} />
               <Text style={[s.label, { marginTop: 10 }]}>Over how long?</Text>
               <View style={s.chips}>
                 {terms.map((t) => <Chip key={t} label={t >= 24 && t % 12 === 0 ? `${t / 12} yrs` : `${t} mths`} on={term === t} onPress={() => setTerm(t)} />)}
@@ -945,9 +1101,10 @@ const SERVICES = [
   ["momo", "wallet-outline", "Mobile money", "Link wallets, top up"],
   ["standing", "repeat-outline", "Standing orders", "Weekly or monthly payments"],
   ["vouchers", "cash-outline", "Cash without a card", "ATM and CashPlus vouchers"],
-  ["cheques", "document-text-outline", "Cheques", "Chequebook, stop a cheque"],
+  ["cheques", "reader-outline", "Cheques", "Chequebook, stop a cheque"],
+  ["statement", "document-text-outline", "Statement", "Any dates, as a PDF"],
   ["verify", "checkmark-done-outline", "Verify a document", "Check a statement is genuine"],
-  ["airtime", "phone-portrait-outline", "Airtime & data", "MTN, Telecel and AT"],
+  ["airtime", "phone-portrait-outline", "Airtime/Bundle", "MTN, Telecel and AT"],
   ["forex", "globe-outline", "Foreign currency", "USD, GBP, EUR accounts and rates"],
   ["invest", "trending-up-outline", "Save & invest", "Fixed and notice deposits"],
   ["loans", "cash-outline", "Loans", "Personal, home and overdraft"],
@@ -956,8 +1113,20 @@ const SERVICES = [
   ["rewards", "gift-outline", "Cash rewards", "Cash back on card purchases"],
   ["help", "help-buoy-outline", "Help & requests", "Disputes, complaints, call backs"],
 ];
+const GROUPS = [
+  ["Pay & move money", ["momo", "airtime", "standing", "vouchers"]],
+  ["Save & grow", ["invest", "forex", "loans", "rewards"]],
+  ["Manage", ["statement", "insights", "cheques", "verify"]],
+  ["Help", ["help", "finder"]],
+];
+const SHORT = {
+  momo: "MoMo", airtime: "Airtime/Data", standing: "Standing", vouchers: "Cardless",
+  invest: "Invest", forex: "Forex", loans: "Loans", rewards: "Rewards", insights: "Insights",
+  cheques: "Cheques", verify: "Verify", statement: "Statement", help: "Help", finder: "Branches",
+};
 
-export default function ServicesHub({ visible, onClose, initial }) {
+
+export default function ServicesHub({ visible, onClose, initial, onOpen }) {
   const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(null);
   // Opened straight into one service (a Home shortcut): only that service's screen is shown —
@@ -979,49 +1148,76 @@ export default function ServicesHub({ visible, onClose, initial }) {
       setTimeout(() => careOpener.open?.(), 450);
       return;
     }
+    // Close this panel first, then open the service on its own — never two stacked screens.
+    if (onOpen) {
+      onClose();
+      setTimeout(() => onOpen(key), 420);
+      return;
+    }
     setOpen(key);
   };
   const on = (key) => visible && open === key;
+  const hubTile = Math.floor((Dimensions.get("window").width - 32 - 3 * 10) / 4);
   const sheets = (
     <>
-      <AirtimeSheet visible={on("airtime")} onClose={close} />
+      <AirtimeFlow visible={on("airtime")} onClose={close} />
       <ForexSheet visible={on("forex")} onClose={close} />
       <InvestSheet visible={on("invest")} onClose={close} />
       <LoansSheet visible={on("loans")} onClose={close} />
       <FinderSheet visible={on("finder")} onClose={close} />
       <InsightsSheet visible={on("insights")} onClose={close} />
       <RewardsSheet visible={on("rewards")} onClose={close} />
-      <MomoSheet visible={on("momo")} onClose={close} />
+      <WalletsFlow visible={on("momo")} onClose={close} />
       <StandingOrdersSheet visible={on("standing")} onClose={close} />
-      <VouchersSheet visible={on("vouchers")} onClose={close} />
+      <CashFlow visible={on("vouchers")} onClose={close} />
       <ChequesSheet visible={on("cheques")} onClose={close} />
       <VerifySheet visible={on("verify")} onClose={close} />
+      <StatementSheet visible={on("statement")} onClose={close} />
     </>
   );
   if (direct) return sheets;
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <Screen>
-        <View style={[s.head, { paddingTop: insets.top + 6 }]}>
-          <Pressable onPress={onClose} hitSlop={12} style={s.headBtn}><Ionicons name="close" size={22} color={fx.ink} /></Pressable>
-          <Text style={s.headTitle}>Services</Text>
-          <View style={{ width: 40 }} />
-        </View>
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 30 }} showsVerticalScrollIndicator={false}>
-          <Text style={s.hubTitle}>What would you like to do?</Text>
-          <Text style={s.hubSub}>Everything First National Bank offers, in one place.</Text>
-          <View style={s.grid}>
-            {SERVICES.map(([key, icon, title, sub]) => (
-              <Pressable key={key} onPress={() => pick(key)} style={({ pressed }) => [s.tileCard, pressed && { opacity: 0.85, transform: [{ scale: 0.98 }] }]}>
-                <IconTile icon={icon} size={46} />
-                <Text style={s.tileTitle}>{title}</Text>
-                <Text style={s.tileSub}>{sub}</Text>
-              </Pressable>
-            ))}
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <View style={s.hubRoot}>
+        <Pressable style={s.hubBackdrop} onPress={onClose}>
+          <BlurView intensity={18} tint="dark" style={StyleSheet.absoluteFill} />
+        </Pressable>
+        <View style={[s.hubSheet, { paddingBottom: insets.bottom + 10 }]}>
+          <GlassSheetBg radius={30} />
+          <View style={s.hubHandle} />
+          <View style={s.hubHead}>
+            <View>
+              <Text style={s.hubTitle}>All services</Text>
+              <Text style={s.hubSub}>Everything First National Bank offers</Text>
+            </View>
+            <Pressable onPress={onClose} hitSlop={10} style={s.hubClose}>
+              <Ionicons name="close" size={18} color={fx.ink} />
+            </Pressable>
           </View>
-        </ScrollView>
-        {sheets}
-      </Screen>
+          <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 16 }} showsVerticalScrollIndicator={false}>
+            {GROUPS.map(([title, keys]) => (
+              <View key={title} style={s.group}>
+                <View style={s.groupHead}>
+                  <View style={s.groupBar} />
+                  <Text style={s.groupTitle}>{title}</Text>
+                </View>
+                <View style={s.groupCard}>
+                  {keys.map((key) => (
+                    <Pressable key={key} onPress={() => pick(key)} accessibilityLabel={SHORT[key]}
+                      style={({ pressed }) => [s.chipCell, pressed && { opacity: 0.7, transform: [{ scale: 0.95 }] }]}>
+                      <LinearGradient colors={["#19C2BE", "#00A9AC", "#007D77"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.chipIcon}>
+                        <View pointerEvents="none" style={s.chipShine} />
+                        <Ionicons name={(SERVICES.find((x) => x[0] === key)?.[1] || "ellipse").replace("-outline", "")} size={22} color="#FFFFFF" />
+                      </LinearGradient>
+                      <Text style={s.chipLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{SHORT[key]}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ))}
+          </ScrollView>
+        </View>
+      </View>
     </Modal>
   );
 }
@@ -1035,7 +1231,7 @@ const s = StyleSheet.create({
     shadowColor: brand.tealDeep, shadowOpacity: 0.07, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 2,
   },
   cardOn: { borderColor: brand.teal, borderWidth: 1.5 },
-  cardTitle: { fontSize: 15, fontWeight: "800", color: fx.ink, marginBottom: 8 },
+  cardTitle: { fontSize: 15, fontWeight: "700", color: fx.ink, marginBottom: 8 },
   label: { fontSize: 14, fontWeight: "600", color: fx.inkSoft, marginBottom: 6 },
   input: {
     fontSize: 16, color: fx.ink, paddingVertical: 13, paddingHorizontal: 14, borderRadius: 14,
@@ -1055,7 +1251,7 @@ const s = StyleSheet.create({
   },
   optOn: { borderColor: brand.teal, backgroundColor: "#E6F6F4" },
   optTitle: { flex: 1, fontSize: 15, fontWeight: "600", color: fx.ink },
-  optRight: { fontSize: 15, fontWeight: "800", color: brand.tealDeep },
+  optRight: { fontSize: 15, fontWeight: "700", color: brand.tealDeep },
   muted: { color: fx.inkSoft, fontSize: 14, marginTop: 8 },
   note: { fontSize: 12.5, color: fx.inkSoft, lineHeight: 18, marginTop: 4, marginBottom: 8 },
   err: { color: "#B3392E", fontSize: 14, marginTop: 8 },
@@ -1079,7 +1275,7 @@ const s = StyleSheet.create({
   statRow: { flexDirection: "row", gap: 10 },
   stat: { flex: 1, borderRadius: 18, padding: 14 },
   statLabel: { fontSize: 13, color: fx.inkSoft, fontWeight: "600" },
-  statValue: { fontSize: 22, fontWeight: "800", color: fx.ink, marginTop: 4, letterSpacing: -0.5 },
+  statValue: { fontSize: 22, fontWeight: "800", color: fx.ink, marginTop: 4, letterSpacing: -0.3 },
   barTrack: { height: 8, borderRadius: 4, backgroundColor: "rgba(0,125,119,0.10)", overflow: "hidden", marginTop: 4 },
   barFill: { height: 8, borderRadius: 4, backgroundColor: brand.teal },
   grid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", marginTop: 22 },
@@ -1088,12 +1284,65 @@ const s = StyleSheet.create({
     borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
     shadowColor: brand.tealDeep, shadowOpacity: 0.07, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 2,
   },
-  tileTitle: { fontSize: 15.5, fontWeight: "700", color: fx.ink, marginTop: 12, letterSpacing: -0.2 },
+  tileTitle: { fontSize: 15.5, fontWeight: "700", color: fx.ink, marginTop: 12 },
   tileSub: { fontSize: 12.5, color: fx.inkSoft, marginTop: 3, lineHeight: 17 },
   headBtn: {
     width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center",
     backgroundColor: "rgba(255,255,255,0.75)", borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
   },
-  hubTitle: { fontSize: 26, fontWeight: "800", color: fx.ink, letterSpacing: -0.7, marginTop: 4 },
-  hubSub: { fontSize: 14.5, color: fx.inkSoft, marginTop: 6 },
+  pickBox: {
+    flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 14, paddingHorizontal: 14,
+    borderRadius: 14, backgroundColor: "rgba(255,255,255,0.85)", borderWidth: 1, borderColor: "rgba(0,125,119,0.12)",
+  },
+  pickText: { flex: 1, fontSize: 15.5, color: fx.ink, marginRight: 8 },
+  typeCard: {
+    marginTop: 10, padding: 14, borderRadius: 18, backgroundColor: "rgba(255,255,255,0.7)",
+    borderWidth: 1.5, borderColor: "rgba(0,125,119,0.1)",
+  },
+  typeOn: { borderColor: brand.teal, backgroundColor: "rgba(230,246,245,0.9)" },
+  rule: { fontSize: 12.5, color: fx.inkSoft, marginTop: 3, marginLeft: 28 },
+  agreeRow: { flexDirection: "row", gap: 10, alignItems: "flex-start", marginTop: 16 },
+  check: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: "rgba(0,125,119,0.4)", alignItems: "center", justifyContent: "center", backgroundColor: "#FFFFFF" },
+  checkOn: { backgroundColor: brand.tealDeep, borderColor: brand.tealDeep },
+  agreeText: { flex: 1, fontSize: 13, color: fx.ink, lineHeight: 18 },
+  quoteBox: { marginTop: 12, borderRadius: 16, paddingHorizontal: 14, backgroundColor: "rgba(230,246,245,0.75)" },
+  okBadge: { width: 54, height: 54, borderRadius: 27, backgroundColor: brand.teal, alignItems: "center", justifyContent: "center" },
+  linkText: { color: brand.tealDeep, fontWeight: "700", fontSize: 14.5 },
+  hubRoot: { flex: 1, justifyContent: "flex-end" },
+  hubBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(6,38,37,0.25)" },
+  hubSheet: { maxHeight: "86%", borderTopLeftRadius: 30, borderTopRightRadius: 30, paddingTop: 10 },
+  hubHandle: { alignSelf: "center", width: 42, height: 5, borderRadius: 3, backgroundColor: "rgba(0,125,119,0.25)", marginBottom: 8 },
+  hubHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20, paddingBottom: 4 },
+  hubClose: {
+    width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.85)", borderWidth: 1, borderColor: "rgba(0,125,119,0.1)",
+  },
+  hubTitle: { fontSize: 21, fontWeight: "700", color: "#10272A" },
+  hubSub: { fontSize: 13, color: fx.inkSoft, marginTop: 2 },
+  groupGlass: {
+    borderRadius: 22, backgroundColor: "rgba(255,255,255,0.6)", borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
+  },
+  group: { marginTop: 12 },
+  groupHead: { flexDirection: "row", alignItems: "center", marginBottom: 8 },
+  groupBar: { width: 4, height: 18, borderRadius: 2, backgroundColor: brand.teal, marginRight: 10 },
+  groupCard: {
+    flexDirection: "row", flexWrap: "wrap", paddingVertical: 10, paddingHorizontal: 4, borderRadius: 22,
+    backgroundColor: "rgba(255,255,255,0.7)", borderWidth: 1, borderColor: "rgba(255,255,255,0.95)",
+    shadowColor: "#00585A", shadowOpacity: 0.06, shadowRadius: 10, shadowOffset: { width: 0, height: 4 },
+  },
+  chipCell: { width: "25%", alignItems: "center", paddingVertical: 8 },
+  chipIcon: {
+    width: 50, height: 50, borderRadius: 25, alignItems: "center", justifyContent: "center", overflow: "hidden",
+    shadowColor: "#00585A", shadowOpacity: 0.2, shadowRadius: 6, shadowOffset: { width: 0, height: 3 },
+  },
+  chipShine: { position: "absolute", top: 0, left: 0, right: 0, height: "50%", backgroundColor: "rgba(255,255,255,0.18)" },
+  chipLabel: { marginTop: 7, fontSize: 12, fontWeight: "600", color: "#10272A", paddingHorizontal: 4 },
+  groupTitle: { fontSize: 15.5, fontWeight: "700", color: "#10272A" },
+  grid3: { flexDirection: "row", flexWrap: "wrap", paddingVertical: 6 },
+  cell: { width: "33.33%", alignItems: "center", paddingVertical: 14, paddingHorizontal: 6, borderRadius: 18 },
+  cellIcon: {
+    width: 52, height: 52, borderRadius: 18, alignItems: "center", justifyContent: "center",
+    backgroundColor: "rgba(0,169,172,0.1)", borderWidth: 1, borderColor: "rgba(255,255,255,0.9)",
+  },
+  cellText: { marginTop: 8, fontSize: 12.5, fontWeight: "700", color: fx.ink, textAlign: "center" },
 });

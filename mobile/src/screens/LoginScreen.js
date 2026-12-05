@@ -12,6 +12,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
 import { loginUser, makeBasicAuth } from "../api";
+import { markSignedIn, setPasscodeEnabled } from "../passcode";
 import { GlassCard, GlassField, Screen } from "../components/Glass";
 import { Badge, GlowButton, HeroCard, HeroText, HeroTitle } from "../components/Fintech";
 import { palette, radius, spacing, type } from "../theme";
@@ -27,7 +28,7 @@ export default function LoginScreen({ onRegister, onEnrol }) {
     const u = username.trim();
     const p = password;
     if (!u || !p) {
-      setError("Username and password required");
+      setError("Enter your username and password");
       return;
     }
     setLoading(true);
@@ -35,16 +36,21 @@ export default function LoginScreen({ onRegister, onEnrol }) {
     try {
       const authHeader = makeBasicAuth(u, p);
       const out = await loginUser(authHeader);
+      // The profile's passcode (set when registering for mobile banking) unlocks this phone from now on.
+      await setPasscodeEnabled(!!out.has_passcode);
+      markSignedIn();
       await setUser(u, p, { accountId: out.account_id || null, careToken: out.care_token || null });
     } catch (e) {
-      setError(e.message || "Login failed");
+      const m = String(e?.message || "");
+      setError(/invalid credentials/i.test(m) ? "The username or password isn't right." : m || "Couldn't sign in. Check your connection and try again.");
+      setPassword("");
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <Screen>
+    <Screen art="full">
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         style={{ flex: 1 }}
@@ -65,7 +71,7 @@ export default function LoginScreen({ onRegister, onEnrol }) {
         <GlassCard style={{ marginTop: spacing.lg }}>
           <GlassField
             value={username}
-            onChangeText={(t) => { setUsername(t); setError(""); }}
+            onChangeText={(t) => { setUsername(t.replace(/[^a-zA-Z0-9_.]/g, "").slice(0, 30)); setError(""); }}
             placeholder="Username"
             autoCapitalize="none"
             autoCorrect={false}
@@ -93,7 +99,7 @@ export default function LoginScreen({ onRegister, onEnrol }) {
         ) : null}
         {onEnrol ? (
           <Pressable onPress={onEnrol} style={styles.link} hitSlop={12}>
-            <Text style={styles.linkText}>I already bank with FNB — set up the app</Text>
+            <Text style={styles.linkText}>Already bank with us? Register for mobile banking</Text>
           </Pressable>
         ) : null}
         </ScrollView>

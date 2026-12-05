@@ -67,7 +67,12 @@ CAPABILITY_EMAIL_SEND = "notifications.email"
 # and checks ownership; the platform only relays the customer's yes from the chat.
 CAPABILITY_PAYMENT_CONFIRM_HELD = "payments.confirm_held"
 
+# Protection mode: pause every outgoing payment for a customer at once, the moment they report
+# stolen money or a hacked account. Money can still come in; only the bank can lift it early.
+CAPABILITY_ACCOUNT_PROTECT = "accounts.protect"
+
 KNOWN_CAPABILITIES = (
+    CAPABILITY_ACCOUNT_PROTECT,
     CAPABILITY_EMAIL_SEND,
     CAPABILITY_CARD_BLOCK,
     CAPABILITY_CARD_UNBLOCK,

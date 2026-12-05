@@ -294,13 +294,16 @@ def prefs_of(user) -> dict:
     out["categories"].update(stored.get("categories") or {})
     out["channels"].update(stored.get("channels") or {})
     out["categories"]["Security"] = True  # never switchable
+    # SMS and email are how the bank reaches a customer when the app can't — always on.
+    out["channels"]["sms"] = True
+    out["channels"]["email"] = True
     return out
 
 
 @router.get("/api/me/notification-preferences")
 async def get_prefs(username: str = Depends(m._get_current_username), session=Depends(m.get_session)):
     return {**prefs_of(await session.get(m.CBUser, username)),
-            "locked": ["Security"],
+            "locked": ["Security", "sms", "email"],
             "note": "Security alerts — codes, locks and cancellations — are always sent."}
 
 
@@ -318,7 +321,7 @@ async def set_prefs(payload: PrefsIn, username: str = Depends(m._get_current_use
         if k in cur["categories"] and k != "Security":
             cur["categories"][k] = bool(v)
     for k, v in (payload.channels or {}).items():
-        if k in cur["channels"]:
+        if k in cur["channels"] and k not in ("sms", "email"):
             cur["channels"][k] = bool(v)
     user.notification_prefs = cur
     await session.commit()

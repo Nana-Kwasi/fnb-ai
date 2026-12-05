@@ -128,6 +128,37 @@ def detect_emergency(message: str) -> str | None:
     for kind, phrases in _PATTERNS:
         if any(p in t for p in phrases):
             return kind
+    return _detect_by_meaning(t)
+
+
+# Customers rarely use our exact phrases. "My money is stolen", "dem chop my money", "my account
+# is empty and I didn't do it" all mean the same thing. A message counts when it says *their*
+# money (or account) AND something taking it — and is not a how-to question about fraud.
+_MONEY = ("money", "cash", "funds", "fund", "savings", "balance", "account", "momo", "salary", "wallet", "cedis", "ghs")
+_TAKEN = ("stolen", "stole", "steal", "stealing", "robbed", "rob", "took", "taken", "missing", "gone",
+          "disappeared", "vanished", "drained", "wiped", "emptied", "empty", "chop", "chopped", "comot",
+          "withdrawn without", "debited without", "deducted without", "sent without", "transferred without")
+_SELF = ("my", "me", "i", "mine", "our", "we")
+_HOWTO = ("how do i", "how can i", "how to", "what happens if", "what should i do if", "what do i do if",
+          "can someone", "is it possible", "how does", "tips", "avoid", "prevent", "protect myself")
+_HACK = ("hacked", "hack my", "hacking my", "compromised", "someone accessed", "someone is using my",
+         "logged in without", "i didnt send", "i did not send", "i didn't send", "i never sent", "i didnt do it",
+         "i did not do it", "wasnt me", "was not me", "wasn't me", "not me")
+
+
+def _detect_by_meaning(t: str) -> str | None:
+    words = set(t.replace("?", " ").replace(".", " ").replace(",", " ").replace("!", " ").split())
+    if any(h in t for h in _HOWTO):
+        return None
+    mine = bool(words & set(_SELF))
+    if not mine:
+        return None
+    if any(h in t for h in _HACK):
+        return KIND_ACCOUNT_TAKEOVER if ("hack" in t or "logged in" in t or "accessed" in t) else KIND_FRAUD_UNAUTHORISED
+    has_money = any(m in words for m in _MONEY)
+    taken = any((w in words) if " " not in w else (w in t) for w in _TAKEN)
+    if has_money and taken:
+        return KIND_FRAUD_UNAUTHORISED
     return None
 
 
@@ -179,8 +210,9 @@ def _set(session: ChatSession, payload: dict[str, Any] | None) -> None:
 
 _YES = {"yes", "y", "yeah", "yep", "yes please", "please do", "please", "go ahead", "do it",
         "block it", "block it now", "block my card", "sure", "ok", "okay", "alright",
-        "yes block it", "yes block it now", "block", "immediately", "now", "right away"}
-_NO = {"no", "nope", "not yet", "dont", "do not", "no thanks", "leave it",
+        "yes block it", "yes block it now", "block", "immediately", "now", "right away",
+        "yes block my card now", "yes block my card", "block my card now"}
+_NO = {"no", "nope", "not yet", "dont", "do not", "no thanks", "leave it", "no leave my card",
        "not now", "hold on", "wait", "no dont", "leave my card", "no leave it for now",
        "leave it for now", "no leave it"}
 
@@ -208,6 +240,41 @@ def _negative(text: str) -> bool:
 
 
 # ── Containment ─────────────────────────────────────────────────────────────────────────────
+
+#: Reports that put money at risk beyond the card: the whole account is paused straight away.
+_PROTECT_KINDS = (KIND_FRAUD_UNAUTHORISED, KIND_ACCOUNT_TAKEOVER, KIND_SIM_SWAP, KIND_CREDENTIALS_DISCLOSED)
+
+
+async def _protect_account(db: AsyncSession, bank: TenantBank, customer: Customer, kind: str) -> bool:
+    """Pause every outgoing payment for this customer for 24 hours. True only when the bank confirms."""
+    from app.models.action_connector import CAPABILITY_ACCOUNT_PROTECT, MODE_LIVE
+    from app.services import bank_connector
+
+    try:
+        connector = await card_service.get_connector(db, bank.id, CAPABILITY_ACCOUNT_PROTECT)
+        if connector is None or connector.mode != MODE_LIVE:
+            return False
+        call = await bank_connector.execute(
+            connector,
+            {"customer_external_id": customer.external_id, "account_external_id": customer.external_id,
+             "hours": "24", "reason": f"Customer reported {kind.replace('_', ' ').lower()} in chat",
+             "tenant_id": str(bank.id)},
+            idempotency_key=f"protect-{customer.external_id}-{_now():%Y%m%d%H}",
+        )
+        return bool(call.ok)
+    except Exception as exc:  # noqa: BLE001 - never let protection failing break the emergency reply
+        logger.warning("incident_protect_failed", error=str(exc)[:200])
+        return False
+
+
+def _protect_line(protected: bool) -> str:
+    if protected:
+        return ("I have paused all payments out of your account for the next 24 hours, so no more money "
+                "can leave while we deal with this. Money can still come in.\n\n")
+    return ("Please also call us on 0800 770 522 now so we can stop any more money leaving your account.\n\n")
+
+
+_REPORT = ("report", "fraud team", "report to the fraud team", "report it", "report this")
 
 
 @dataclass
@@ -556,6 +623,9 @@ async def start(
             actions=["Talk to an agent"],
         )
 
+    protected = await _protect_account(db, bank, customer, kind) if kind in _PROTECT_KINDS else False
+    lead = "I am sorry this has happened — let's protect your money right now.\n\n" + (
+        _protect_line(protected) if kind in _PROTECT_KINDS else "")
     state = await _card_state(db, bank, customer)
 
     if not state.has_card:
@@ -564,8 +634,7 @@ async def start(
         await db.flush()
         return Turn(
             reply=(
-                "I am sorry this has happened. I cannot see a card on your account to secure, "
-                "so I am treating this as urgent and taking it to our fraud team now.\n\n"
+                lead + "I am taking this to our fraud team now as urgent.\n\n"
                 "When did this happen? Today, yesterday, or a date if you know it."
             ),
             actions=["Today", "Yesterday", "This week"],
@@ -578,7 +647,7 @@ async def start(
         await db.flush()
         return Turn(
             reply=(
-                f"I have checked, and {_card_phrase(state.card)} is already blocked, so nothing "
+                lead + f"I have checked, and {_card_phrase(state.card)} is already blocked, so nothing "
                 "more can be spent on it.\n\n"
                 "When did this happen? Today, yesterday, or a date if you know it."
             ),
@@ -590,11 +659,10 @@ async def start(
     await db.flush()
     return Turn(
         reply=(
-            f"I have checked, and {_card_phrase(state.card)} is still active, which means it "
-            "can still be used.\n\n"
-            "Shall I block it now? Nothing else will go through on it once I do."
+            lead + f"{_card_phrase(state.card).capitalize()} is still active, which means it can still be used.\n\n"
+            "Shall I block your card now, or report this straight to our fraud team?"
         ),
-        actions=["Yes, block it now", "No, leave it for now"],
+        actions=["Yes, block my card now", "Report to the fraud team", "No, leave my card"],
     )
 
 
@@ -624,6 +692,22 @@ async def handle(
 
     # ---- "Shall I block it?" -----------------------------------------------------------
     if stage == STAGE_ASK_BLOCK:
+        _t = _depunct(message)
+        if any(r in _t for r in _REPORT) and not _affirmative(message):
+            state["stage"] = STAGE_ASK_WHEN
+            state["card_blocked"] = False
+            cs = await _card_state(db, bank, customer)
+            state["card_line"] = _card_line(cs.card, False)
+            _set(session, state)
+            await db.flush()
+            return Turn(
+                reply=(
+                    "I am reporting this to our fraud team now as urgent. Your card is still active — "
+                    "say \"block my card\" at any time and I will block it at once.\n\n"
+                    "When did this happen? Today, yesterday, or a date if you know it."
+                ),
+                actions=["Today", "Yesterday", "Block my card"],
+            )
         if _negative(message):
             state["stage"] = STAGE_ASK_WHEN
             state["card_blocked"] = False

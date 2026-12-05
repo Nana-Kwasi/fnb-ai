@@ -10,6 +10,7 @@ import logging
 import os
 import base64
 import hashlib
+import time as _time
 import hmac
 import json
 from pathlib import Path
@@ -64,6 +65,15 @@ class CBUser(Base):
     email: Mapped[str | None] = mapped_column(String, nullable=True)
     phone: Mapped[str | None] = mapped_column(String, nullable=True)
     country: Mapped[str | None] = mapped_column(String, nullable=True)
+    # National ID (Ghana Card) on file: one profile per card, and enrolment must match it.
+    ghana_card: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    # Protection mode: while set, no money can leave this customer's accounts (reported fraud,
+    # stolen phone, hacked account). Only the bank — not the app — can lift it early.
+    protect_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    protect_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    # 5-digit app passcode: PBKDF2 like the password, with its own failure count.
+    passcode_hash: Mapped[str | None] = mapped_column(String, nullable=True)
+    passcode_failed: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # inContact: transaction alerts only at or above this amount (None = every transaction).
     incontact_threshold: Mapped[float | None] = mapped_column(Numeric(18, 2), nullable=True)
     # Which notification categories and channels the customer wants (see features3.prefs_of).
@@ -159,6 +169,15 @@ class Recipient(Base):
     last_paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     nickname: Mapped[str | None] = mapped_column(String, nullable=True)
     is_favourite: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # LOCAL (Ghana bank or MoMo wallet) | GLOBAL (SWIFT)
+    kind: Mapped[str | None] = mapped_column(String, nullable=True)
+    my_reference: Mapped[str | None] = mapped_column(String, nullable=True)
+    their_reference: Mapped[str | None] = mapped_column(String, nullable=True)
+    branch: Mapped[str | None] = mapped_column(String, nullable=True)
+    country: Mapped[str | None] = mapped_column(String, nullable=True)
+    swift_bic: Mapped[str | None] = mapped_column(String, nullable=True)
+    address: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    intermediary_bic: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
@@ -327,8 +346,18 @@ _HELD_BACKFILL = (
     "ALTER TABLE cb_scheduled_payments ADD COLUMN IF NOT EXISTS frequency VARCHAR",
     "ALTER TABLE cb_scheduled_payments ADD COLUMN IF NOT EXISTS occurrences_left INTEGER",
     "ALTER TABLE cb_cards ADD COLUMN IF NOT EXISTS pin_hash VARCHAR",
+    "ALTER TABLE cb_users ADD COLUMN IF NOT EXISTS passcode_hash VARCHAR",
+    "ALTER TABLE cb_users ADD COLUMN IF NOT EXISTS passcode_failed INTEGER",
     "ALTER TABLE cb_recipients ADD COLUMN IF NOT EXISTS nickname VARCHAR",
     "ALTER TABLE cb_recipients ADD COLUMN IF NOT EXISTS is_favourite BOOLEAN",
+    "ALTER TABLE cb_recipients ADD COLUMN IF NOT EXISTS kind VARCHAR",
+    "ALTER TABLE cb_recipients ADD COLUMN IF NOT EXISTS my_reference VARCHAR",
+    "ALTER TABLE cb_recipients ADD COLUMN IF NOT EXISTS their_reference VARCHAR",
+    "ALTER TABLE cb_recipients ADD COLUMN IF NOT EXISTS branch VARCHAR",
+    "ALTER TABLE cb_recipients ADD COLUMN IF NOT EXISTS country VARCHAR",
+    "ALTER TABLE cb_recipients ADD COLUMN IF NOT EXISTS swift_bic VARCHAR",
+    "ALTER TABLE cb_recipients ADD COLUMN IF NOT EXISTS address JSON",
+    "ALTER TABLE cb_recipients ADD COLUMN IF NOT EXISTS intermediary_bic VARCHAR",
     "ALTER TABLE cb_cards ADD COLUMN IF NOT EXISTS online_enabled BOOLEAN",
     "ALTER TABLE cb_cards ADD COLUMN IF NOT EXISTS international_enabled BOOLEAN",
     "ALTER TABLE cb_cards ADD COLUMN IF NOT EXISTS atm_enabled BOOLEAN",
@@ -347,9 +376,20 @@ async def on_startup() -> None:
         await conn.execute(text("ALTER TABLE cb_transactions ADD COLUMN IF NOT EXISTS counterparty_account_id VARCHAR(255) NULL"))
         for _stmt in _HELD_BACKFILL:
             await conn.execute(sa_text(_stmt))
+        await conn.execute(sa_text("ALTER TABLE cb_users ADD COLUMN IF NOT EXISTS ghana_card VARCHAR"))
+        await conn.execute(sa_text("ALTER TABLE cb_users ADD COLUMN IF NOT EXISTS protect_until TIMESTAMPTZ"))
+        await conn.execute(sa_text("ALTER TABLE cb_users ADD COLUMN IF NOT EXISTS protect_reason VARCHAR"))
         import features4 as _f4qr
         for _stmt in _f4qr.QR_BACKFILL:
             await conn.execute(sa_text(_stmt))
+    # One-time move of any plain-text passwords to hashes.
+    async with SessionLocal() as _s:
+        _rows = (await _s.execute(select(CBUser).where(~CBUser.password.like("pbkdf2$%"), CBUser.password != ""))).scalars().all()
+        for _u in _rows:
+            _u.password = hash_password(_u.password)
+        if _rows:
+            await _s.commit()
+            print(f"[security] hashed {len(_rows)} legacy password(s)")
     # Releases approved payments once their scam cooling-off has run out.
     asyncio.get_running_loop().create_task(_cooling_release_loop())
     # Runs due scheduled payments / standing orders and expires cash vouchers, every minute.
@@ -432,15 +472,80 @@ def _require_service_key(
         raise HTTPException(status_code=401, detail="Invalid or missing service credentials")
 
 
+# ── Passwords ────────────────────────────────────────────────────────────────────────────────
+# Stored only as salted PBKDF2-SHA256 hashes. Every API call carries Basic credentials, so a
+# successful check is remembered in memory for a few minutes (keyed by a hash of the credentials
+# and the stored hash — changing the password invalidates it at once).
+
+_PW_ITER = 210_000
+_pw_ok_cache: dict[str, float] = {}
+_PW_CACHE_SECONDS = 300
+# Wrong-password lockout: five failures lock the profile for 15 minutes.
+_pw_fail: dict[str, list[float]] = {}
+_PW_MAX_FAILS = 5
+_PW_LOCK_SECONDS = 900
+
+
+def hash_password(password: str) -> str:
+    import os as _os
+    salt = _os.urandom(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, _PW_ITER)
+    return f"pbkdf2${_PW_ITER}${salt.hex()}${dk.hex()}"
+
+
+def _is_hashed(stored: str | None) -> bool:
+    return bool(stored) and stored.startswith("pbkdf2$")
+
+
+def verify_password(password: str, stored: str | None) -> bool:
+    if not stored or not password:
+        return False
+    if not _is_hashed(stored):  # legacy row not yet migrated
+        return hmac.compare_digest(stored.encode(), password.encode())
+    key = hashlib.sha256(f"{stored}|{password}".encode()).hexdigest()
+    now = _time.time()
+    if _pw_ok_cache.get(key, 0) > now:
+        return True
+    _, it, salt, digest = stored.split("$")
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), int(it))
+    ok = hmac.compare_digest(dk.hex(), digest)
+    if ok:
+        _pw_ok_cache[key] = now + _PW_CACHE_SECONDS
+    return ok
+
+
+def _locked_out(username: str) -> bool:
+    now = _time.time()
+    fails = [t for t in _pw_fail.get(username, []) if now - t < _PW_LOCK_SECONDS]
+    _pw_fail[username] = fails
+    return len(fails) >= _PW_MAX_FAILS
+
+
 async def _get_current_username(
     request: Request,
     session: AsyncSession = Depends(get_session),
     creds: HTTPBasicCredentials = Depends(security),
 ) -> str:
+    if _locked_out(creds.username):
+        raise HTTPException(status_code=429, detail="Too many wrong passwords. Try again in 15 minutes, "
+                                                    "or call 0800 770 522 if this wasn't you.")
     result = await session.execute(select(CBUser).where(CBUser.username == creds.username))
     user = result.scalar_one_or_none()
-    if not user or not user.password or user.password != creds.password:
+    if not user or not verify_password(creds.password, user.password):
+        if user is not None:
+            _pw_fail.setdefault(creds.username, []).append(_time.time())
+            if _locked_out(creds.username):
+                await _notify(session, creds.username, title="Sign-in locked",
+                              body="Someone entered a wrong password 5 times. Sign-in is locked for 15 minutes. "
+                                   "Not you? Call 0800 770 522.", category="Security", kind="security")
+                await session.commit()
+        else:
+            hash_password("timing-equaliser")  # same work for unknown usernames
         raise HTTPException(status_code=401, detail="Invalid credentials")
+    _pw_fail.pop(creds.username, None)
+    if not _is_hashed(user.password):  # upgrade a legacy plain-text password in place
+        user.password = hash_password(creds.password)
+        await session.commit()
     # Device management: record the phone, and refuse one the customer has removed.
     import features4 as _f4
 
@@ -681,13 +786,17 @@ async def admin_set_fraud_label(
 
 @app.post("/api/auth/register")
 async def register(payload: RegisterIn, session: AsyncSession = Depends(get_session)):
+    # Opening a profile without a Ghana Card and identity check is not allowed for a real bank;
+    # new customers use /api/onboarding/open. Kept only for the local test harness, behind a flag.
+    if os.getenv("ALLOW_SELF_REGISTER", "false").lower() != "true":
+        raise HTTPException(status_code=403, detail="Open an account in the app with your Ghana Card.")
     existing = await session.get(CBUser, payload.username)
     if existing is not None:
         raise HTTPException(status_code=400, detail="Username already exists")
 
     user = CBUser(
         username=payload.username,
-        password=payload.password,
+        password=hash_password(payload.password),
         full_name=payload.full_name,
         email=payload.email,
         phone=payload.phone,
@@ -736,7 +845,9 @@ async def login(
         },
         CARE_JWT_SECRET,
     )
-    return {"username": username, "account_id": account_id, "care_token": token}
+    _u = await session.get(CBUser, username)
+    return {"username": username, "account_id": account_id, "care_token": token,
+            "has_passcode": bool(getattr(_u, "passcode_hash", None))}
 
 
 @app.get("/api/me/accounts")
@@ -870,9 +981,11 @@ async def list_transactions(
 async def complete_payment(
     payload: CompletePayIn,
     session: AsyncSession = Depends(get_session),
+    _svc: None = Depends(_require_service_key),
 ):
     """Ledger only: debit and record. Called by gateway after fraud approves."""
     acc = await _get_account_or_404(session, payload.account_id)
+    await assert_not_protected(acc.account_id, session)
     if payload.amount <= 0:
         raise HTTPException(status_code=400, detail="Amount must be positive")
     if float(acc.balance) < payload.amount:
@@ -904,6 +1017,7 @@ async def complete_payment(
 async def complete_transfer(
     payload: TransferIn,
     session: AsyncSession = Depends(get_session),
+    _svc: None = Depends(_require_service_key),
 ):
     """
     Ledger-only transfer: debit from_account, credit to_account (if in DB), else debit-only.
@@ -913,6 +1027,7 @@ async def complete_transfer(
         raise HTTPException(status_code=400, detail="Amount must be positive")
 
     from_acc = await _get_account_or_404(session, payload.from_account_id)
+    await assert_not_protected(from_acc.account_id, session)
     to_acc = await session.get(Account, payload.to_account_id)
     if float(from_acc.balance) < payload.amount:
         raise HTTPException(status_code=400, detail="Insufficient balance")
@@ -1104,6 +1219,26 @@ async def _fraud_refused_handler(request: Request, exc: FraudRefused):
     )
 
 
+PROTECT_MESSAGE = ("Payments out of your account are paused to protect your money after a fraud report. "
+                   "Call First National Bank on 0800 770 522 to have them released.")
+
+
+async def assert_not_protected(account_id: str, session: AsyncSession | None = None) -> None:
+    """Refuse any outgoing money while the owner's account is in protection mode."""
+    async def _check(s: AsyncSession) -> None:
+        row = (await s.execute(
+            select(CBUser.protect_until).join(Account, Account.username == CBUser.username)
+            .where(Account.account_id == account_id)
+        )).first()
+        if row and row[0] and row[0] > datetime.now(timezone.utc):
+            raise HTTPException(status_code=423, detail=PROTECT_MESSAGE)
+    if session is not None:
+        await _check(session)
+    else:
+        async with SessionLocal() as s:
+            await _check(s)
+
+
 async def score_for_fraud(
     *,
     transaction_id: str,
@@ -1129,6 +1264,7 @@ async def score_for_fraud(
     because the alternative is a window where anything is approved precisely when the thing
     that would have caught it is down.
     """
+    await assert_not_protected(account_id)
     if not BANKAI_API_KEY:
         raise HTTPException(
             status_code=503,
@@ -1492,7 +1628,10 @@ async def list_recipients(
                                        -(r.last_paid_at.timestamp() if r.last_paid_at else 0), r.name.lower()))
     return {"recipients": [
         {"recipient_id": r.recipient_id, "name": r.name, "account_number": r.account_number,
-         "bank_name": r.bank_name, "sort_code": r.sort_code,
+         "bank_name": r.bank_name, "sort_code": r.sort_code, "kind": r.kind or "LOCAL",
+         "country": r.country, "swift_bic": r.swift_bic, "my_reference": r.my_reference,
+         "their_reference": r.their_reference, "branch": r.branch, "address": r.address,
+         "intermediary_bic": r.intermediary_bic,
          "nickname": r.nickname, "is_favourite": bool(r.is_favourite),
          "last_paid_at": r.last_paid_at.isoformat() if r.last_paid_at else None}
         for r in rows
@@ -1599,6 +1738,7 @@ class OwnTransferIn(BaseModel):
     amount: float
     my_reference: str | None = None
     when: str | None = None          # "now" (default) or an ISO date for "Later"
+    purpose_category: str | None = None  # needed when the two accounts are in different currencies
     # Passed straight to the fraud model. A payment from an unrecognised device is one of the
     # stronger signals it has, so these travel with every request rather than being optional
     # extras the app may or may not bother to send.
@@ -1611,6 +1751,9 @@ class LocalPaymentIn(BaseModel):
     from_account_id: str
     recipient_id: str
     amount: float
+    fee_option: str | None = None  # global only: OUR | SHA | BEN
+    frequency: str | None = None  # recurring: WEEKLY | FORTNIGHTLY | MONTHLY
+    end_date: str | None = None   # recurring: last date (YYYY-MM-DD)
     my_reference: str | None = None
     their_reference: str | None = None
     payment_type: str | None = None
@@ -1664,6 +1807,7 @@ async def transfer_between_own_accounts(
     dst = await _owned_account(session, username, payload.to_account_id)
 
     run_on = _parse_when(payload.when)
+    await _own_transfer_credit(src, dst, amount)  # refuses FCA top-ups from local money up front
     if run_on is not None:
         row = ScheduledPayment(
             scheduled_id=_new_id("sch"), username=username,
@@ -1699,28 +1843,53 @@ async def transfer_between_own_accounts(
     return await _send_own_transfer(session, username, src, dst, amount, ref)
 
 
+async def _own_transfer_credit(src: "Account", dst: "Account", amount: float) -> tuple[float, float]:
+    """What arrives in `dst` for `amount` leaving `src`, and the rate used.
+
+    Same currency: the same amount. Different currencies: converted at the bank's rate, never
+    one-for-one, and only where the Bank of Ghana rules allow it — foreign currency bought in
+    Ghana (from cedis or out of an FEA) can't be paid into a Foreign Currency Account (FCA).
+    """
+    if src.currency == dst.currency:
+        return amount, 1.0
+    import features2 as _f2
+    import features4 as _f4
+
+    if _f2.fx_kind(dst) == "fca" and _f2.fx_kind(src) in ("local", "fea"):
+        raise HTTPException(status_code=422, detail=(
+            "Foreign currency bought in Ghana can't go into a Foreign Currency Account (FCA) — those take "
+            "money from abroad only. Choose your Foreign Exchange Account (FEA) instead."))
+    for a in (src, dst):
+        if a.currency not in ("GHS", *_f2.MID):
+            raise HTTPException(status_code=422, detail=f"{a.currency} transfers aren't supported")
+    await _f4.refresh_rates()
+    return _f2.convert(amount, src.currency, dst.currency)
+
+
 async def _send_own_transfer(session: AsyncSession, username: str, src: "Account",
                              dst: "Account", amount: float, ref: str) -> dict:
     """Move the money. Only ever called once fraud has said yes or the customer has confirmed."""
     # Balances and both legs of the movement are written together, so a failure cannot leave
     # money debited from one account and never credited to the other.
+    credited, rate = await _own_transfer_credit(src, dst, amount)
+    fx_note = f" @ {rate:g}" if src.currency != dst.currency else ""
     src.balance = float(src.balance) - amount
-    dst.balance = float(dst.balance) + amount
+    dst.balance = float(dst.balance) + credited
     now = datetime.now(timezone.utc)
     session.add(Transaction(transaction_id=ref, account_id=src.account_id, amount=-amount,
-                            currency=src.currency, merchant=f"Transfer to {dst.product_name or dst.account_id}",
+                            currency=src.currency, merchant=f"Transfer to {dst.product_name or dst.account_id}{fx_note}",
                             at=now, status="COMPLETED", type="transfer_out",
                             counterparty_account_id=dst.account_id))
-    session.add(Transaction(transaction_id=ref, account_id=dst.account_id, amount=amount,
-                            currency=dst.currency, merchant=f"Transfer from {src.product_name or src.account_id}",
+    session.add(Transaction(transaction_id=ref, account_id=dst.account_id, amount=credited,
+                            currency=dst.currency, merchant=f"Transfer from {src.product_name or src.account_id}{fx_note}",
                             at=now, status="COMPLETED", type="transfer_in",
                             counterparty_account_id=src.account_id))
     await _notify(session, username, title="New transaction",
                   body=f"Moved {src.currency} {amount:,.2f}", category="Transactions",
                   amount=amount, currency=src.currency)
     await session.commit()
-    return {"status": "COMPLETED", "transaction_id": ref,
-            "from_balance": float(src.balance), "to_balance": float(dst.balance)}
+    return {"status": "COMPLETED", "transaction_id": ref, "credited": credited, "credited_currency": dst.currency,
+            "rate": rate, "from_balance": float(src.balance), "to_balance": float(dst.balance)}
 
 
 @app.post("/api/payments/local")
@@ -1739,10 +1908,39 @@ async def local_payment(
         Recipient.username == username))).scalar_one_or_none()
     if rcp is None:
         raise HTTPException(status_code=404, detail="Recipient not found")
+    if amount > 1_000_000:
+        raise HTTPException(status_code=422, detail="For amounts above GHS 1,000,000 please visit a branch")
+    if (rcp.kind or "LOCAL") == "GLOBAL":
+        if payload.purpose_category not in TRANSFER_PURPOSES:
+            raise HTTPException(status_code=422, detail="Choose the purpose of the payment")
+        if (payload.fee_option or "").upper() not in ("OUR", "SHA", "BEN"):
+            raise HTTPException(status_code=422, detail="Choose how the fees are paid")
+    if not payload.payment_type:
+        # Picked for the customer: instant for everyday amounts, same-day above the instant limit.
+        payload.payment_type = "Instant Pay" if amount <= 20_000 and (rcp.kind or "LOCAL") == "LOCAL" else "Same day"
 
     run_on = _parse_when(payload.when)
+    occurrences = None
+    if payload.frequency:
+        import features4 as _f4r
+        freq = payload.frequency.upper()
+        if freq not in _f4r.FREQUENCIES:
+            raise HTTPException(status_code=422, detail="Choose weekly, fortnightly or monthly")
+        if run_on is None or run_on.date() <= datetime.now(timezone.utc).date():
+            raise HTTPException(status_code=422, detail="Recurring payments cannot start today")
+        try:
+            end = datetime.fromisoformat(payload.end_date or "").replace(tzinfo=timezone.utc)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Choose the end date")
+        if end.date() < run_on.date() or (end - run_on).days > 366 * 5:
+            raise HTTPException(status_code=422, detail="The end date must be after the start, within 5 years")
+        occurrences, d = 0, run_on
+        while d.date() <= end.date():
+            occurrences += 1
+            d = _f4r.next_run(d, freq)
     if run_on is not None:
         row = ScheduledPayment(
+            frequency=(payload.frequency or "").upper() or None, occurrences_left=occurrences,
             scheduled_id=_new_id("sch"), username=username, from_account_id=src.account_id,
             recipient_id=rcp.recipient_id, amount=amount, currency=src.currency, run_on=run_on,
             my_reference=payload.my_reference, their_reference=payload.their_reference,
@@ -2293,9 +2491,17 @@ async def run_due_now(session: AsyncSession) -> dict:
             failed += 1
             continue
 
+        credited = amount
+        if dst is not None:
+            try:
+                credited, _rate = await _own_transfer_credit(src, dst, amount)
+            except HTTPException as bad:
+                row.status, row.detail = "FAILED", str(bad.detail)
+                failed += 1
+                continue
         src.balance = float(src.balance) - amount
         if dst is not None:
-            dst.balance = float(dst.balance) + amount
+            dst.balance = float(dst.balance) + credited
         if rcp is not None:
             rcp.last_paid_at = now
         session.add(Transaction(transaction_id=ref, account_id=src.account_id, amount=-amount,
@@ -2408,6 +2614,76 @@ async def service_card_action(
 
 
 # Phase 1 customer features (dashboard, statements, rails and fees, card controls, alerts…).
+# ── Protection mode ─────────────────────────────────────────────────────────────────────────
+
+
+class ProtectIn(BaseModel):
+    account_id: str
+    hours: int = 24
+    reason: str | None = None
+
+
+async def _protect(session: AsyncSession, user: CBUser, hours: int, reason: str, by: str) -> dict:
+    hours = max(1, min(int(hours or 24), 72))
+    until = datetime.now(timezone.utc) + timedelta(hours=hours)
+    if not user.protect_until or user.protect_until < until:
+        user.protect_until = until
+    user.protect_reason = (reason or "Fraud reported")[:200]
+    await _notify(session, user.username, title="Your account is protected",
+                  body=(f"Payments out of your account are paused until {user.protect_until:%d %b %H:%M} UTC ({by}). "
+                        "Money can still come in. Call 0800 770 522 if you need them released sooner."),
+                  category="Security", kind="security")
+    await session.commit()
+    return {"status": "PROTECTED", "until": user.protect_until.isoformat(), "hours": hours}
+
+
+@app.post("/api/service/accounts/protect")
+async def service_protect(payload: ProtectIn, session: AsyncSession = Depends(get_session),
+                          _svc: None = Depends(_require_service_key)):
+    """The care assistant or fraud desk pauses all outgoing money for a customer at once."""
+    acc = await session.get(Account, payload.account_id)
+    user = await session.get(CBUser, acc.username) if acc else None
+    if user is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return await _protect(session, user, payload.hours, payload.reason or "Fraud reported in chat", "fraud report")
+
+
+@app.post("/api/service/accounts/release")
+async def service_release(payload: ProtectIn, session: AsyncSession = Depends(get_session),
+                          _svc: None = Depends(_require_service_key)):
+    """Bank staff lift protection after speaking to the customer. Never available in the app."""
+    acc = await session.get(Account, payload.account_id)
+    user = await session.get(CBUser, acc.username) if acc else None
+    if user is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    user.protect_until = None
+    user.protect_reason = None
+    await _notify(session, user.username, title="Payments released",
+                  body="The bank has lifted the protection on your account. Payments out work normally again.",
+                  category="Security", kind="security")
+    await session.commit()
+    return {"status": "RELEASED"}
+
+
+@app.get("/api/me/protection")
+async def my_protection(username: str = Depends(_get_current_username), session: AsyncSession = Depends(get_session)):
+    user = await session.get(CBUser, username)
+    on = bool(user.protect_until and user.protect_until > datetime.now(timezone.utc))
+    return {"protected": on, "until": user.protect_until.isoformat() if on else None,
+            "reason": user.protect_reason if on else None}
+
+
+@app.post("/api/me/protection")
+async def protect_me(username: str = Depends(_get_current_username), session: AsyncSession = Depends(get_session)):
+    """"Freeze my account": the customer stops all outgoing money themselves, for 24 hours.
+
+    Deliberately one-way from the app. If a fraudster is holding the phone, they must not be
+    able to switch it back off — releasing it early takes a call to the bank.
+    """
+    user = await session.get(CBUser, username)
+    return await _protect(session, user, 24, "Frozen by the customer in the app", "you froze it")
+
+
 import features  # noqa: E402
 
 app.include_router(features.router)
@@ -2418,5 +2694,7 @@ import features3  # noqa: E402
 
 app.include_router(features3.router)
 import features4  # noqa: E402
+import features5  # noqa: E402
 
 app.include_router(features4.router)
+app.include_router(features5.router)

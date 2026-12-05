@@ -7,7 +7,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../context/AuthContext";
-import { deposit, getAccounts, updateLimit } from "../api";
+import { getAccounts, updateLimit } from "../api";
 import { GlassPane, Screen } from "../components/Glass";
 import { GlowButton, fx, initialsOf } from "../components/Fintech";
 import { money } from "../components/Pickers";
@@ -15,7 +15,10 @@ import FnbLogo from "../components/FnbLogo";
 import { TAB_CLEARANCE } from "../components/FnbTabBar";
 import ServicesHub from "./Services";
 import careOpener from "../careOpener";
+import { usePullRefresh } from "../components/PullRefresh";
 import { brand } from "../theme";
+import { formatAmount } from "../validate";
+import ProfileSecurity from "./ProfileSecurity";
 
 function Row({ icon, title, sub, onPress, danger, last }) {
   return (
@@ -44,6 +47,7 @@ export default function ProfileScreen({ navigation }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [services, setServices] = useState(null);
+  const [security, setSecurity] = useState(false);
 
   const load = useCallback(async () => {
     if (!authHeader) return;
@@ -70,13 +74,13 @@ export default function ProfileScreen({ navigation }) {
     setBusy(true);
     setMsg("");
     try {
-      if (panel === "limit") {
-        await updateLimit(authHeader, { account_id: acc, daily_transfer_limit: value === "" ? null : Number(value) });
-        setMsg(value === "" ? "Daily limit removed." : `Daily limit set to ${money(Number(value), "GHS")}.`);
-      } else {
-        await deposit(authHeader, { account_id: acc, amount: Number(value) });
-        setMsg("Test deposit added.");
+      const n = value === "" ? null : Number(value);
+      if (n !== null && (!Number.isFinite(n) || n < 10 || n > 1000000)) {
+        setMsg("Enter a limit between GHS 10 and GHS 1,000,000, or leave it empty for the bank's standard limit.");
+        return;
       }
+      await updateLimit(authHeader, { account_id: acc, daily_transfer_limit: n });
+      setMsg(n === null ? "Daily limit set back to the bank's standard limit." : `Daily limit set to ${money(n, "GHS")}.`);
       setValue("");
       load();
     } catch (e) {
@@ -92,10 +96,12 @@ export default function ProfileScreen({ navigation }) {
       { text: "Sign out", style: "destructive", onPress: () => setUser(null, null) },
     ]);
 
+  const refresh = usePullRefresh(load);
   return (
     <Screen>
-      <ScrollView contentContainerStyle={{ paddingTop: insets.top + 8, paddingHorizontal: 16, paddingBottom: TAB_CLEARANCE }}
+      <ScrollView {...refresh.props} style={{ marginTop: insets.top }} contentContainerStyle={{ paddingTop: 8, paddingHorizontal: 16, paddingBottom: TAB_CLEARANCE }}
         showsVerticalScrollIndicator={false}>
+      {refresh.indicator}
         <View style={st.profile}>
           <LinearGradient colors={["#13BDB9", "#00A9AC", "#007A7D"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
           <View pointerEvents="none" style={st.glow} />
@@ -120,19 +126,22 @@ export default function ProfileScreen({ navigation }) {
           </View>
         </View>
 
+        <GlassPane padded={false}>
+          <Row icon="settings-outline" title="Profile and security" sub="View and edit settings associated to your profile" last
+            onPress={() => setSecurity(true)} />
+        </GlassPane>
+
         <Text style={st.group}>Banking</Text>
         <GlassPane padded={false}>
           <Row icon="speedometer-outline" title="Daily transfer limit" sub="Set a cap on what can leave each day"
             onPress={() => { setPanel(panel === "limit" ? null : "limit"); setMsg(""); }} />
           <Row icon="document-text-outline" title="Verify a document" sub="Check a statement or letter is genuine" onPress={() => setServices("verify")} />
-          <Row icon="repeat-outline" title="Standing orders" sub="Weekly or monthly payments" onPress={() => setServices("standing")} />
-          <Row icon="add-circle-outline" title="Test deposit" sub="Add test money to an account" last
-            onPress={() => { setPanel(panel === "deposit" ? null : "deposit"); setMsg(""); }} />
+          <Row icon="repeat-outline" title="Standing orders" sub="Weekly or monthly payments" last onPress={() => setServices("standing")} />
         </GlassPane>
 
         {panel ? (
           <GlassPane>
-            <Text style={st.panelTitle}>{panel === "limit" ? "Daily transfer limit" : "Test deposit"}</Text>
+            <Text style={st.panelTitle}>Daily transfer limit</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 4 }}>
               {accounts.map((a) => (
                 <Pressable key={a.account_id} onPress={() => setAcc(a.account_id)} style={[st.chip, acc === a.account_id && st.chipOn]}>
@@ -142,10 +151,9 @@ export default function ProfileScreen({ navigation }) {
                 </Pressable>
               ))}
             </ScrollView>
-            <TextInput style={st.input} value={value} keyboardType="decimal-pad" onChangeText={(t) => setValue(t.replace(/[^0-9.]/g, ""))}
-              placeholder={panel === "limit" ? "GHS — leave empty for no limit" : "Amount (GHS)"} placeholderTextColor="#9BB3B1" />
-            <GlowButton label={panel === "limit" ? "Save limit" : "Add deposit"} busy={busy}
-              disabled={!acc || (panel === "deposit" && !(Number(value) > 0))} style={{ marginTop: 12 }} onPress={submit} />
+            <TextInput style={st.input} value={value} keyboardType="decimal-pad" onChangeText={(t) => setValue(formatAmount(t))}
+              placeholder="GHS — empty for the bank's standard limit" placeholderTextColor="#9BB3B1" maxLength={10} />
+            <GlowButton label="Save limit" busy={busy} disabled={!acc} style={{ marginTop: 12 }} onPress={submit} />
             {msg ? <Text style={st.msg}>{msg}</Text> : null}
           </GlassPane>
         ) : null}
@@ -163,6 +171,7 @@ export default function ProfileScreen({ navigation }) {
         {loading ? <ActivityIndicator color={brand.tealDeep} /> : null}
         <Text style={st.version}>First National Bank Ghana · protected by FNB fraud monitoring</Text>
       </ScrollView>
+      <ProfileSecurity visible={security} onClose={() => setSecurity(false)} />
       <ServicesHub visible={services !== null} initial={services || null} onClose={() => setServices(null)} />
     </Screen>
   );
@@ -176,13 +185,13 @@ const st = StyleSheet.create({
   glow: { position: "absolute", width: 260, height: 260, borderRadius: 130, top: -130, right: -70, backgroundColor: "rgba(255,255,255,0.14)" },
   edge: { ...StyleSheet.absoluteFillObject, borderRadius: 28, borderWidth: 1, borderColor: "rgba(255,255,255,0.28)" },
   profileTop: { flexDirection: "row", alignItems: "center", gap: 8, alignSelf: "flex-start" },
-  bankName: { color: "#FFFFFF", fontSize: 13, fontWeight: "800" },
+  bankName: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
   avatar: {
     width: 78, height: 78, borderRadius: 39, marginTop: 14, backgroundColor: "rgba(255,255,255,0.22)",
     borderWidth: 2, borderColor: "rgba(255,255,255,0.7)", alignItems: "center", justifyContent: "center",
   },
   avatarText: { color: "#FFFFFF", fontSize: 28, fontWeight: "800" },
-  name: { color: "#FFFFFF", fontSize: 22, fontWeight: "800", marginTop: 10, letterSpacing: -0.4 },
+  name: { color: "#FFFFFF", fontSize: 22, fontWeight: "800", marginTop: 10, letterSpacing: -0.3 },
   user: { color: "rgba(255,255,255,0.8)", fontSize: 13, marginTop: 2 },
   stats: {
     flexDirection: "row", marginTop: 18, alignSelf: "stretch", borderRadius: 18, paddingVertical: 12,
@@ -190,15 +199,15 @@ const st = StyleSheet.create({
   },
   stat: { flex: 1, alignItems: "center", paddingHorizontal: 8 },
   statLine: { width: 1, backgroundColor: "rgba(255,255,255,0.3)" },
-  statValue: { color: "#FFFFFF", fontSize: 17, fontWeight: "800" },
+  statValue: { color: "#FFFFFF", fontSize: 17, fontWeight: "700" },
   statLabel: { color: "rgba(255,255,255,0.8)", fontSize: 12, marginTop: 2 },
-  group: { fontSize: 12, fontWeight: "800", color: fx.inkSoft, letterSpacing: 0.8, textTransform: "uppercase", marginBottom: 8, marginLeft: 6 },
+  group: { fontSize: 12, fontWeight: "700", color: fx.inkSoft, letterSpacing: 0.8, textTransform: "uppercase", marginBottom: 8, marginLeft: 6 },
   row: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 14 },
   rowLine: { borderBottomWidth: 1, borderBottomColor: "rgba(0,125,119,0.07)" },
   rowIcon: { width: 38, height: 38, borderRadius: 13, backgroundColor: "rgba(0,169,172,0.11)", alignItems: "center", justifyContent: "center" },
   rowTitle: { fontSize: 15.5, fontWeight: "700", color: fx.ink },
   rowSub: { fontSize: 12.5, color: fx.inkSoft, marginTop: 2 },
-  panelTitle: { fontSize: 15, fontWeight: "800", color: fx.ink, marginBottom: 8 },
+  panelTitle: { fontSize: 15, fontWeight: "700", color: fx.ink, marginBottom: 8 },
   chip: { paddingHorizontal: 12, paddingVertical: 9, borderRadius: 13, backgroundColor: "rgba(255,255,255,0.85)", borderWidth: 1, borderColor: "rgba(0,125,119,0.12)" },
   chipOn: { backgroundColor: brand.tealDeep, borderColor: brand.tealDeep },
   chipText: { fontSize: 13.5, fontWeight: "700", color: fx.ink, maxWidth: 200 },

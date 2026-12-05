@@ -191,7 +191,7 @@ const styles = StyleSheet.create({
     paddingBottom: 6,
   },
   titleLeft: { flex: 1 },
-  title: { fontSize: 17, fontWeight: "700", color: "#0F2B2A", letterSpacing: -0.2 },
+  title: { fontSize: 17, fontWeight: "700", color: "#0F2B2A" },
   subtitle: { fontSize: 11, color: "#7D9593", marginTop: 1 },
   close: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 14 },
   closeText: { fontSize: 15, fontWeight: "600", color: brand.tealDeep },
